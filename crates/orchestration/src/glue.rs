@@ -161,5 +161,83 @@ mod tests {
                 .starts_with(".composer-glue-")
         }));
         println!("verified live glue output: {}", output.display());
+
+        // Exercise the real scheduler and verifier with the same independent
+        // contract, but a fresh output and no model provider.
+        let mut scheduled_options = options.clone();
+        scheduled_options.output = root.join("scheduled");
+        let mut plan = composer_core::compile_architecture("build a local task app").unwrap();
+        let decision = plan
+            .decisions
+            .iter_mut()
+            .find(|d| d.id == "product-contract-boundary")
+            .unwrap();
+        assert!(decision.dependencies.is_empty());
+        // Isolate a single verifier decision in this acceptance fixture.
+        decision.category = composer_core::DecisionCategory::Verification;
+        let id = decision.id.clone();
+        let manifest = crate::BindingManifest {
+            schema_version: 1,
+            rules: vec![crate::BindingRule {
+                selector: crate::BindingSelector {
+                    decision_id: Some(id.clone()),
+                    subsystem: None,
+                    category: None,
+                },
+                binding: crate::DecisionBinding::ComposeGlueSearch {
+                    options: scheduled_options.clone(),
+                    max_attempts: 16,
+                },
+            }],
+        };
+        let outcome =
+            crate::execute_architecture(&plan, &manifest, &crate::SchedulerOptions::default())
+                .unwrap();
+        let record = outcome
+            .records
+            .iter()
+            .find(|r| r.decision_id == id)
+            .unwrap();
+        assert_eq!(
+            record.status,
+            crate::DecisionExecutionStatus::Verified,
+            "{:?}",
+            record.failure
+        );
+        assert_eq!(outcome.summary.verified, 1);
+        assert!(
+            !outcome.summary.verification_complete,
+            "unbound decisions must remain incomplete"
+        );
+        let proof = outcome
+            .evidence
+            .iter()
+            .find(|e| Some(&e.payload_sha256) == record.evidence_sha256.as_ref())
+            .unwrap();
+        assert_eq!(
+            proof.assurance,
+            crate::EvidenceAssurance::IndependentVerification
+        );
+        assert_eq!(proof.payload["strategy"], "deterministic_type_search");
+        assert!(
+            proof.payload["verification"]["log_tail"]
+                .as_str()
+                .unwrap()
+                .contains("independent_contract ... ok")
+        );
+        assert_eq!(fs::read(target.join("src/lib.rs")).unwrap(), lib);
+        assert_eq!(fs::read(target.join("tests/contract.rs")).unwrap(), test);
+        assert_eq!(
+            fs::read(scheduled_options.output.join("tests/contract.rs")).unwrap(),
+            test
+        );
+        assert_eq!(
+            fs::read(scheduled_options.output.join("Cargo.lock")).unwrap(),
+            lock.as_bytes()
+        );
+        println!(
+            "scheduled deterministic glue verified after {} attempts",
+            proof.payload["attempts"]
+        );
     }
 }

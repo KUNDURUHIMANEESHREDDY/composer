@@ -173,7 +173,15 @@ fn isolation_alias(
     package: &str,
     existing: &BTreeSet<String>,
 ) -> Result<Option<String>, VerifiedRustError> {
-    if !existing.contains(package) {
+    // Cargo exposes hyphenated dependency keys as underscored Rust crate
+    // names. Reserve both spellings rather than creating duplicate imports.
+    let occupied = |name: &str| {
+        let normalized = name.replace('-', "_");
+        existing
+            .iter()
+            .any(|key| key.replace('-', "_") == normalized)
+    };
+    if !occupied(package) {
         return Ok(None);
     }
     let prefix = format!("composer_{}", package.replace('-', "_"));
@@ -185,7 +193,7 @@ fn isolation_alias(
         };
         let stem = prefix.chars().take(64 - suffix.len()).collect::<String>();
         let alias = format!("{stem}{suffix}");
-        if alias != package && !existing.contains(&alias) {
+        if alias != package && !occupied(&alias) {
             return Ok(Some(alias));
         }
     }
@@ -207,6 +215,28 @@ fn fair_version_schedule(plans: &[Vec<Version>]) -> Vec<(usize, Version)> {
         }
     }
     schedule
+}
+
+/// Overlapping semver ranges must not spend the retry budget on the same
+/// reviewed implementation. Preserve the first occurrence and fair ordering.
+fn unique_attempt_schedule(
+    candidates: &[UpstreamRecoveryCandidate],
+    plans: &[Vec<Version>],
+) -> Vec<(usize, Version)> {
+    let mut seen = BTreeSet::new();
+    fair_version_schedule(plans)
+        .into_iter()
+        .filter(|(index, version)| {
+            let candidate = &candidates[*index];
+            seen.insert((
+                candidate.package.as_str(),
+                version.clone(),
+                candidate.public_symbol.as_str(),
+                candidate.upstream_repository.as_str(),
+                candidate.upstream_commit.as_str(),
+            ))
+        })
+        .collect()
 }
 
 fn short_error(err: &VerifiedRustError) -> String {
@@ -366,7 +396,7 @@ pub fn recover_upstream_crate(
         }
     }
 
-    for (candidate_index, version) in fair_version_schedule(&version_plans) {
+    for (candidate_index, version) in unique_attempt_schedule(&options.candidates, &version_plans) {
         if attempts.len() >= MAX_ATTEMPTS {
             break;
         }
@@ -405,7 +435,22 @@ pub fn recover_upstream_crate(
         let alias = match reusable.as_ref() {
             Some(key) if key == &candidate.package => None,
             Some(key) => Some(key.clone()),
-            None => isolation_alias(&candidate.package, &existing_keys)?,
+            None => match isolation_alias(&candidate.package, &existing_keys) {
+                Ok(alias) => alias,
+                Err(err) => {
+                    // Alias exhaustion is specific to this candidate. Record it
+                    // and keep independent reviewed alternatives eligible.
+                    attempts.push(UpstreamRecoveryAttempt {
+                        package: candidate.package.clone(),
+                        version: Some(version.to_string()),
+                        public_symbol: candidate.public_symbol.clone(),
+                        isolated_dependency: false,
+                        status: "rejected".into(),
+                        explanation: short_error(&err),
+                    });
+                    continue;
+                }
+            },
         };
         let conflict = reusable.is_none() && alias.is_some();
         let scratch = parent.join(format!(".composer-recovery-{}.tmp", Uuid::new_v4()));
@@ -620,6 +665,51 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![1, 2, 2]
         );
+    }
+
+    #[test]
+    fn overlapping_ranges_do_not_repeat_identical_recovery_attempts() {
+        let candidate = UpstreamRecoveryCandidate {
+            package: "strsim".into(),
+            version_requirement: "^0.11".into(),
+            public_symbol: "jaro".into(),
+            upstream_repository: "https://github.com/rapidfuzz/strsim-rs".into(),
+            upstream_commit: "a".repeat(40),
+        };
+        let duplicate = UpstreamRecoveryCandidate {
+            version_requirement: "=0.11.1".into(),
+            ..candidate.clone()
+        };
+        let alternative = UpstreamRecoveryCandidate {
+            public_symbol: "jaro_winkler".into(),
+            ..candidate.clone()
+        };
+        let newest = Version::parse("0.11.1").unwrap();
+        let older = Version::parse("0.11.0").unwrap();
+        let plans = vec![
+            vec![newest.clone(), older.clone()],
+            vec![newest.clone()],
+            vec![newest.clone()],
+        ];
+        assert_eq!(
+            unique_attempt_schedule(&[candidate, duplicate, alternative], &plans),
+            vec![(0, newest.clone()), (2, newest), (0, older)]
+        );
+    }
+
+    #[test]
+    fn normalized_dependency_names_cannot_collide() {
+        let keys = BTreeSet::from(["foo_bar".into(), "composer-foo-bar".into()]);
+        assert_eq!(
+            isolation_alias("foo-bar", &keys).unwrap(),
+            Some("composer_foo_bar_2".into())
+        );
+        let mut exhausted = BTreeSet::from(["foo_bar".into(), "composer_foo_bar".into()]);
+        for i in 2..=MAX_ATTEMPTS + 1 {
+            exhausted.insert(format!("composer_foo_bar_{i}"));
+        }
+        assert!(isolation_alias("foo-bar", &exhausted).is_err());
+        assert_eq!(isolation_alias("independent", &exhausted).unwrap(), None);
     }
 
     #[test]
