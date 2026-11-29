@@ -433,7 +433,7 @@ struct RouteCalibration {
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct CalibrationSample {
+pub(crate) struct CalibrationSample {
     state: Value,
     operation: Value,
     expected_state: Value,

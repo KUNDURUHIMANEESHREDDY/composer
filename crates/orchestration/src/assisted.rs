@@ -89,6 +89,8 @@ fn structured_schema(system: &str) -> Value {
                     "additional_prerequisites":{"type":"array","maxItems":8,"items":string}}
             }}
         }})
+    } else if system == crate::application_layout::SYSTEM {
+        crate::application_layout::schema()
     } else if system == crate::spec_extract::CATALOG_SYSTEM {
         crate::spec_extract::catalog_schema()
     } else if system == crate::spec_extract::SYSTEM {
@@ -153,7 +155,8 @@ impl CompositionModel for HttpCompositionModel {
             && (system == REGENERATE
                 || system == crate::contract_draft::SYSTEM
                 || system == crate::spec_extract::SYSTEM
-                || system == crate::spec_extract::CATALOG_SYSTEM)
+                || system == crate::spec_extract::CATALOG_SYSTEM
+                || system == crate::application_layout::SYSTEM)
         {
             body["options"]["num_ctx"] = json!(4096);
             body["options"]["num_predict"] = json!(1024);

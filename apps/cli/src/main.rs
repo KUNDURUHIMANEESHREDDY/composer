@@ -128,6 +128,18 @@ enum Command {
         #[arg(long)]
         output: PathBuf,
     },
+    /// Infer an advisory logical layout and optionally check named caller evidence.
+    InferApplicationLayout {
+        requirement: String,
+        #[arg(long)]
+        evidence: Option<PathBuf>,
+        #[arg(long, value_parser = ["openai", "anthropic", "gemini", "ollama"])]
+        provider: String,
+        #[arg(long)]
+        model: String,
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// Select typed application effects from natural language against withheld acceptance.
     ExtractApplicationModel {
         #[arg(long)]
@@ -808,6 +820,41 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             if !report.evidence_matches {
                 return Err("specification remains unresolved".into());
             }
+        }
+        Command::InferApplicationLayout {
+            requirement,
+            evidence,
+            provider,
+            model,
+            output,
+        } => {
+            use composer_orchestration::{
+                HttpCompositionModel, ModelProvider, infer_application_layout,
+            };
+            if output.exists() {
+                return Err("layout output already exists".into());
+            }
+            let provider = match provider.as_str() {
+                "openai" => ModelProvider::OpenAi,
+                "anthropic" => ModelProvider::Anthropic,
+                "gemini" => ModelProvider::Gemini,
+                "ollama" => ModelProvider::Ollama,
+                _ => return Err("invalid provider".into()),
+            };
+            let evidence = evidence
+                .as_ref()
+                .map(|p| read_bounded_regular(p, 262144))
+                .transpose()?;
+            let report = infer_application_layout(
+                &HttpCompositionModel { provider, model },
+                &requirement,
+                evidence.as_deref(),
+            )?;
+            write_new_file(&output, &serde_json::to_vec_pretty(&report)?)?;
+            if report.unresolved {
+                return Err("layout remains unresolved".into());
+            }
+            println!("Advisory inferred layout saved; no execution authorized.");
         }
         Command::ExtractApplicationModel {
             evidence,

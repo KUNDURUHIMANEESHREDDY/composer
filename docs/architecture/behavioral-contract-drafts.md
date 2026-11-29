@@ -228,3 +228,30 @@ and adds a boundary trace plus a separate discriminating calibration sample.
 See tests/test_live_application_model_disambiguated.py. The earlier direct
 and insufficient-calibration benchmarks remain for failure reproduction;
 they are not acceptance gates for the stricter calibrated mode.
+
+## Logical application layout inference
+
+Use infer-application-layout REQUIREMENT --provider ollama --model lfm3:1.7b
+--output report.json. The provider receives only the requirement for layout
+inference. It proposes ordered state fields, named components, operation
+fields, update and result descriptions, and additive database effects.
+Names and types, route uniqueness, effect bounds and uncertainties are
+validated before mapping to the existing application reference extractor.
+The layout is advisory; no upstream source, deployment dependency, credential,
+runtime image, or execution binding is inferred or authorized.
+
+Optional --evidence accepts named traces and separate named calibration
+observations. The evidence includes the exact requirement and independently
+authored expected states/results and optional additive SQLite row outcomes.
+Names are matched to inferred routes without passing raw evidence to the
+model. Each inferred component must be covered by acceptance and calibration.
+The existing calibrated extraction gate remains responsible for effect
+selection and exact finite acceptance. The named adapter supports sequential
+traces with optional additive database effects, not persistent sessions,
+arbitrary database schemas, or unrestricted application architecture.
+Current limits: 2-8 named components, one component per group, 1-4 state
+fields, at most four input fields per component and 24 effect selections.
+Supported types: i64, bool, String, Vec<i64>. Explicit names in requirements
+are important for matching external named observations. No evidence means
+only a structural draft, never verified semantics. See the frozen live
+layout and fresh text application harnesses in tests/.
