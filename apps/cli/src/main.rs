@@ -152,7 +152,7 @@ enum Command {
     },
     /// Discover live Rust APIs and select a reviewed implementation using independent target tests.
     ComposeDiscoveredRust {
-        /// Explicit local pretrained encoder directory, no downloads or remote code.
+        /// Local safetensors encoder directory or pinned NightJar INT8 ONNX file; no downloads.
         #[arg(long)]
         semantic_model: Option<PathBuf>,
         /// Optional local single-logit cross-encoder directory.

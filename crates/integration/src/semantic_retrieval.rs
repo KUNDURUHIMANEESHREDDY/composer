@@ -20,6 +20,18 @@ pub struct SemanticRank {
 }
 
 const ENCODER: &str = include_str!("semantic_encoder.py");
+const NIGHTJAR: &str = include_str!("semantic_nightjar.py");
+
+fn pinned_nightjar_requested(model: &Path) -> bool {
+    model.is_absolute()
+        && model.is_file()
+        && model.file_name().and_then(|name| name.to_str()) == Some("model_quantized.onnx")
+        && model
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            == Some("onnx")
+}
 
 pub(crate) fn rank(
     query: &str,
@@ -36,9 +48,18 @@ pub(crate) fn rank(
     {
         return Err(VerifiedRustError::Unsafe("invalid semantic query".into()));
     }
-    if !model.is_absolute() || !model.is_dir() || !model.join("model.safetensors").is_file() {
+    let nightjar = pinned_nightjar_requested(model);
+    if nightjar && reranker.is_some() {
         return Err(VerifiedRustError::Unsafe(
-            "explicit absolute local safetensors model directory required".into(),
+            "pinned NightJar INT8 cannot be combined with a reranker".into(),
+        ));
+    }
+    if !nightjar
+        && (!model.is_absolute() || !model.is_dir() || !model.join("model.safetensors").is_file())
+    {
+        return Err(VerifiedRustError::Unsafe(
+            "explicit absolute local safetensors directory or pinned NightJar INT8 ONNX file required"
+                .into(),
         ));
     }
     if reranker
@@ -134,49 +155,74 @@ pub(crate) fn rank(
     if candidates.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-    let payload = serde_json::to_string(&(query, &documents))?;
-    if payload.encode_utf16().count() > 16000 {
-        return Err(VerifiedRustError::Unsafe(
-            "semantic payload too large".into(),
-        ));
-    }
-    let mut command = Command::new("python");
-    command
-        .args(["-I", "-c", ENCODER])
-        .arg(model)
-        .arg(reranker.unwrap_or_else(|| Path::new("")))
-        .arg(if source_context { "source" } else { "docs" })
-        .arg(payload)
-        .env("HF_HUB_OFFLINE", "1")
-        .env("TRANSFORMERS_OFFLINE", "1")
-        .env("HF_HUB_DISABLE_TELEMETRY", "1")
-        .env("TOKENIZERS_PARALLELISM", "false")
-        .env("OMP_NUM_THREADS", "2")
-        .env("MKL_NUM_THREADS", "2");
-    let raw = bounded_command_with_timeout(
-        &mut command,
-        "offline semantic encoder",
-        std::time::Duration::from_secs(if reranker.is_some() { 180 } else { 120 }),
-    )?;
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Scores {
         embedding: Vec<f64>,
         reranker: Option<Vec<f64>>,
     }
-    let scores: Scores = serde_json::from_str(&raw)?;
+
+    // NightJar's reviewed INT8 export is deliberately evaluated in small
+    // batches. The final ordering is computed only after every candidate has
+    // a score, so batching cannot silently truncate the reviewed pool.
+    let batch_size = if nightjar { 8 } else { documents.len() };
+    let mut scores = Scores {
+        embedding: Vec::with_capacity(documents.len()),
+        reranker: reranker.map(|_| Vec::with_capacity(documents.len())),
+    };
+    for batch in documents.chunks(batch_size) {
+        let payload = serde_json::to_string(&(query, batch))?;
+        if payload.encode_utf16().count() > 16000 {
+            return Err(VerifiedRustError::Unsafe(
+                "semantic payload too large".into(),
+            ));
+        }
+        let mut command = Command::new("python");
+        command
+            .args(["-I", "-c", if nightjar { NIGHTJAR } else { ENCODER }])
+            .arg(model)
+            .arg(reranker.unwrap_or_else(|| Path::new("")))
+            .arg(if source_context { "source" } else { "docs" })
+            .arg(payload)
+            .env("HF_HUB_OFFLINE", "1")
+            .env("TRANSFORMERS_OFFLINE", "1")
+            .env("HF_HUB_DISABLE_TELEMETRY", "1")
+            .env("TOKENIZERS_PARALLELISM", "false")
+            .env("OMP_NUM_THREADS", "2")
+            .env("MKL_NUM_THREADS", "2");
+        let raw = bounded_command_with_timeout(
+            &mut command,
+            "offline semantic encoder",
+            std::time::Duration::from_secs(if reranker.is_some() { 180 } else { 120 }),
+        )?;
+        let part: Scores = serde_json::from_str(&raw)?;
+        if part.embedding.len() != batch.len()
+            || part
+                .embedding
+                .iter()
+                .any(|s| !s.is_finite() || !(-1.001..=1.001).contains(s))
+            || part.reranker.is_some() != reranker.is_some()
+            || part.reranker.as_ref().is_some_and(|v| {
+                v.len() != batch.len() || v.iter().any(|s| !s.is_finite() || s.abs() > 100.0)
+            })
+        {
+            return Err(VerifiedRustError::Unsafe(
+                "invalid encoder or reranker scores".into(),
+            ));
+        }
+        scores.embedding.extend(part.embedding);
+        if let (Some(all), Some(current)) = (scores.reranker.as_mut(), part.reranker) {
+            all.extend(current);
+        }
+    }
     if scores.embedding.len() != candidates.len()
         || scores
-            .embedding
-            .iter()
-            .any(|s| !s.is_finite() || !(-1.001..=1.001).contains(s))
-        || scores.reranker.is_some() != reranker.is_some()
-        || scores.reranker.as_ref().is_some_and(|v| {
-            v.len() != candidates.len() || v.iter().any(|s| !s.is_finite() || s.abs() > 100.0)
-        })
+            .reranker
+            .as_ref()
+            .is_some_and(|values| values.len() != candidates.len())
     {
         return Err(VerifiedRustError::Unsafe(
-            "invalid encoder or reranker scores".into(),
+            "incomplete batched semantic scores".into(),
         ));
     }
     let mut ordered: Vec<_> = candidates
