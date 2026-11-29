@@ -5,7 +5,9 @@
 //! tests, inventories, credentials, or runtime images. Concrete execution requires
 //! typed bindings supplied in a bounded manifest.
 
+mod application_reference;
 mod assisted;
+pub use application_reference::{ApplicationContractDraft, derive_application_contract};
 mod context;
 mod contract_draft;
 pub use contract_draft::{BehavioralContractDraft, DraftExample, draft_behavioral_contract};

@@ -125,6 +125,13 @@ enum Command {
         #[arg(long)]
         output: PathBuf,
     },
+    /// Compile an advisory application trace contract from a caller-owned typed model.
+    DeriveApplicationContract {
+        #[arg(long)]
+        reference: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// Derive and check contract examples against a caller-supplied reference expression.
     DeriveReferenceContract {
         #[arg(long)]
@@ -782,6 +789,20 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             if !report.evidence_matches {
                 return Err("specification remains unresolved".into());
             }
+        }
+        Command::DeriveApplicationContract { reference, output } => {
+            if output.exists() {
+                return Err("application contract draft already exists".into());
+            }
+            let bytes = read_bounded_regular(&reference, 131072)?;
+            let report = composer_orchestration::derive_application_contract(&bytes)?;
+            write_new_file(&output, &serde_json::to_vec_pretty(&report)?)?;
+            println!(
+                "Application contract draft: {} transitions, {} concurrent calls, {} database checks. No execution authorized.",
+                report.transitions_derived,
+                report.concurrent_calls_derived,
+                report.database_contracts_derived
+            );
         }
         Command::DeriveReferenceContract {
             reference,

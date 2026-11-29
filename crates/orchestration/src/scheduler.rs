@@ -2219,6 +2219,20 @@ if(request.service_protocol===1){
                 ],
             }],
         };
+        if !persistent {
+            let formal_model = crate::application_reference::tests::concurrent_fixture_model(
+                &std::env::var("COMPOSER_PYTHON_IMAGE_ID").unwrap(),
+            );
+            let draft =
+                crate::derive_application_contract(&serde_json::to_vec(&formal_model).unwrap())
+                    .unwrap();
+            assert_eq!(
+                serde_json::to_value(&draft.state_traces).unwrap(),
+                serde_json::to_value(&application.state_traces).unwrap(),
+                "derived contract differs from unchanged oracle"
+            );
+            assert!(!draft.execution_authorized && !draft.independently_verified);
+        }
         let budget = SchedulerOptions::default();
         let mut invalid = application.clone();
         invalid.state_traces[0].transitions[0].component_index = 99;

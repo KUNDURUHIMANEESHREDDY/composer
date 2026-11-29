@@ -138,3 +138,30 @@ The first direct LFM3 1.7B run passed 2/4. The calibrated run passed all four
 replayed requirements plus two new requirements, with 32 acceptance checks.
 The earlier four requirements were known during development of calibration;
 only the final two were fresh for that run.
+
+## Application trace reference compiler
+
+Use derive-application-contract --reference model.json --output draft.json.
+The caller supplies group_sizes, ordered state_fields (name and ty), rules,
+and traces. Each rule identifies group_index/component_index and an optional
+concurrent boolean, ordered operation_fields, updates (state field to typed
+expression), result_type, result expression, and optional database_additions
+(database row key to signed integer delta expression). Expression input slots
+are the declared state fields followed by operation fields. State updates,
+result and database deltas all read the pre-transition snapshot. Unchanged
+state fields retain their values. JSON values must match declared types.
+
+Each trace has initial_state, sequential transitions (group_index,
+component_index, operation), and optional database containing a pinned
+python_image_id and zero or two concurrent_calls (route, state, operation).
+Database rows begin empty; expected final rows are checked sums of explicit
+additive effects. Concurrent request outputs use explicit independent
+snapshots, not inferred shared-state merges. This does not prove arbitrary
+transaction isolation, scheduling, or non-additive database semantics.
+The compiler validates the resulting traces with the existing integration
+engine and returns an advisory wrapper; no runtime is launched and no
+publication is authorized. Independent contract review is still required.
+Persistent worker session synthesis is not supported by this compiler.
+The live concurrent SQLite fixture compares the derived contract with its
+unchanged independently authored oracle, then tests corruption rejection
+and successful publication using the original oracle.
