@@ -1,0 +1,129 @@
+name: NightJar INT8 semantic acceptance
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/nightjar-semantic.yml
+      - crates/integration/src/semantic_retrieval.rs
+      - crates/integration/src/semantic_nightjar.py
+      - crates/integration/src/contract_driven.rs
+      - tests/test_semantic_multidomain_public.py
+      - tests/test_semantic_nightjar_backend.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nightjar-semantic:
+    if: github.repository == 'KUNDURUHIMANEESHREDDY/composer'
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - name: Check out Composer
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+
+      - name: Prepare exact NightJar inference runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/nightjar-venv"
+          "$RUNNER_TEMP/nightjar-venv/bin/python" -m pip install --disable-pip-version-check --no-input --only-binary=:all:             numpy==1.26.4 onnxruntime==1.30.0 tokenizers==0.23.3
+          "$RUNNER_TEMP/nightjar-venv/bin/python" - <<'PY'
+          import numpy, onnxruntime, tokenizers
+          assert numpy.__version__ == "1.26.4"
+          assert onnxruntime.__version__ == "1.30.0"
+          assert tokenizers.__version__ == "0.23.3"
+          print("PASS exact NightJar Python runtime")
+          PY
+          echo "$RUNNER_TEMP/nightjar-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Download and verify pinned NightJar INT8 artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/nightjar"
+          mkdir -p "$root/onnx"
+          base='https://huggingface.co/Shuu12121/NightJar-CodeSearch-Embedding/resolve/d53613dac376a7177fd7089664124200f1dfd5a3'
+          curl --fail --location --silent --show-error "$base/onnx/model_quantized.onnx?download=true" -o "$root/onnx/model_quantized.onnx"
+          curl --fail --location --silent --show-error "$base/onnx/manifest.json?download=true" -o "$root/onnx/manifest.json"
+          curl --fail --location --silent --show-error "$base/tokenizer.json?download=true" -o "$root/tokenizer.json"
+          curl --fail --location --silent --show-error "$base/tokenizer_config.json?download=true" -o "$root/tokenizer_config.json"
+          cat > "$RUNNER_TEMP/nightjar.sha256" <<'EOF'
+          4232e176e2ebc27e80e340e83c806420df3d2f5b72bf4db2f005f23ce37f7e65  PLACEHOLDER/onnx/model_quantized.onnx
+          8c4c6ea22e7ae23b949dbfaf61e69bfcf0786254f8aeb088bec0e1b1e128caa8  PLACEHOLDER/onnx/manifest.json
+          3c580a23b9549a9da1c5f2b6d9f5d923215cc5d6b6f93b46ffa149a3c39c0f6b  PLACEHOLDER/tokenizer.json
+          7b122e7cfbb9cacb94f6cef07809bf88e2cd3d188db684650cc963ac255a8f7c  PLACEHOLDER/tokenizer_config.json
+          EOF
+          sed -i "s|PLACEHOLDER|$root|g" "$RUNNER_TEMP/nightjar.sha256"
+          sha256sum -c "$RUNNER_TEMP/nightjar.sha256"
+          echo "COMPOSER_SEMANTIC_MODEL=$root/onnx/model_quantized.onnx" >> "$GITHUB_ENV"
+          echo "PASS pinned NightJar revision d53613dac376a7177fd7089664124200f1dfd5a3"
+
+      - name: Run fail-closed NightJar backend tests
+        run: python tests/test_semantic_nightjar_backend.py
+
+      - name: Prepare digest-pinned offline Rust verifier image
+        run: bash scripts/prefetch-pinned-rust-verifier.sh
+
+      - name: Prefetch exact reviewed candidate and target dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          prep="$RUNNER_TEMP/nightjar-cargo-prep"
+          mkdir -p "$prep/src"
+          cat > "$prep/Cargo.toml" <<'EOF'
+          [package]
+          name = "nightjar-cache-prep"
+          version = "0.0.0"
+          edition = "2021"
+
+          [dependencies]
+          strsim = "=0.11.1"
+          adler2 = "=2.0.1"
+          crc32fast = "=1.5.5"
+          unicode-ident = "=1.0.27"
+          serde = { version = "1", features = ["derive"] }
+          serde_test = "1"
+          EOF
+          printf 'fn main() {}\n' > "$prep/src/main.rs"
+          cargo fetch --manifest-path "$prep/Cargo.toml" --target x86_64-unknown-linux-gnu
+
+          slab="$RUNNER_TEMP/slab-cache-prep"
+          git clone --quiet --filter=blob:none --no-checkout --config core.autocrlf=false             https://github.com/tokio-rs/slab.git "$slab"
+          git -C "$slab" fetch --quiet --depth 1 origin a1e4346070a48c936d808de75191dee5d01e433c
+          git -C "$slab" checkout --quiet --detach a1e4346070a48c936d808de75191dee5d01e433c
+          cargo fetch --manifest-path "$slab/Cargo.toml" --target x86_64-unknown-linux-gnu
+          echo "PASS registry cache prepared without compiling third-party code"
+
+      - name: Require safe memory headroom
+        shell: bash
+        run: |
+          set -euo pipefail
+          available_kib="$(awk '/MemAvailable:/ {print $2}' /proc/meminfo)"
+          echo "MemAvailable=${available_kib} KiB"
+          if [[ -z "$available_kib" || "$available_kib" -lt 3145728 ]]; then
+            echo "ERROR require at least 3 GiB MemAvailable before NightJar + Docker acceptance" >&2
+            exit 1
+          fi
+
+      - name: Run six-case NightJar ranking and independent integration gate
+        shell: bash
+        env:
+          COMPOSER_SOURCE_CONTEXT: "0"
+          CARGO_BUILD_JOBS: "1"
+        run: |
+          set -o pipefail
+          python -u tests/test_semantic_multidomain_public.py 2>&1 | tee nightjar-semantic-evidence.log
+
+      - name: Retain NightJar evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: nightjar-semantic-evidence
+          path: nightjar-semantic-evidence.log
+          if-no-files-found: warn
