@@ -449,6 +449,232 @@ pub fn execute_architecture_with_regeneration(
     Ok(outcome)
 }
 
+/// Atomic publication of a complete, explicitly bound graph of reviewed
+/// Rust component outputs. This is not proof of arbitrary application behavior.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AtomicArchitectureResult {
+    pub published: bool,
+    pub output_root: std::path::PathBuf,
+    /// Relative paths under output_root, not the historical staging paths in evidence.
+    pub components: BTreeMap<String, String>,
+    pub execution: ExecutionOutcome,
+}
+
+fn atomic_error(e: impl std::fmt::Display) -> OrchestrationError {
+    OrchestrationError::Repair(format!("atomic publication: {e}"))
+}
+
+/// First supported transaction scope: Windows, a trusted exclusive parent,
+/// two to sixteen independent reviewed Rust outputs, exact bindings and no
+/// in-place writers. No output is exposed at the requested destination
+/// until every decision has completed with its required assurance.
+pub fn execute_atomic_architecture(
+    plan: &ArchitecturePlan,
+    manifest: &BindingManifest,
+    output_root: &std::path::Path,
+    options: &SchedulerOptions,
+) -> Result<AtomicArchitectureResult, OrchestrationError> {
+    use std::{
+        collections::BTreeSet,
+        fs,
+        path::{Component, Path},
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    if !cfg!(windows) {
+        return Err(atomic_error(
+            "Windows directory publication is the currently supported platform",
+        ));
+    }
+    plan.validate().map_err(atomic_error)?;
+    validate_manifest(plan, manifest)?;
+    if !(2..=16).contains(&plan.decisions.len())
+        || manifest.rules.len() != plan.decisions.len()
+        || plan.decisions.iter().any(|d| {
+            matches!(
+                d.status,
+                DecisionStatus::Failed | DecisionStatus::Superseded
+            )
+        })
+        || !output_root.is_absolute()
+        || !matches!(
+            output_root.components().next_back(),
+            Some(Component::Normal(_))
+        )
+    {
+        return Err(atomic_error(
+            "requires a fresh complete graph of 2-16 decisions and an absolute new output root",
+        ));
+    }
+    let parent = output_root
+        .parent()
+        .ok_or_else(|| atomic_error("missing parent"))?
+        .canonicalize()
+        .map_err(atomic_error)?;
+    let final_root = parent.join(
+        output_root
+            .file_name()
+            .ok_or_else(|| atomic_error("missing output name"))?,
+    );
+    if fs::symlink_metadata(&final_root).is_ok() {
+        return Err(atomic_error("output already exists"));
+    }
+    let mut remapped = manifest.clone();
+    let mut components = BTreeMap::new();
+    let mut names = BTreeSet::new();
+    let mut ids = BTreeSet::new();
+    // Only output roots are redirected. Trusted source and oracle paths remain unchanged.
+    for rule in &remapped.rules {
+        let id = rule
+            .selector
+            .decision_id
+            .as_ref()
+            .ok_or_else(|| atomic_error("exact decision binding required"))?;
+        if rule.selector.specificity() != 1 || !ids.insert(id.clone()) {
+            return Err(atomic_error("duplicate or broad decision binding"));
+        }
+        let (target, output): (&Path, &Path) = match &rule.binding {
+            DecisionBinding::RecoverUpstreamRust {
+                target_root,
+                output_root,
+                strict_closure: true,
+                license_reviewed: true,
+                reviewed_archive_pins: Some(_),
+                ..
+            } => (target_root, output_root),
+            DecisionBinding::ContractBatchRust {
+                target,
+                output,
+                license_reviewed: true,
+                discovery_decision_ids,
+                ..
+            } if discovery_decision_ids.is_empty() => (target, output),
+            _ => {
+                return Err(atomic_error(
+                    "only strict reviewed Rust upstream and batch verifier bindings are admitted",
+                ));
+            }
+        };
+        let source = target.canonicalize().map_err(atomic_error)?;
+        if !source.is_dir() || final_root.starts_with(&source) || source.starts_with(&final_root) {
+            return Err(atomic_error("target overlaps publication root"));
+        }
+        let name = output
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| atomic_error("invalid component name"))?;
+        // Prefix excludes Windows reserved device names.
+        if output != output_root.join(name)
+            || !name.starts_with("component-")
+            || name.len() > 80
+            || name.len() == 10
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            || !names.insert(name.to_owned())
+        {
+            return Err(atomic_error(
+                "each component output must be a unique component-* direct child of output root",
+            ));
+        }
+        components.insert(id.clone(), name.to_owned());
+    }
+    if plan.decisions.iter().any(|d| !ids.contains(&d.id)) {
+        return Err(atomic_error("unbound decision"));
+    }
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(atomic_error)?
+        .as_nanos();
+    let scratch = parent.join(format!(".composer-atomic-{}-{nonce}", std::process::id()));
+    fs::create_dir(&scratch).map_err(atomic_error)?;
+    let attempt = (|| {
+        for rule in &mut remapped.rules {
+            let id = rule
+                .selector
+                .decision_id
+                .as_ref()
+                .expect("validated exact rule");
+            let staged = scratch.join(&components[id]);
+            match &mut rule.binding {
+                DecisionBinding::RecoverUpstreamRust { output_root, .. } => *output_root = staged,
+                DecisionBinding::ContractBatchRust { output, .. } => *output = staged,
+                _ => unreachable!("validated binding"),
+            }
+        }
+        // Run the same scheduler, not a separate execution engine.
+        let mut budget = options.clone();
+        budget.auto_repair = false;
+        let execution = execute_architecture(plan, &remapped, &budget)?;
+        let mut result = AtomicArchitectureResult {
+            published: false,
+            output_root: final_root.clone(),
+            components,
+            execution,
+        };
+        if !result.execution.summary.verification_complete {
+            return Ok(result);
+        }
+        // Reject unexpected entries and links, including Windows reparse points.
+        let mut count = 0usize;
+        let mut stack = vec![scratch.clone()];
+        while let Some(dir) = stack.pop() {
+            for entry in fs::read_dir(&dir).map_err(atomic_error)? {
+                let entry = entry.map_err(atomic_error)?;
+                count += 1;
+                if count > 100_000 {
+                    return Err(atomic_error("publication entry budget exceeded"));
+                }
+                let meta = fs::symlink_metadata(entry.path()).map_err(atomic_error)?;
+                #[cfg(windows)]
+                let reparse = {
+                    use std::os::windows::fs::MetadataExt;
+                    meta.file_attributes() & 0x400 != 0
+                };
+                #[cfg(not(windows))]
+                let reparse = false;
+                if reparse || meta.file_type().is_symlink() || (!meta.is_dir() && !meta.is_file()) {
+                    return Err(atomic_error("non-regular output or reparse point"));
+                }
+                if dir == scratch
+                    && (!meta.is_dir()
+                        || !names.contains(&entry.file_name().to_string_lossy().into_owned()))
+                {
+                    return Err(atomic_error("unexpected staged output"));
+                }
+                if meta.is_dir() {
+                    stack.push(entry.path());
+                }
+            }
+        }
+        for name in &names {
+            if !scratch.join(name).is_dir() {
+                return Err(atomic_error("missing verified component output"));
+            }
+        }
+        let ledger = serde_json::json!({"schema_version":1,"scope":"verified component bundle; cross-component behavior is not implied",
+            "publication":"single directory rename","components":result.components,"execution":result.execution});
+        let bytes = serde_json::to_vec_pretty(&ledger)?;
+        if bytes.len() > 32 * 1024 * 1024 {
+            return Err(atomic_error("evidence exceeds 32 MiB"));
+        }
+        fs::write(scratch.join("composer-architecture-evidence.json"), bytes)
+            .map_err(atomic_error)?;
+        if fs::symlink_metadata(&final_root).is_ok() {
+            return Err(atomic_error("output appeared during staging"));
+        }
+        // Same parent/volume. On Windows an existing directory cannot be
+        // replaced by this rename. Parent must be controlled by the caller.
+        fs::rename(&scratch, &final_root).map_err(atomic_error)?;
+        result.published = true;
+        Ok(result)
+    })();
+    if scratch.exists() {
+        fs::remove_dir_all(&scratch).map_err(atomic_error)?;
+    }
+    attempt
+}
+
 fn retryable_repair_failure(binding: &DecisionBinding, failure: &EngineFailure) -> bool {
     // Infrastructure, policy and provenance failures must not become repairs.
     (matches!(binding, DecisionBinding::ComposeGlueSearch { .. })
@@ -1036,6 +1262,161 @@ mod rust_repair_tests {
         .unwrap();
         assert!(!proof["strict_registry_closure"].is_null());
         assert_eq!(proof["reviewed_archive_verified"], true);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires Windows Docker and pinned strsim cache"]
+    fn live_atomic_bundle_rolls_back_late_failure_and_publishes_all() {
+        use composer_core::{DecisionRisk, ExecutionWave};
+        use std::fs;
+        let root = std::env::temp_dir().join(format!(
+            "composer-atomic-bundle-test-{}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
+        let final_root = root.join("application");
+        let mut plan = composer_core::compile_architecture("build a local task app").unwrap();
+        let ids: Vec<_> = plan
+            .decisions
+            .iter()
+            .take(2)
+            .map(|d| d.id.clone())
+            .collect();
+        plan.decisions.truncate(2);
+        plan.risk_register.clear();
+        for (i, d) in plan.decisions.iter_mut().enumerate() {
+            d.category = DecisionCategory::Verification;
+            d.dependencies = if i == 0 { vec![] } else { vec![ids[0].clone()] };
+            d.acceptance_criteria = vec!["Independent string similarity contract passes.".into()];
+        }
+        plan.execution_waves = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| ExecutionWave {
+                index: i,
+                decision_ids: vec![id.clone()],
+            })
+            .collect();
+        plan.summary.decision_count = 2;
+        plan.summary.execution_wave_count = 2;
+        plan.summary.high_or_critical_risk_decisions = plan
+            .decisions
+            .iter()
+            .filter(|d| matches!(d.risk, DecisionRisk::High | DecisionRisk::Critical))
+            .count();
+        plan.validate().unwrap();
+        let contract=b"use repair_fixture::ported_similarity;\n#[test] fn oracle(){assert_eq!(ported_similarity(\"abc\",\"abc\"),1.0);assert!(ported_similarity(\"MARTHA\",\"MARHTA\")>0.96);assert!(ported_similarity(\"MARTHA\",\"MARHTA\")<0.962);}\n";
+        let mut manifest = BindingManifest {
+            schema_version: 1,
+            rules: vec![],
+        };
+        for (i, id) in ids.iter().enumerate() {
+            let sub = root.join(format!("case-{i}"));
+            let target = sub.join("target");
+            fs::create_dir_all(target.join("src")).unwrap();
+            fs::create_dir_all(target.join("tests")).unwrap();
+            fs::write(
+                target.join("Cargo.toml"),
+                b"[package]\nname='repair_fixture'\nversion='0.1.0'\nedition='2024'\n",
+            )
+            .unwrap();
+            fs::write(target.join("src/lib.rs"), "").unwrap();
+            fs::write(target.join("tests/contract.rs"), contract).unwrap();
+            let mut binding = upstream(&sub, if i == 0 { "jaro_winkler" } else { "jaro" });
+            if let DecisionBinding::RecoverUpstreamRust { output_root, .. } = &mut binding {
+                *output_root = final_root.join(format!("component-{i}"));
+            }
+            manifest.rules.push(BindingRule {
+                selector: crate::BindingSelector {
+                    decision_id: Some(id.clone()),
+                    subsystem: None,
+                    category: None,
+                },
+                binding,
+            });
+        }
+        let options = SchedulerOptions::default();
+        let mut incomplete = manifest.clone();
+        incomplete.rules.pop();
+        assert!(execute_atomic_architecture(&plan, &incomplete, &final_root, &options).is_err());
+        let mut wrong_output = manifest.clone();
+        if let DecisionBinding::RecoverUpstreamRust { output_root, .. } =
+            &mut wrong_output.rules[1].binding
+        {
+            *output_root = root.join("outside");
+        }
+        assert!(execute_atomic_architecture(&plan, &wrong_output, &final_root, &options).is_err());
+        assert!(!root.join("outside").exists());
+        assert!(!final_root.exists());
+        // An execution budget failure after the first verified component
+        // must also discard the entire unpublished transaction.
+        let bounded = SchedulerOptions {
+            auto_repair: false,
+            max_engine_executions: 1,
+        };
+        assert!(matches!(
+            execute_atomic_architecture(&plan, &manifest, &final_root, &bounded),
+            Err(OrchestrationError::ExecutionLimitExceeded)
+        ));
+        assert!(!final_root.exists());
+        assert!(!fs::read_dir(&root).unwrap().any(|e| {
+            e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".composer-atomic-")
+        }));
+        let failed = execute_atomic_architecture(&plan, &manifest, &final_root, &options).unwrap();
+        assert!(!failed.published);
+        assert_eq!(failed.execution.summary.verified, 1);
+        assert_eq!(failed.execution.summary.failed, 1);
+        assert!(!final_root.exists());
+        assert!(!fs::read_dir(&root).unwrap().any(|e| {
+            e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".composer-atomic-")
+        }));
+        let mut good = manifest.clone();
+        if let DecisionBinding::RecoverUpstreamRust { candidates, .. } = &mut good.rules[1].binding
+        {
+            candidates[0].public_symbol = "jaro_winkler".into();
+        }
+        let result = execute_atomic_architecture(&plan, &good, &final_root, &options).unwrap();
+        assert!(result.published);
+        assert!(result.execution.summary.verification_complete);
+        assert_eq!(result.execution.summary.verified, 2);
+        assert_eq!(result.components.len(), 2);
+        for i in 0..2 {
+            assert!(
+                final_root
+                    .join(format!(
+                        "component-{i}/composer-upstream-crate-evidence.json"
+                    ))
+                    .is_file()
+            );
+            assert_eq!(
+                fs::read(root.join(format!("case-{i}/target/tests/contract.rs"))).unwrap(),
+                contract
+            );
+        }
+        assert!(
+            final_root
+                .join("composer-architecture-evidence.json")
+                .is_file()
+        );
+        assert!(!fs::read_dir(&root).unwrap().any(|e| {
+            e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".composer-atomic-")
+        }));
+        let before = fs::read(final_root.join("composer-architecture-evidence.json")).unwrap();
+        assert!(execute_atomic_architecture(&plan, &good, &final_root, &options).is_err());
+        assert_eq!(
+            fs::read(final_root.join("composer-architecture-evidence.json")).unwrap(),
+            before
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

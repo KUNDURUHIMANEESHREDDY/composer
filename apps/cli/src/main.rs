@@ -175,6 +175,21 @@ enum Command {
         #[arg(long, default_value_t = 512)]
         max_engine_executions: usize,
     },
+    /// Atomically publish a fully bound graph of reviewed Rust component outputs.
+    ExecuteAtomicArchitecture {
+        #[arg(long)]
+        plan: PathBuf,
+        #[arg(long)]
+        bindings: PathBuf,
+        /// New absolute bundle directory; its parent must already exist.
+        #[arg(long)]
+        application_root: PathBuf,
+        /// Separate execution result file (must not exist).
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long, default_value_t = 512)]
+        max_engine_executions: usize,
+    },
     /// Clone and inspect a public GitHub repository without running its code.
     Inspect {
         /// HTTPS URL of a public GitHub repository.
@@ -1011,6 +1026,70 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             if outcome.summary.failed > 0 {
                 return Err("architecture execution failed; inspect execution ledger".into());
             }
+        }
+        Command::ExecuteAtomicArchitecture {
+            plan,
+            bindings,
+            application_root,
+            output,
+            max_engine_executions,
+        } => {
+            use composer_orchestration::execute_atomic_architecture;
+            if fs::symlink_metadata(&output).is_ok() {
+                return Err("execution result already exists".into());
+            }
+            let plan = parse_architecture_plan(&read_bounded_regular(&plan, 12 * 1024 * 1024)?)?;
+            let manifest: BindingManifest =
+                serde_json::from_slice(&read_bounded_regular(&bindings, 8 * 1024 * 1024)?)?;
+            // The separate CLI report must have an existing parent. The
+            // canonical publication ledger is committed inside the bundle.
+            let report_parent = output
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .canonicalize()?;
+            if !report_parent.is_dir() || output.file_name().is_none() {
+                return Err("invalid execution result destination".into());
+            }
+            let application_parent = application_root
+                .parent()
+                .ok_or("missing application root parent")?
+                .canonicalize()?;
+            let publication = application_parent.join(
+                application_root
+                    .file_name()
+                    .ok_or("missing application root name")?,
+            );
+            let report_path = report_parent.join(output.file_name().ok_or("missing report name")?);
+            // Windows paths are case insensitive by default; avoid treating
+            // alternate case spellings as independent destinations.
+            if report_path
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&publication.to_string_lossy())
+            {
+                return Err("execution result must be outside the application root".into());
+            }
+            let result = execute_atomic_architecture(
+                &plan,
+                &manifest,
+                &application_root,
+                &SchedulerOptions {
+                    auto_repair: false,
+                    max_engine_executions,
+                },
+            )?;
+            let bytes = serde_json::to_vec_pretty(&result)?;
+            if bytes.len() > 32 * 1024 * 1024 {
+                return Err("atomic result exceeds 32 MiB".into());
+            }
+            write_new_file(&output, &bytes)?;
+            if !result.published {
+                return Err("transaction not published; inspect execution result".into());
+            }
+            println!(
+                "Verified component bundle published to {}",
+                result.output_root.display()
+            );
         }
         Command::Inspect {
             repository_url,
