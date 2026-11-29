@@ -21,7 +21,10 @@ mod spec_extract;
 pub use reference_contract::{
     ReferenceCase, ReferenceContract, ReferenceCorrection, derive_reference_contract,
 };
-pub use spec_extract::{ExtractedSpecification, extract_catalog_spec, extract_reference_spec};
+pub use spec_extract::{
+    ExtractedSpecification, extract_calibrated_spec, extract_catalog_spec, extract_composed_spec,
+    extract_reference_spec,
+};
 
 pub use model::{
     BindingManifest, BindingRule, BindingSelector, DecisionBinding, DecisionExecutionRecord,

@@ -107,6 +107,12 @@ enum Command {
     },
     /// Extract a bounded specification and evaluate it against withheld caller evidence.
     ExtractReferenceSpec {
+        /// Select from bounded nested expressions and guarded state updates.
+        #[arg(long, conflicts_with = "typed_catalog")]
+        composed_catalog: bool,
+        /// Separate selection examples; disjoint from final acceptance observations.
+        #[arg(long, requires = "composed_catalog")]
+        selection_evidence: Option<PathBuf>,
         /// Select from exact-type primitive expressions rather than generating a tree.
         #[arg(long)]
         typed_catalog: bool,
@@ -734,6 +740,8 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             println!("{}", serde_json::to_string_pretty(&proof)?);
         }
         Command::ExtractReferenceSpec {
+            composed_catalog,
+            selection_evidence,
             typed_catalog,
             evidence,
             provider,
@@ -741,7 +749,8 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             output,
         } => {
             use composer_orchestration::{
-                HttpCompositionModel, ModelProvider, extract_catalog_spec, extract_reference_spec,
+                HttpCompositionModel, ModelProvider, extract_calibrated_spec, extract_catalog_spec,
+                extract_composed_spec, extract_reference_spec,
             };
             if output.exists() {
                 return Err("specification output already exists".into());
@@ -755,7 +764,12 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             };
             let bytes = read_bounded_regular(&evidence, 65536)?;
             let model = HttpCompositionModel { provider, model };
-            let report = if typed_catalog {
+            let report = if let Some(selection) = selection_evidence {
+                let selection = read_bounded_regular(&selection, 65536)?;
+                extract_calibrated_spec(&model, &selection, &bytes)?
+            } else if composed_catalog {
+                extract_composed_spec(&model, &bytes)?
+            } else if typed_catalog {
                 extract_catalog_spec(&model, &bytes)?
             } else {
                 extract_reference_spec(&model, &bytes)?

@@ -109,3 +109,32 @@ an exact ID. Candidate construction uses signature types, not evidence or
 requirement keywords. Only descriptions and IDs are sent. Nested expressions
 and expressions requiring constants use the expression-tree mode instead.
 Set COMPOSER_SPEC_CATALOG=1 to run the same live harness in catalog mode.
+
+## Composed expression selection
+
+Use --composed-catalog to enumerate bounded two-operation compositions over
+the exact signature, including nested unary/binary expressions and Boolean-
+guarded primitive state updates. The catalog is generated from types and the
+existing operation table, not requirement keywords. More than 96 candidates
+or 16 KiB of catalog description data fails closed. This is not exhaustive
+expression synthesis; arbitrary deeper trees, persistent state, concurrency,
+and application side effects are not supported by this catalog.
+
+Optionally supply --selection-evidence selection.json with --composed-catalog.
+It must have the same requirement, signature and pure/transition mode as the
+acceptance evidence. The deterministic interpreter filters candidates on the
+separate selection observations, then the model chooses one surviving ID.
+Canonical argument tuples, including state/event inputs from traces, must be
+disjoint between selection and acceptance. Neither set of raw observations
+is sent to the model, although the surviving candidate set depends on the
+selection evidence. No final acceptance result is used to select or retry.
+Reports include both evidence hashes, counts before and after filtering,
+and the extraction mode. All outputs remain advisory finite-evidence matches,
+not independent proofs of semantic completeness or execution authorization.
+
+Live harnesses: tests/test_live_spec_composed.py (direct selection) and
+tests/test_live_spec_calibrated.py (separate calibration and acceptance).
+The first direct LFM3 1.7B run passed 2/4. The calibrated run passed all four
+replayed requirements plus two new requirements, with 32 acceptance checks.
+The earlier four requirements were known during development of calibration;
+only the final two were fresh for that run.

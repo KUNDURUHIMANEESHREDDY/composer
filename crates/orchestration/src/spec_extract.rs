@@ -49,13 +49,20 @@ struct CatalogProposal {
 fn typed_catalog(
     params: &[crate::reference_contract::Type],
     output: crate::reference_contract::Type,
+    composed: bool,
+    stateful: bool,
 ) -> Result<Vec<Value>, String> {
     let mut candidates = Vec::new();
+    let mut primitives = Vec::new();
+    let mut seen = BTreeSet::new();
     let mut add = |behavior: String, expression: Value| -> Result<(), String> {
         let node: Expr = serde_json::from_value(expression.clone())
             .map_err(|_| "internal catalog expression invalid")?;
-        if expression_type(&node, params, 0, &mut 0).ok() == Some(output) {
-            candidates.push(json!({"id":format!("c{}",candidates.len()),"behavior":behavior,"expression":expression}));
+        if let Ok(ty) = expression_type(&node, params, 0, &mut 0) {
+            primitives.push((behavior.clone(), expression.clone(), ty));
+            if ty == output && seen.insert(expression.to_string()) {
+                candidates.push(json!({"id":format!("c{}",candidates.len()),"behavior":behavior,"expression":expression}));
+            }
         }
         Ok(())
     };
@@ -113,10 +120,74 @@ fn typed_catalog(
             }
         }
     }
-    if candidates.is_empty() || candidates.len() > 64 {
-        return Err(
-            "typed catalog requires 1-64 eligible operations; use expression-tree mode".into(),
-        );
+    drop(add);
+    if composed {
+        // Enumerate from the same operation table. Neither requirement words
+        // nor withheld evidence participate in enumeration or ordering.
+        let mut add_nested = |behavior: String, expression: Value| -> Result<(), String> {
+            let node: Expr = serde_json::from_value(expression.clone())
+                .map_err(|_| "internal composed expression invalid")?;
+            if expression_type(&node, params, 0, &mut 0).ok() == Some(output)
+                && seen.insert(expression.to_string())
+            {
+                if candidates.len() >= 96 {
+                    return Err(
+                        "composed catalog exceeds 96 candidates; use expression-tree mode".into(),
+                    );
+                }
+                candidates.push(json!({"id":format!("c{}",candidates.len()),"behavior":behavior,"expression":expression}));
+            }
+            Ok(())
+        };
+        for (description, expression, ty) in &primitives {
+            if expression["kind"] == "input" {
+                continue;
+            }
+            for (op, _) in unary {
+                add_nested(
+                    format!("{op}({description})"),
+                    json!({"kind":"unary","op":op,"value":expression}),
+                )?;
+            }
+            for j in 0..params.len() {
+                for (op, _) in binary {
+                    add_nested(
+                        format!("{op}(({description}), input {j})"),
+                        json!({"kind":"binary","op":op,"left":expression,"right":input(j)}),
+                    )?;
+                    add_nested(
+                        format!("{op}(input {j}, ({description}))"),
+                        json!({"kind":"binary","op":op,"left":input(j),"right":expression}),
+                    )?;
+                }
+            }
+            // Guarded state updates: explicit Boolean event controls whether
+            // the primitive update is applied or the state is left unchanged.
+            if stateful && *ty == output {
+                for (j, t) in params.iter().enumerate().skip(1) {
+                    if *t == crate::reference_contract::Type::Boolean {
+                        add_nested(
+                            format!(
+                                "if input {j} is true: {description}; otherwise preserve input 0"
+                            ),
+                            json!({"kind":"if","condition":input(j),"then_value":expression,"else_value":input(0)}),
+                        )?;
+                        add_nested(
+                            format!(
+                                "if input {j} is false: {description}; otherwise preserve input 0"
+                            ),
+                            json!({"kind":"if","condition":input(j),"then_value":input(0),"else_value":expression}),
+                        )?;
+                    }
+                }
+            }
+        }
+    }
+    let limit = if composed { 96 } else { 64 };
+    if candidates.is_empty() || candidates.len() > limit {
+        return Err(format!(
+            "typed catalog requires 1-{limit} eligible operations; use expression-tree mode"
+        ));
     }
     Ok(candidates)
 }
@@ -165,6 +236,10 @@ pub struct ExtractedSpecification {
     pub cases_checked: usize,
     pub transition_steps_checked: usize,
     pub evidence_matches: bool,
+    pub extraction_mode: &'static str,
+    pub selection_evidence_sha256: Option<String>,
+    pub candidates_before_selection: Option<usize>,
+    pub candidates_after_selection: Option<usize>,
     pub specification_independently_verified: bool,
     pub execution_authorized: bool,
     pub assurance: &'static str,
@@ -173,36 +248,28 @@ pub fn extract_reference_spec(
     model: &dyn CompositionModel,
     evidence: &[u8],
 ) -> Result<ExtractedSpecification, String> {
-    extract_inner(model, evidence, false)
+    extract_inner(model, evidence, false, false, None)
 }
 pub fn extract_catalog_spec(
     model: &dyn CompositionModel,
     evidence: &[u8],
 ) -> Result<ExtractedSpecification, String> {
-    extract_inner(model, evidence, true)
+    extract_inner(model, evidence, true, false, None)
 }
-fn extract_inner(
+pub fn extract_composed_spec(
     model: &dyn CompositionModel,
     evidence: &[u8],
-    catalog: bool,
 ) -> Result<ExtractedSpecification, String> {
-    if evidence.len() > 65536 {
-        return Err("evidence exceeds byte bound".into());
-    }
-    let e: Evidence =
-        serde_json::from_slice(evidence).map_err(|_| "invalid independent evidence schema")?;
-    if !clean(&e.requirement, 4096) {
-        return Err("invalid requirement".into());
-    }
-    let (_, params, result) = parse_signature(&e.signature)?;
+    extract_inner(model, evidence, true, true, None)
+}
+fn validate_evidence(
+    e: &Evidence,
+    params: &[&str],
+    result: &str,
+) -> Result<BTreeSet<Vec<String>>, String> {
     if !(1..=4).contains(&params.len()) || e.cases.len() > 64 || e.traces.len() > 8 {
         return Err("invalid evidence bounds".into());
     }
-    let types = params
-        .iter()
-        .map(|t| scalar_type(t))
-        .collect::<Result<Vec<_>, _>>()?;
-    let output_type = scalar_type(result)?;
     let mut unique = BTreeSet::new();
     for c in &e.cases {
         if c.inputs.len() != params.len() {
@@ -211,7 +278,7 @@ fn extract_inner(
         let canonical = c
             .inputs
             .iter()
-            .zip(&params)
+            .zip(params)
             .map(|(v, t)| parse_scalar(v, t).map(|s| s.text()))
             .collect::<Result<Vec<_>, _>>()?;
         parse_scalar(&c.expected, result)?;
@@ -230,19 +297,23 @@ fn extract_inner(
                 return Err("each trace needs 2-16 steps".into());
             }
             let initial = parse_scalar(&t.initial, params[0])?.text();
+            let mut state = initial.clone();
             let mut key = vec![vec![initial]];
             for step in &t.steps {
                 if step.inputs.len() != params.len() - 1 {
                     return Err("transition input arity mismatch".into());
                 }
-                key.push(
-                    step.inputs
-                        .iter()
-                        .zip(&params[1..])
-                        .map(|(v, t)| parse_scalar(v, t).map(|s| s.text()))
-                        .collect::<Result<Vec<_>, _>>()?,
-                );
-                parse_scalar(&step.expected_state, result)?;
+                let events = step
+                    .inputs
+                    .iter()
+                    .zip(&params[1..])
+                    .map(|(v, t)| parse_scalar(v, t).map(|s| s.text()))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let mut observed = vec![state];
+                observed.extend(events.clone());
+                unique.insert(observed);
+                key.push(events);
+                state = parse_scalar(&step.expected_state, result)?.text();
             }
             if !sequences.insert(key) {
                 return Err("duplicate state trace".into());
@@ -254,6 +325,103 @@ fn extract_inner(
             return Err("insufficient independent cases".into());
         }
     }
+    Ok(unique)
+}
+fn check_evidence(
+    e: &Evidence,
+    params: &[&str],
+    result: &str,
+    expr: &Expr,
+) -> Result<(usize, usize), String> {
+    let mut cases_checked = 0;
+    let mut transition_steps_checked = 0;
+    for (i, c) in e.cases.iter().enumerate() {
+        let inputs = c
+            .inputs
+            .iter()
+            .zip(params)
+            .map(|(v, t)| parse_scalar(v, t))
+            .collect::<Result<Vec<_>, _>>()?;
+        let expected = parse_scalar(&c.expected, result)?;
+        let actual = evaluate(expr, &inputs)?;
+        if actual != expected {
+            return Err(format!(
+                "independent case {i} rejected proposed specification"
+            ));
+        }
+        cases_checked += 1;
+    }
+    for (i, t) in e.traces.iter().enumerate() {
+        let mut state = parse_scalar(&t.initial, params[0])?;
+        for (j, step) in t.steps.iter().enumerate() {
+            let mut inputs = vec![state];
+            inputs.extend(
+                step.inputs
+                    .iter()
+                    .zip(&params[1..])
+                    .map(|(v, t)| parse_scalar(v, t))
+                    .collect::<Result<Vec<_>, _>>()?,
+            );
+            state = evaluate(expr, &inputs)?;
+            if state != parse_scalar(&step.expected_state, result)? {
+                return Err(format!(
+                    "independent trace {i} step {j} rejected proposed specification"
+                ));
+            }
+            transition_steps_checked += 1;
+        }
+    }
+    Ok((cases_checked, transition_steps_checked))
+}
+pub fn extract_calibrated_spec(
+    model: &dyn CompositionModel,
+    selection: &[u8],
+    acceptance: &[u8],
+) -> Result<ExtractedSpecification, String> {
+    extract_inner(model, acceptance, true, true, Some(selection))
+}
+fn extract_inner(
+    model: &dyn CompositionModel,
+    evidence: &[u8],
+    catalog: bool,
+    composed: bool,
+    selection: Option<&[u8]>,
+) -> Result<ExtractedSpecification, String> {
+    if evidence.len() > 65536 {
+        return Err("evidence exceeds byte bound".into());
+    }
+    let e: Evidence =
+        serde_json::from_slice(evidence).map_err(|_| "invalid independent evidence schema")?;
+    if !clean(&e.requirement, 4096) {
+        return Err("invalid requirement".into());
+    }
+    let (_, params, result) = parse_signature(&e.signature)?;
+    let types = params
+        .iter()
+        .map(|t| scalar_type(t))
+        .collect::<Result<Vec<_>, _>>()?;
+    let output_type = scalar_type(result)?;
+    let acceptance_inputs = validate_evidence(&e, &params, result)?;
+    let calibration = if let Some(bytes) = selection {
+        if bytes.len() > 65536 {
+            return Err("selection evidence exceeds byte bound".into());
+        }
+        let sample: Evidence =
+            serde_json::from_slice(bytes).map_err(|_| "invalid selection evidence schema")?;
+        if sample.requirement != e.requirement
+            || sample.signature != e.signature
+            || sample.traces.is_empty() != e.traces.is_empty()
+        {
+            return Err("selection evidence requirement, signature or mode differs from acceptance evidence".into());
+        }
+        let selection_inputs = validate_evidence(&sample, &params, result)?;
+        if !acceptance_inputs.is_disjoint(&selection_inputs) {
+            return Err("selection and acceptance observations overlap".into());
+        }
+        Some(sample)
+    } else {
+        None
+    };
     // Never send expected values, probe inputs, trace initial state, or
     // observed mismatches to the proposer. No test-guided retries.
     let mode = if e.traces.is_empty() {
@@ -261,12 +429,37 @@ fn extract_inner(
     } else {
         "state_transition"
     };
+    let mut candidates_before_selection = None;
+    let mut candidates_after_selection = None;
     let p: Proposal = if catalog {
-        let candidates = typed_catalog(&types, output_type)?;
+        let mut candidates = typed_catalog(&types, output_type, composed, !e.traces.is_empty())?;
+        if let Some(sample) = &calibration {
+            candidates_before_selection = Some(candidates.len());
+            let mut survivors = Vec::new();
+            for candidate in candidates {
+                let expr: Expr = serde_json::from_value(candidate["expression"].clone())
+                    .map_err(|_| "invalid catalog expression")?;
+                if check_evidence(sample, &params, result, &expr).is_ok() {
+                    survivors.push(candidate);
+                }
+            }
+            candidates = survivors;
+            candidates_after_selection = Some(candidates.len());
+            if candidates.is_empty() {
+                return Err("no composed candidate matches the separate selection evidence".into());
+            }
+        }
         let descriptions = candidates
             .iter()
             .map(|c| json!({"id":c["id"],"behavior":c["behavior"]}))
             .collect::<Vec<_>>();
+        if serde_json::to_vec(&descriptions)
+            .map_err(|_| "catalog serialization failed")?
+            .len()
+            > 16384
+        {
+            return Err("catalog prompt exceeds size bound".into());
+        }
         let raw=model.complete(CATALOG_SYSTEM,&json!({"requirement":e.requirement,"signature":e.signature,"mode":mode,"candidates":descriptions}))?;
         if raw.len() > 32768 {
             return Err("specification proposal exceeds bound".into());
@@ -304,7 +497,7 @@ fn extract_inner(
         return Err("invalid specification uncertainties".into());
     }
     let mut report = ExtractedSpecification {
-        requirement: e.requirement,
+        requirement: e.requirement.clone(),
         signature: e.signature.clone(),
         expression: None,
         uncertainties: p.uncertainties,
@@ -312,6 +505,18 @@ fn extract_inner(
         cases_checked: 0,
         transition_steps_checked: 0,
         evidence_matches: false,
+        selection_evidence_sha256: selection.map(|b| format!("{:x}", Sha256::digest(b))),
+        candidates_before_selection,
+        candidates_after_selection,
+        extraction_mode: if selection.is_some() {
+            "calibrated_catalog"
+        } else if composed {
+            "composed_catalog"
+        } else if catalog {
+            "typed_catalog"
+        } else {
+            "expression_tree"
+        },
         specification_independently_verified: false,
         execution_authorized: false,
         assurance: "model_extracted_specification_finite_evidence_only",
@@ -330,42 +535,9 @@ fn extract_inner(
     if !report.uncertainties.is_empty() {
         return Ok(report);
     }
-    for (i, c) in e.cases.iter().enumerate() {
-        let inputs = c
-            .inputs
-            .iter()
-            .zip(&params)
-            .map(|(v, t)| parse_scalar(v, t))
-            .collect::<Result<Vec<_>, _>>()?;
-        let expected = parse_scalar(&c.expected, result)?;
-        let actual = evaluate(&expr, &inputs)?;
-        if actual != expected {
-            return Err(format!(
-                "independent case {i} rejected proposed specification"
-            ));
-        }
-        report.cases_checked += 1;
-    }
-    for (i, t) in e.traces.iter().enumerate() {
-        let mut state = parse_scalar(&t.initial, params[0])?;
-        for (j, step) in t.steps.iter().enumerate() {
-            let mut inputs = vec![state];
-            inputs.extend(
-                step.inputs
-                    .iter()
-                    .zip(&params[1..])
-                    .map(|(v, t)| parse_scalar(v, t))
-                    .collect::<Result<Vec<_>, _>>()?,
-            );
-            state = evaluate(&expr, &inputs)?;
-            if state != parse_scalar(&step.expected_state, result)? {
-                return Err(format!(
-                    "independent trace {i} step {j} rejected proposed specification"
-                ));
-            }
-            report.transition_steps_checked += 1;
-        }
-    }
+    let (cases_checked, transition_steps_checked) = check_evidence(&e, &params, result, &expr)?;
+    report.cases_checked = cases_checked;
+    report.transition_steps_checked = transition_steps_checked;
     report.evidence_matches = true;
     Ok(report)
 }
@@ -421,6 +593,98 @@ mod tests {
                 .evidence_matches
         );
         assert!(extract_catalog_spec(&Select(false), &e).is_err());
+    }
+    #[test]
+    fn composed_catalog_checks_nested_and_guarded_state_updates() {
+        struct Choose(&'static str, bool);
+        impl CompositionModel for Choose {
+            fn complete(&self, system: &str, input: &Value) -> Result<String, String> {
+                assert_eq!(system, CATALOG_SYSTEM);
+                assert!(input.get("cases").is_none() && input.get("traces").is_none());
+                let c = input["candidates"].as_array().unwrap();
+                assert!(c.len() <= 96);
+                let id = if self.1 {
+                    c.iter()
+                        .find(|v| v["behavior"].as_str().unwrap().contains(self.0))
+                        .unwrap()["id"]
+                        .clone()
+                } else {
+                    json!("c0")
+                };
+                Ok(json!({"choice":id,"uncertainties":[]}).to_string())
+            }
+        }
+        let pure = evidence(
+            "Sort descending",
+            "ported(Vec<i64>)->Vec<i64>",
+            json!([
+            {"inputs":["[1,3,2]"],"expected":"[3,2,1]"},
+            {"inputs":["[2,2,-1]"],"expected":"[2,2,-1]"},
+            {"inputs":["[]"],"expected":"[]"}]),
+            json!([]),
+        );
+        let report = extract_composed_spec(&Choose("reverse(sort signed", true), &pure).unwrap();
+        assert_eq!(report.extraction_mode, "composed_catalog");
+        assert_eq!(report.cases_checked, 3);
+        assert!(!report.execution_authorized);
+        assert!(extract_composed_spec(&Choose("", false), &pure).is_err());
+        let state = evidence(
+            "Append only when enabled",
+            "step(Vec<i64>,i64,bool)->Vec<i64>",
+            json!([]),
+            json!([
+            {"initial":"[]","steps":[{"inputs":["2","false"],"expected_state":"[]"},{"inputs":["3","true"],"expected_state":"[3]"}]},
+            {"initial":"[7]","steps":[{"inputs":["1","true"],"expected_state":"[7,1]"},{"inputs":["1","false"],"expected_state":"[7,1]"}]}]),
+        );
+        let report = extract_composed_spec(
+            &Choose("if input 2 is true: append second integer", true),
+            &state,
+        )
+        .unwrap();
+        assert_eq!(report.transition_steps_checked, 4);
+        assert!(extract_composed_spec(&Choose("", false), &state).is_err());
+    }
+    #[test]
+    fn calibrated_catalog_uses_disjoint_evidence_and_rejects_heldout_mismatch() {
+        struct Pick;
+        impl CompositionModel for Pick {
+            fn complete(&self, _: &str, input: &Value) -> Result<String, String> {
+                assert!(input.get("cases").is_none() && input.get("traces").is_none());
+                let candidates = input["candidates"].as_array().unwrap();
+                assert_eq!(candidates.len(), 1);
+                Ok(json!({"choice":candidates[0]["id"],"uncertainties":[]}).to_string())
+            }
+        }
+        let sample = evidence(
+            "Descending order",
+            "ported(Vec<i64>)->Vec<i64>",
+            json!([
+            {"inputs":["[2,1,3]"],"expected":"[3,2,1]"},{"inputs":["[8,9]"],"expected":"[9,8]"},{"inputs":["[4,4,5]"],"expected":"[5,4,4]"}]),
+            json!([]),
+        );
+        let holdout = evidence(
+            "Descending order",
+            "ported(Vec<i64>)->Vec<i64>",
+            json!([
+            {"inputs":["[1,3,2]"],"expected":"[3,2,1]"},{"inputs":["[2,2,-1]"],"expected":"[2,2,-1]"},{"inputs":["[]"],"expected":"[]"}]),
+            json!([]),
+        );
+        let r = extract_calibrated_spec(&Pick, &sample, &holdout).unwrap();
+        assert_eq!(r.candidates_after_selection, Some(1));
+        assert_eq!(r.cases_checked, 3);
+        assert!(!r.execution_authorized);
+        assert!(
+            extract_calibrated_spec(&Pick, &sample, &sample)
+                .unwrap_err()
+                .contains("overlap")
+        );
+        let mut bad: Value = serde_json::from_slice(&holdout).unwrap();
+        bad["cases"][0]["expected"] = json!("[1,2,3]");
+        assert!(
+            extract_calibrated_spec(&Pick, &sample, &serde_json::to_vec(&bad).unwrap())
+                .unwrap_err()
+                .contains("rejected proposed specification")
+        );
     }
     #[test]
     fn text_scalar_length_withheld_examples() {
