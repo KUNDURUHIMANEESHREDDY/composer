@@ -63,6 +63,15 @@ enum Command {
         #[arg(long)]
         execute: bool,
     },
+    /// Search typed glue expressions and verify without any model provider.
+    ComposeGlueSearch {
+        /// Trusted GlueOptions JSON with reviewed APIs, immutable contract and archive pins.
+        #[arg(long)]
+        context: PathBuf,
+        /// Maximum isolated verification attempts (1-16).
+        #[arg(long, default_value_t = 16)]
+        max_attempts: usize,
+    },
     /// Generate and verify typed glue over reviewed, pinned Rust APIs.
     ComposeGlue {
         requirement: String,
@@ -608,6 +617,15 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
 
             println!("Project specification is valid: {}", spec.name);
             println!("{}", serde_json::to_string_pretty(&spec)?);
+        }
+        Command::ComposeGlueSearch {
+            context,
+            max_attempts,
+        } => {
+            let options: composer_integration::GlueOptions =
+                serde_json::from_slice(&read_bounded_regular(&context, 1024 * 1024)?)?;
+            let proof = composer_orchestration::compose_glue_search(&options, max_attempts)?;
+            println!("{}", serde_json::to_string_pretty(&proof)?);
         }
         Command::ComposeGlue {
             requirement,

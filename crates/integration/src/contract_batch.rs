@@ -98,19 +98,18 @@ fn compose_contract_batch_inner(
         return Err(VerifiedRustError::ReviewRequired);
     }
     let steps = read_plan(&options.plan)?;
-    if let Some(results) = discoveries {
-        if results.len() != steps.len()
+    if let Some(results) = discoveries
+        && (results.len() != steps.len()
             || steps.iter().zip(results).any(|(step, result)| {
                 step.query != result.query
                     || step.api_kind != result.api_kind
                     || result.candidates.is_empty()
                     || result.candidates.len() > 5
-            })
-        {
-            return Err(reject(
-                "batch discovery evidence does not match ordered stages",
-            ));
-        }
+            }))
+    {
+        return Err(reject(
+            "batch discovery evidence does not match ordered stages",
+        ));
     }
     let source = options.target.canonicalize()?;
     if !matches!(

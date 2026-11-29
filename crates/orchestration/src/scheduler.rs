@@ -338,26 +338,25 @@ fn validate_manifest(
             registry_cache,
             ..
         }) = resolve_binding(decision, manifest)?
+            && !discovery_decision_ids.is_empty()
         {
-            if !discovery_decision_ids.is_empty() {
-                let mut unique = std::collections::HashSet::new();
-                if !(2..=5).contains(&discovery_decision_ids.len()) {
+            let mut unique = std::collections::HashSet::new();
+            if !(2..=5).contains(&discovery_decision_ids.len()) {
+                return Err(OrchestrationError::InvalidDiscoveryLink(
+                    decision.id.clone(),
+                ));
+            }
+            for id in discovery_decision_ids {
+                let source = plan.decisions.iter().find(|d| &d.id == id);
+                let matching = if let Some(source) = source {
+                    matches!(resolve_binding(source, manifest)?, Some(DecisionBinding::DiscoverExternalRust { registry_cache: cache, .. }) if cache == registry_cache)
+                } else {
+                    false
+                };
+                if !unique.insert(id) || !matching || !is_ancestor(plan, decision, id) {
                     return Err(OrchestrationError::InvalidDiscoveryLink(
                         decision.id.clone(),
                     ));
-                }
-                for id in discovery_decision_ids {
-                    let source = plan.decisions.iter().find(|d| &d.id == id);
-                    let matching = if let Some(source) = source {
-                        matches!(resolve_binding(source, manifest)?, Some(DecisionBinding::DiscoverExternalRust { registry_cache: cache, .. }) if cache == registry_cache)
-                    } else {
-                        false
-                    };
-                    if !unique.insert(id) || !matching || !is_ancestor(plan, decision, id) {
-                        return Err(OrchestrationError::InvalidDiscoveryLink(
-                            decision.id.clone(),
-                        ));
-                    }
                 }
             }
         }
@@ -415,10 +414,10 @@ fn is_ancestor(plan: &ArchitecturePlan, decision: &ArchitectureDecision, id: &st
         if next == id {
             return true;
         }
-        if visited.insert(next) {
-            if let Some(parent) = by_id.get(next) {
-                pending.extend(parent.dependencies.iter().map(String::as_str));
-            }
+        if visited.insert(next)
+            && let Some(parent) = by_id.get(next)
+        {
+            pending.extend(parent.dependencies.iter().map(String::as_str));
         }
     }
     false

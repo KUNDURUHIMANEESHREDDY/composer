@@ -753,7 +753,7 @@ mod tests {
                     duplicate
                 ]),
                 "build a local task app",
-                &[c.clone()],
+                std::slice::from_ref(&c),
                 true,
                 &SchedulerOptions::default()
             )

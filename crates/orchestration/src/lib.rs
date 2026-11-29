@@ -9,6 +9,7 @@ mod assisted;
 mod context;
 mod executor;
 mod glue;
+mod glue_search;
 mod model;
 mod scheduler;
 
@@ -30,3 +31,4 @@ pub use assisted::{
 pub use context::{BindingContext, ContractContext, SourceContext, derive_candidates};
 
 pub use glue::compose_glue;
+pub use glue_search::{compose_glue_search, synthesize_glue};
