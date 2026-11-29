@@ -258,7 +258,7 @@ fn deep_catalog(
                 json!({"kind":"unary","op":op,"value":e}),
             )?;
         }
-        for j in 0..params.len() {
+        for (j, param) in params.iter().enumerate() {
             for (op, _) in BINARY {
                 add(
                     format!("{op}(({desc}), input {j})"),
@@ -269,7 +269,7 @@ fn deep_catalog(
                     json!({"kind":"binary","op":op,"left":input(j),"right":e}),
                 )?;
             }
-            if stateful && j > 0 && params[j] == Type::Boolean {
+            if stateful && j > 0 && *param == Type::Boolean {
                 add(
                     format!("if input {j} is true: {desc}; otherwise preserve input 0"),
                     json!({"kind":"if","condition":input(j),"then_value":e,"else_value":input(0)}),

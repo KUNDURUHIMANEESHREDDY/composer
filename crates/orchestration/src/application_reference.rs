@@ -482,11 +482,15 @@ fn canonical_primitive(expression: &Value) -> String {
         )
         && e["left"]["kind"] == "input"
         && e["right"]["kind"] == "input"
-        && e["left"].to_string() > e["right"].to_string()
     {
-        let left = e["left"].clone();
-        e["left"] = e["right"].clone();
-        e["right"] = left;
+        // Preserve lexicographic ordering of the serialized operands.
+        let left_key = e["left"].to_string();
+        let right_key = e["right"].to_string();
+        if left_key > right_key {
+            let left = e["left"].clone();
+            e["left"] = e["right"].clone();
+            e["right"] = left;
+        }
     }
     e.to_string()
 }
