@@ -7,13 +7,19 @@
 
 mod assisted;
 mod context;
+mod contract_draft;
+pub use contract_draft::{BehavioralContractDraft, DraftExample, draft_behavioral_contract};
 mod core_import;
 mod core_sources;
 mod executor;
 mod glue;
 mod glue_search;
 mod model;
+mod reference_contract;
 mod scheduler;
+pub use reference_contract::{
+    ReferenceCase, ReferenceContract, ReferenceCorrection, derive_reference_contract,
+};
 
 pub use model::{
     BindingManifest, BindingRule, BindingSelector, DecisionBinding, DecisionExecutionRecord,

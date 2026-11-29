@@ -91,6 +91,29 @@ enum Command {
         #[arg(long)]
         execute: bool,
     },
+    /// Draft typed behavioral examples from a requirement. No execution or independent verification.
+    DraftBehavioralContract {
+        requirement: String,
+        #[arg(long)]
+        signature: String,
+        #[arg(long)]
+        target_crate: String,
+        #[arg(long, value_parser = ["openai", "anthropic", "gemini", "ollama"])]
+        provider: String,
+        #[arg(long)]
+        model: String,
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Derive and check contract examples against a caller-supplied reference expression.
+    DeriveReferenceContract {
+        #[arg(long)]
+        reference: PathBuf,
+        #[arg(long)]
+        draft: Option<PathBuf>,
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// Search typed glue expressions and verify without any model provider.
     ComposeGlueSearch {
         /// Trusted GlueOptions JSON with reviewed APIs, immutable contract and archive pins.
@@ -692,6 +715,58 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
                 serde_json::from_slice(&read_bounded_regular(&context, 1024 * 1024)?)?;
             let proof = composer_orchestration::compose_glue_search(&options, max_attempts)?;
             println!("{}", serde_json::to_string_pretty(&proof)?);
+        }
+        Command::DeriveReferenceContract {
+            reference,
+            draft,
+            output,
+        } => {
+            if output.exists() {
+                return Err("reference contract output already exists".into());
+            }
+            let reference = read_bounded_regular(&reference, 32768)?;
+            let draft = draft
+                .as_ref()
+                .map(|p| read_bounded_regular(p, 65536))
+                .transpose()?;
+            let report =
+                composer_orchestration::derive_reference_contract(&reference, draft.as_deref())?;
+            write_new_file(&output, &serde_json::to_vec_pretty(&report)?)?;
+            println!(
+                "Reference-derived draft: {} cases, {} corrections. Specification review required; execution not authorized.",
+                report.cases.len(),
+                report.corrections.len()
+            );
+        }
+        Command::DraftBehavioralContract {
+            requirement,
+            signature,
+            target_crate,
+            provider,
+            model,
+            output,
+        } => {
+            use composer_orchestration::{
+                HttpCompositionModel, ModelProvider, draft_behavioral_contract,
+            };
+            if output.exists() {
+                return Err("draft output already exists".into());
+            }
+            let provider = match provider.as_str() {
+                "openai" => ModelProvider::OpenAi,
+                "anthropic" => ModelProvider::Anthropic,
+                "gemini" => ModelProvider::Gemini,
+                "ollama" => ModelProvider::Ollama,
+                _ => return Err("invalid provider".into()),
+            };
+            let report = draft_behavioral_contract(
+                &HttpCompositionModel { provider, model },
+                &requirement,
+                &signature,
+                &target_crate,
+            )?;
+            write_new_file(&output, &serde_json::to_vec_pretty(&report)?)?;
+            println!("Draft saved; independent review required. No execution authorized.");
         }
         Command::ComposeGlue {
             requirement,

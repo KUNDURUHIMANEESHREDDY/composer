@@ -89,6 +89,8 @@ fn structured_schema(system: &str) -> Value {
                     "additional_prerequisites":{"type":"array","maxItems":8,"items":string}}
             }}
         }})
+    } else if system == crate::contract_draft::SYSTEM {
+        crate::contract_draft::schema()
     } else if system == crate::glue::SYSTEM {
         glue_schema()
     } else {
@@ -143,7 +145,9 @@ impl CompositionModel for HttpCompositionModel {
         // potentially huge model-default KV cache and release model memory
         // before the subsequent Docker verification phase.
         let mut body = body;
-        if matches!(self.provider, ModelProvider::Ollama) && system == REGENERATE {
+        if matches!(self.provider, ModelProvider::Ollama)
+            && (system == REGENERATE || system == crate::contract_draft::SYSTEM)
+        {
             body["options"]["num_ctx"] = json!(4096);
             body["options"]["num_predict"] = json!(1024);
             body["options"]["temperature"] = json!(0);
