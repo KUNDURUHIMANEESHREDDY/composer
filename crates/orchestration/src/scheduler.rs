@@ -1833,6 +1833,7 @@ process.stdout.write(JSON.stringify(transform(JSON.parse(fs.readFileSync(0,'utf8
                     persistent_sessions: vec![],
                     service_request_waves: vec![],
                     private_service_network: false,
+                    postgres: None,
                 }),
                 initial_state: json!({"value":0}),
                 transitions: vec![
@@ -1927,27 +1928,37 @@ process.stdout.write(JSON.stringify(transform(JSON.parse(fs.readFileSync(0,'utf8
     #[test]
     #[ignore = "requires Windows Docker and immutable Python/Node images"]
     fn live_application_concurrent_sqlite_checks_overlap_and_final_rows() {
-        run_concurrent_sqlite_fixture(false, false, false);
+        run_concurrent_sqlite_fixture(false, false, false, false);
     }
 
     #[test]
     #[ignore = "requires Windows Docker and immutable Python/Node images"]
     fn live_application_persistent_service_sessions() {
-        run_concurrent_sqlite_fixture(true, false, false);
+        run_concurrent_sqlite_fixture(true, false, false, false);
     }
 
     #[test]
     #[ignore = "requires Windows Docker and immutable Python/Node images"]
     fn live_application_three_service_dependency_waves() {
-        run_concurrent_sqlite_fixture(true, true, false);
+        run_concurrent_sqlite_fixture(true, true, false, false);
     }
 
     #[test]
     #[ignore = "requires Windows Docker internal isolated bridge and immutable Python/Node images"]
     fn live_application_private_service_network() {
-        run_concurrent_sqlite_fixture(true, true, true);
+        run_concurrent_sqlite_fixture(true, true, true, false);
     }
-    fn run_concurrent_sqlite_fixture(persistent: bool, waves: bool, private_network: bool) {
+    #[test]
+    #[ignore = "requires Windows Docker, immutable PostgreSQL and Python psycopg runtime images"]
+    fn live_application_postgres_transaction_rollback_and_recovery() {
+        run_concurrent_sqlite_fixture(true, true, true, true);
+    }
+    fn run_concurrent_sqlite_fixture(
+        persistent: bool,
+        waves: bool,
+        private_network: bool,
+        postgres: bool,
+    ) {
         use composer_core::{DecisionRisk, ExecutionWave};
         use composer_integration::{
             ApplicationStateTrace, ApplicationStateTransition, PolyglotComponent,
@@ -1958,7 +1969,7 @@ process.stdout.write(JSON.stringify(transform(JSON.parse(fs.readFileSync(0,'utf8
         };
         use std::{fs, path::PathBuf};
         let root = std::env::temp_dir().join(format!(
-            "composer-concurrent-sqlite-{}-{persistent}-{waves}-{private_network}",
+            "composer-concurrent-sqlite-{}-{persistent}-{waves}-{private_network}-{postgres}",
             std::process::id()
         ));
         fs::create_dir(&root).unwrap();
@@ -2036,7 +2047,37 @@ class PeerHandler(BaseHTTPRequestHandler):
         self.send_header('Content-Length',str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+pg_connection=None
 def transform(request):
+    global pg_connection
+    if 'pg_action' in request:
+        import psycopg
+        if pg_connection is None:
+            pg_connection=psycopg.connect(host=os.environ['COMPOSER_POSTGRES_HOST'],
+                user=os.environ['COMPOSER_POSTGRES_USER'],password=os.environ['COMPOSER_POSTGRES_PASSWORD'],
+                dbname=os.environ['COMPOSER_POSTGRES_DB'],connect_timeout=5,autocommit=True)
+        action=request['pg_action']
+        if action=='rollback':
+            try:
+                with pg_connection.transaction():
+                    pg_connection.execute("INSERT INTO public.state VALUES ('value',99)")
+                    pg_connection.execute('SELECT 1/0')
+            except psycopg.errors.DivisionByZero:
+                return {{'result':'rolled_back'}}
+            raise RuntimeError('expected transaction error')
+        if action=='observe':
+            row=pg_connection.execute("SELECT value FROM public.state WHERE key='value'").fetchone()
+            return {{'result':row[0] if row else 0}}
+        if action=='commit':
+            expected=request['before']
+            row=pg_connection.execute("SELECT value FROM public.state WHERE key='value'").fetchone()
+            if (row[0] if row else 0)!=expected: raise RuntimeError('dependency state mismatch')
+            delta=request['delta']
+            with pg_connection.transaction():
+                pg_connection.execute("INSERT INTO public.state VALUES ('value',%s) ON CONFLICT(key) DO UPDATE SET value=state.value+excluded.value",
+                    (delta+(1 if {} else 0),))
+            return {{'result':expected+delta}}
+        raise RuntimeError('unknown PostgreSQL action')
     if 'state' not in request: return request
     state = request['state']
     delta = request['operation']['delta']
@@ -2079,6 +2120,7 @@ if __name__ == '__main__':
     else:
         print(json.dumps(transform(request)))
 "#,
+                if fault { "True" } else { "False" },
                 if fault { "True" } else { "False" }
             )
         };
@@ -2152,7 +2194,14 @@ runSession().catch(error=>{console.error(error);process.exitCode=1;});
                 capsule_root,
                 language,
                 entrypoint: PathBuf::from(entrypoint),
-                runtime_image_id: std::env::var(image).unwrap(),
+                runtime_image_id: std::env::var(
+                    if postgres && language == SourceLanguage::Python {
+                        "COMPOSER_POSTGRES_PYTHON_IMAGE_ID"
+                    } else {
+                        image
+                    },
+                )
+                .unwrap(),
                 contract_cases: vec![PolyglotContractCase {
                     input: json!({"value":4}),
                     expected_output: json!({"value":4}),
@@ -2249,6 +2298,7 @@ runSession().catch(error=>{console.error(error);process.exitCode=1;});
                     },
                     service_request_waves: vec![],
                     private_service_network: false,
+                    postgres: None,
                     persistent_sessions: if persistent {
                         [(1,0),(0,1)].into_iter().map(|(group_index,component_index)|
                             composer_integration::ApplicationServiceSession {
@@ -2315,6 +2365,49 @@ runSession().catch(error=>{console.error(error);process.exitCode=1;});
                 db.persistent_sessions[1].requests[0].input["operation"]["peer_input"] = json!(23);
                 db.persistent_sessions[1].requests[0].expected_output["peer_result"] = json!(164);
             }
+            if postgres {
+                let call = |input, expected_output| PolyglotContractCase {
+                    input,
+                    expected_output,
+                };
+                db.expected_rows = std::collections::BTreeMap::from([("value".to_owned(), 7)]);
+                db.postgres = Some(composer_integration::ApplicationPostgresContract {
+                    image_id: std::env::var("COMPOSER_POSTGRES_IMAGE_ID").unwrap(),
+                    expected_rows: std::collections::BTreeMap::from([("value".to_owned(), 12)]),
+                });
+                db.persistent_sessions = vec![
+                    ApplicationServiceSession {
+                        group_index: 0,
+                        component_index: 0,
+                        requests: vec![
+                            call(
+                                json!({"pg_action":"rollback"}),
+                                json!({"result":"rolled_back","session_count":1}),
+                            ),
+                            call(
+                                json!({"pg_action":"commit","before":0,"delta":5}),
+                                json!({"result":5,"session_count":2}),
+                            ),
+                        ],
+                    },
+                    ApplicationServiceSession {
+                        group_index: 1,
+                        component_index: 0,
+                        requests: vec![
+                            call(
+                                json!({"pg_action":"observe"}),
+                                json!({"result":0,"session_count":1}),
+                            ),
+                            call(
+                                json!({"pg_action":"commit","before":5,"delta":7}),
+                                json!({"result":12,"session_count":2}),
+                            ),
+                        ],
+                    },
+                ];
+                db.service_request_waves =
+                    vec![vec![r(0, 0)], vec![r(1, 0)], vec![r(0, 1)], vec![r(1, 1)]];
+            }
             let mut invalid = application.clone();
             invalid.state_traces[0]
                 .database
@@ -2365,7 +2458,11 @@ runSession().catch(error=>{console.error(error);process.exitCode=1;});
                 .application_failure
                 .as_deref()
                 .unwrap()
-                .contains("persisted database rows differ"),
+                .contains(if postgres {
+                    "committed PostgreSQL rows differ"
+                } else {
+                    "persisted database rows differ"
+                }),
             "{:?}",
             rejected.application_failure
         );
@@ -2402,7 +2499,9 @@ runSession().catch(error=>{console.error(error);process.exitCode=1;});
         );
         assert_eq!(
             proof["persistent_sessions_passed"],
-            if waves {
+            if postgres {
+                2
+            } else if waves {
                 3
             } else if persistent {
                 2
@@ -2412,7 +2511,9 @@ runSession().catch(error=>{console.error(error);process.exitCode=1;});
         );
         assert_eq!(
             proof["persistent_requests_passed"],
-            if waves {
+            if postgres {
+                4
+            } else if waves {
                 6
             } else if persistent {
                 4
@@ -2427,7 +2528,20 @@ runSession().catch(error=>{console.error(error);process.exitCode=1;});
                 .starts_with(".composer-atomic-")
         }));
         assert_eq!(proof["cases_passed"], 1);
-        assert_eq!(proof["service_waves_passed"], if waves { 3 } else { 0 });
+        assert_eq!(
+            proof["service_waves_passed"],
+            if postgres {
+                4
+            } else if waves {
+                3
+            } else {
+                0
+            }
+        );
+        assert_eq!(
+            proof["postgres_checks_passed"],
+            if postgres { 1 } else { 0 }
+        );
         assert_eq!(
             proof["private_networks_passed"],
             if private_network { 1 } else { 0 }

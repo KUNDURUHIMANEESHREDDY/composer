@@ -383,6 +383,7 @@ pub fn derive_application_contract(bytes: &[u8]) -> Result<ApplicationContractDr
                 persistent_sessions,
                 service_request_waves: Vec::new(),
                 private_service_network: false,
+                postgres: None,
             })
         } else {
             None

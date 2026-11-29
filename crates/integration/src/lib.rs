@@ -57,12 +57,12 @@ pub use external_discovery::{
 };
 pub use git_discovery::{GitDiscoveryReport, discover_public_git};
 pub use polyglot::{
-    ApplicationConcurrentCall, ApplicationServiceSession, ApplicationSqliteContract,
-    ApplicationStateTrace, ApplicationStateTransition, PolyglotComponent,
-    PolyglotComponentEvidence, PolyglotContractCase, PolyglotError, PolyglotOptions,
-    PolyglotPipelineCase, PolyglotResult, ServiceRequestRef, compose_verified_polyglot,
-    validate_application_state_traces, verify_staged_application_pipeline,
-    verify_staged_application_workflows,
+    ApplicationConcurrentCall, ApplicationPostgresContract, ApplicationServiceSession,
+    ApplicationSqliteContract, ApplicationStateTrace, ApplicationStateTransition,
+    PolyglotComponent, PolyglotComponentEvidence, PolyglotContractCase, PolyglotError,
+    PolyglotOptions, PolyglotPipelineCase, PolyglotResult, ServiceRequestRef,
+    compose_verified_polyglot, validate_application_state_traces,
+    verify_staged_application_pipeline, verify_staged_application_workflows,
 };
 pub use upstream_crate::{UpstreamCrateOptions, UpstreamCrateResult, verify_upstream_crate};
 pub use upstream_git::{

@@ -410,6 +410,18 @@ pub struct ApplicationSqliteContract {
     /// No arbitrary network IDs, host ports or external networks are accepted.
     #[serde(default, skip_serializing_if = "is_false")]
     pub private_service_network: bool,
+    /// Optional disposable PostgreSQL database for the private service cohort.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub postgres: Option<ApplicationPostgresContract>,
+}
+
+/// A fixed, independently observed key/value table in a fresh PostgreSQL 16+
+/// database. No caller SQL, existing database URL or production credentials.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApplicationPostgresContract {
+    pub image_id: String,
+    pub expected_rows: std::collections::BTreeMap<String, i64>,
 }
 
 /// A single request to a reviewed component in a concurrent database batch.
@@ -491,6 +503,7 @@ fn is_false(value: &bool) -> bool {
 /// Docker itself and the local host are trusted infrastructure.
 struct PrivateServiceNetwork {
     id: String,
+    subnet: String,
 }
 impl PrivateServiceNetwork {
     fn create() -> Result<Self, PolyglotError> {
@@ -525,7 +538,10 @@ impl PrivateServiceNetwork {
                 "invalid created network identity".into(),
             ));
         }
-        let network = Self { id };
+        let mut network = Self {
+            id,
+            subnet: String::new(),
+        };
         let output = Command::new("docker")
             .args(["network", "inspect", &network.id])
             .output()?;
@@ -550,6 +566,32 @@ impl PrivateServiceNetwork {
                 "private network isolation policy not satisfied".into(),
             ));
         }
+        let configs = n["IPAM"]["Config"]
+            .as_array()
+            .ok_or_else(|| PolyglotError::Docker("missing private IPv4 subnet".into()))?;
+        if configs.len() != 1 {
+            return Err(PolyglotError::Docker(
+                "unexpected private subnet count".into(),
+            ));
+        }
+        let subnet = configs[0]["Subnet"]
+            .as_str()
+            .ok_or_else(|| PolyglotError::Docker("missing private subnet CIDR".into()))?;
+        let (addr, prefix) = subnet
+            .split_once('/')
+            .ok_or_else(|| PolyglotError::Docker("invalid private subnet".into()))?;
+        let address = addr
+            .parse::<std::net::Ipv4Addr>()
+            .map_err(|_| PolyglotError::Docker("invalid private IPv4 subnet".into()))?;
+        let prefix = prefix
+            .parse::<u8>()
+            .map_err(|_| PolyglotError::Docker("invalid private IPv4 prefix".into()))?;
+        if !address.is_private() || !(16..=30).contains(&prefix) {
+            return Err(PolyglotError::Docker(
+                "private bridge requires a bounded private IPv4 CIDR".into(),
+            ));
+        }
+        network.subnet = format!("{address}/{prefix}");
         Ok(network)
     }
     fn remove(mut self) -> Result<(), PolyglotError> {
@@ -575,9 +617,127 @@ impl Drop for PrivateServiceNetwork {
     }
 }
 
+/// Owns a fresh PostgreSQL process, with all storage in a bounded tmpfs.
+/// The privileged observer stays inside the database container; services
+/// receive only an ephemeral non-owner role with row-level DML permissions.
+struct DisposablePostgres {
+    name: String,
+    password: String,
+}
+impl DisposablePostgres {
+    fn start(image: &str, network: &PrivateServiceNetwork) -> Result<Self, PolyglotError> {
+        validate_image_id(image)?;
+        verify_local_image_id(image)?;
+        let db = Self {
+            name: format!("composer-postgres-{}", Uuid::new_v4().simple()),
+            password: Uuid::new_v4().simple().to_string(),
+        };
+        let out=Command::new("docker").args([
+            "run","-d","--rm","--pull=never","--name",&db.name,
+            "--network",&network.id,"--network-alias","composer-db","--dns","127.0.0.1",
+            "--read-only","--cap-drop=ALL","--security-opt=no-new-privileges",
+            "--user","70:70","--memory=256m","--cpus=1","--pids-limit=64",
+            "--shm-size=32m","--tmpfs=/data:rw,nosuid,nodev,noexec,uid=70,gid=70,mode=0700,size=192m",
+            "--tmpfs=/tmp:rw,nosuid,nodev,noexec,mode=1777,size=16m",
+            "--env",&format!("COMPOSER_PG_SUBNET={}",network.subnet),"--entrypoint","sh",image,"-c",
+            "set -eu; initdb -D /data/db -U postgres --auth-local=trust --auth-host=scram-sha-256 >/dev/null; printf 'host postgres composer_worker %s scram-sha-256\n' \"$COMPOSER_PG_SUBNET\" >> /data/db/pg_hba.conf; exec postgres -D /data/db -c listen_addresses='*' -c unix_socket_directories=/tmp -c shared_buffers=16MB -c max_connections=12 -c statement_timeout=5000 -c idle_in_transaction_session_timeout=10000"
+        ]).output()?;
+        if !out.status.success() {
+            return Err(PolyglotError::Docker(
+                "disposable PostgreSQL startup failed".into(),
+            ));
+        }
+        let started = Instant::now();
+        loop {
+            if db.query("SELECT 1").is_ok_and(|s| s.trim() == "1") {
+                break;
+            }
+            if started.elapsed() > Duration::from_secs(30) {
+                return Err(PolyglotError::Docker(
+                    "disposable PostgreSQL readiness deadline exceeded".into(),
+                ));
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+        let sql = format!(
+            "CREATE ROLE composer_worker LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD '{}'; REVOKE TEMPORARY ON DATABASE postgres FROM PUBLIC; REVOKE CREATE ON SCHEMA public FROM PUBLIC; CREATE TABLE public.state(key text PRIMARY KEY CHECK (length(key) BETWEEN 1 AND 128), value bigint NOT NULL); GRANT SELECT, INSERT, UPDATE, DELETE ON public.state TO composer_worker; ALTER ROLE composer_worker SET statement_timeout='5s'; ALTER ROLE composer_worker SET idle_in_transaction_session_timeout='10s';",
+            db.password
+        );
+        db.query(&sql)?;
+        Ok(db)
+    }
+    fn query(&self, sql: &str) -> Result<String, PolyglotError> {
+        let out = Command::new("docker")
+            .args([
+                "exec",
+                &self.name,
+                "psql",
+                "-h",
+                "/tmp",
+                "-U",
+                "postgres",
+                "-d",
+                "postgres",
+                "-X",
+                "-qAt",
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-c",
+                sql,
+            ])
+            .output()?;
+        if !out.status.success() {
+            return Err(PolyglotError::Docker(
+                "independent PostgreSQL query failed".into(),
+            ));
+        }
+        if out.stdout.len() > MAX_CONTRACT_BYTES {
+            return Err(PolyglotError::InvalidOutput(
+                "PostgreSQL observer output exceeds bound".into(),
+            ));
+        }
+        String::from_utf8(out.stdout)
+            .map_err(|_| PolyglotError::InvalidOutput("invalid PostgreSQL observer UTF-8".into()))
+    }
+    fn verify(&self, contract: &ApplicationPostgresContract) -> Result<(), PolyglotError> {
+        let observed=self.query("BEGIN READ ONLY; SELECT COALESCE(json_object_agg(key,value),'{}'::json) FROM (SELECT key,value FROM public.state ORDER BY key LIMIT 257) AS observed; COMMIT;")?;
+        let actual: serde_json::Value = serde_json::from_str(&observed)?;
+        if actual != serde_json::to_value(&contract.expected_rows)? {
+            return Err(PolyglotError::OutputMismatch {
+                capability_id: "application-postgres".into(),
+                case_index: 1,
+                reason: "committed PostgreSQL rows differ from independent contract".into(),
+            });
+        }
+        Ok(())
+    }
+    fn remove(mut self) -> Result<(), PolyglotError> {
+        let out = Command::new("docker")
+            .args(["rm", "-f", &self.name])
+            .output()?;
+        if !out.status.success() {
+            return Err(PolyglotError::Docker(
+                "disposable PostgreSQL cleanup failed".into(),
+            ));
+        }
+        self.name.clear();
+        Ok(())
+    }
+}
+impl Drop for DisposablePostgres {
+    fn drop(&mut self) {
+        if !self.name.is_empty() {
+            let _ = Command::new("docker")
+                .args(["rm", "-f", &self.name])
+                .output();
+        }
+    }
+}
+
 struct ServiceWaveCoordinator<'a> {
     waves: &'a [Vec<ServiceRequestRef>],
     network_id: Option<&'a str>,
+    postgres: Option<&'a DisposablePostgres>,
     completed: std::sync::Mutex<std::collections::BTreeSet<ServiceRequestRef>>,
     failed: std::sync::atomic::AtomicBool,
 }
@@ -671,6 +831,20 @@ pub fn validate_application_state_traces(
                 transition_count += db.concurrent_calls.len();
             }
             validate_service_request_waves(&db.persistent_sessions, &db.service_request_waves)?;
+            if let Some(pg) = &db.postgres {
+                validate_image_id(&pg.image_id)?;
+                if !db.private_service_network
+                    || pg.expected_rows.len() > 256
+                    || pg
+                        .expected_rows
+                        .keys()
+                        .any(|k| k.is_empty() || k.len() > 128 || k.chars().any(char::is_control))
+                {
+                    return Err(invalid(
+                        "PostgreSQL requires private persistent sessions and bounded expected rows",
+                    ));
+                }
+            }
             if db.private_service_network
                 && (db.persistent_sessions.is_empty() || db.service_request_waves.is_empty())
             {
@@ -926,6 +1100,7 @@ pub fn verify_staged_application_workflows(
         let mut persistent_requests_passed = 0usize;
         let mut service_waves_passed = 0usize;
         let mut private_networks_passed = 0usize;
+        let mut postgres_checks_passed = 0usize;
         let observer_runtime = scratch.join("database-observer");
         if traces.iter().any(|trace| trace.database.is_some()) {
             fs::create_dir(&observer_runtime)?;
@@ -1058,8 +1233,18 @@ with sqlite3.connect('file:/state/state.sqlite?mode=ro&immutable=1', uri=True) a
                     } else {
                         None
                     };
+                    let postgres = match &db.postgres {
+                        Some(contract) => Some(DisposablePostgres::start(
+                            &contract.image_id,
+                            private_network
+                                .as_ref()
+                                .ok_or_else(|| invalid("missing private PostgreSQL network"))?,
+                        )?),
+                        None => None,
+                    };
                     let coordinator = ServiceWaveCoordinator {
                         waves: &db.service_request_waves,
+                        postgres: postgres.as_ref(),
                         network_id: private_network.as_ref().map(|n| n.id.as_str()),
                         completed: std::sync::Mutex::new(std::collections::BTreeSet::new()),
                         failed: std::sync::atomic::AtomicBool::new(false),
@@ -1092,10 +1277,6 @@ with sqlite3.connect('file:/state/state.sqlite?mode=ro&immutable=1', uri=True) a
                             })
                             .collect::<Vec<_>>()
                     });
-                    if let Some(network) = private_network {
-                        network.remove()?;
-                        private_networks_passed += 1;
-                    }
                     validate_sqlite_storage(&database_root, true)?;
                     for (i, (result, session)) in
                         results.into_iter().zip(&db.persistent_sessions).enumerate()
@@ -1110,6 +1291,16 @@ with sqlite3.connect('file:/state/state.sqlite?mode=ro&immutable=1', uri=True) a
                         }
                         persistent_sessions_passed += 1;
                         persistent_requests_passed += session.requests.len();
+                    }
+                    if let Some(database) = postgres {
+                        database
+                            .verify(db.postgres.as_ref().expect("validated PostgreSQL contract"))?;
+                        database.remove()?;
+                        postgres_checks_passed += 1;
+                    }
+                    if let Some(network) = private_network {
+                        network.remove()?;
+                        private_networks_passed += 1;
                     }
                     service_waves_passed += db.service_request_waves.len();
                 }
@@ -1143,7 +1334,7 @@ with sqlite3.connect('file:/state/state.sqlite?mode=ro&immutable=1', uri=True) a
         Ok(
             serde_json::json!({"schema_version":1,"scope":"cross-group staged JSON process pipeline and explicit state transitions",
             "cases_passed":cases.len(),"contracts_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(cases)?)),
-            "state_traces_passed":traces_passed,"state_transitions_passed":transitions_passed,"database_checks_passed":database_checks,"concurrent_calls_passed":concurrent_calls_passed,"concurrent_batches_passed":concurrent_batches_passed,"persistent_sessions_passed":persistent_sessions_passed,"persistent_requests_passed":persistent_requests_passed,"service_waves_passed":service_waves_passed,"private_networks_passed":private_networks_passed,
+            "state_traces_passed":traces_passed,"state_transitions_passed":transitions_passed,"database_checks_passed":database_checks,"concurrent_calls_passed":concurrent_calls_passed,"concurrent_batches_passed":concurrent_batches_passed,"persistent_sessions_passed":persistent_sessions_passed,"persistent_requests_passed":persistent_requests_passed,"service_waves_passed":service_waves_passed,"private_networks_passed":private_networks_passed,"postgres_checks_passed":postgres_checks_passed,
             "state_contracts_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(traces)?)),
             "state_isolation":"fresh initial JSON and disposable database per trace; isolated processes or bounded persistent sessions; database observer uses read-only mount",
             "steps":identity,"network":if private_networks_passed>0{"isolated-internal-service-bridge"}else{"none"},"runtime_bytes_verified":true}),
@@ -1532,6 +1723,18 @@ fn execute_component_in_mode(
     let mut command = Command::new("docker");
     command.args(["run", "--rm", "--pull=never", "--name", &name]);
     if let Some((_, coordinator, index)) = session {
+        if let Some(database) = coordinator.postgres {
+            command.args([
+                "--env",
+                "COMPOSER_POSTGRES_HOST=composer-db",
+                "--env",
+                "COMPOSER_POSTGRES_USER=composer_worker",
+                "--env",
+                "COMPOSER_POSTGRES_DB=postgres",
+                "--env",
+                &format!("COMPOSER_POSTGRES_PASSWORD={}", database.password),
+            ]);
+        }
         if let Some(network) = coordinator.network_id {
             command.args([
                 "--network",
@@ -1603,7 +1806,30 @@ fn execute_component_in_mode(
             let _ = child.kill();
             let _ = child.wait();
             let _ = Command::new("docker").args(["rm", "-f", &name]).output();
-            return Err(error);
+            // Only bounded regular files are admitted; ephemeral credentials
+            // are never copied to the evidence ledger.
+            return Err(match error {
+                PolyglotError::ContractFailed {
+                    capability_id,
+                    case_index,
+                    reason,
+                } => {
+                    let mut diagnostic = format!(
+                        "stderr={}; docker={}",
+                        read_bounded(&case_dir.join("stderr.log"), 2000),
+                        read_bounded(&case_dir.join("docker.log"), 1000)
+                    );
+                    if let Some(db) = coordinator.postgres {
+                        diagnostic = diagnostic.replace(&db.password, "[redacted]");
+                    }
+                    PolyglotError::ContractFailed {
+                        capability_id,
+                        case_index,
+                        reason: format!("{reason}; {diagnostic}"),
+                    }
+                }
+                other => other,
+            });
         }
     }
     let status = loop {
@@ -1965,16 +2191,29 @@ fn container_user() -> Result<String, PolyglotError> {
 }
 
 fn read_bounded(path: &Path, limit: usize) -> String {
-    match fs::read(path) {
-        Ok(bytes) => String::from_utf8_lossy(&bytes)
-            .chars()
-            .take(limit)
-            .collect(),
-        Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
-        Err(error) => format!("<could not read log: {error}>"),
+    use std::io::Read;
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return String::new();
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return String::new();
+        }
     }
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return String::new();
+    }
+    let Ok(file) = fs::File::open(path) else {
+        return String::new();
+    };
+    let mut bytes = Vec::new();
+    if file.take(limit as u64).read_to_end(&mut bytes).is_err() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
-
 #[cfg(test)]
 mod tests {
     #[test]
