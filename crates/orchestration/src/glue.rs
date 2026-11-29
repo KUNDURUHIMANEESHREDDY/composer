@@ -230,13 +230,13 @@ mod tests {
             candidate("larger", scheduled_options.clone(), 16),
             candidate("different-test", changed_contract, 16),
         ];
-        let alternatives = crate::assisted::approved_glue_repairs(&manifest, &catalog).unwrap();
+        let alternatives = crate::assisted::approved_repairs(&manifest, &catalog).unwrap();
         assert_eq!(alternatives[&id].len(), 1);
         assert!(
             matches!(&alternatives[&id][0], crate::DecisionBinding::ComposeGlueSearch { options, max_attempts: 16 } if options.contract_test == scheduled_options.contract_test)
         );
         assert!(
-            crate::assisted::approved_glue_repairs(&manifest, &catalog[..1])
+            crate::assisted::approved_repairs(&manifest, &catalog[..1])
                 .unwrap()
                 .is_empty()
         );

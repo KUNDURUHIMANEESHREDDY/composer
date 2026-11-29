@@ -213,7 +213,10 @@ pub fn execute_architecture_with_repair(
                         failure_class: failure.class,
                         failure: failure.message.clone(),
                     });
-                    fingerprint = digest_json(&(digest_json(replacement)?, decision.id.as_str()))?;
+                    fingerprint = digest_json(replacement)?;
+                    if replacement.family() == EngineFamily::Verifier {
+                        fingerprint = digest_json(&(fingerprint, decision.id.as_str()))?;
+                    }
                     engine_executions += 1;
                     // A retry is a fresh engine invocation, never cached proof.
                     result = execute_binding(replacement, &discovery);
@@ -279,8 +282,11 @@ pub fn execute_architecture_with_repair(
 
 fn retryable_repair_failure(binding: &DecisionBinding, failure: &EngineFailure) -> bool {
     // Infrastructure, policy and provenance failures must not become repairs.
-    matches!(binding, DecisionBinding::ComposeGlueSearch { .. })
-        && failure.message.starts_with("no verified glue within ")
+    (matches!(binding, DecisionBinding::ComposeGlueSearch { .. })
+        && failure.message.starts_with("no verified glue within "))
+        || (matches!(binding, DecisionBinding::DiscoverPublicGit { .. })
+            && failure.class == composer_core::FailureClass::Dependency
+            && failure.message == "public Git discovery returned zero candidates")
 }
 
 fn validate_repair_alternatives(
@@ -299,6 +305,43 @@ fn validate_repair_alternatives(
             .find(|d| &d.id == id)
             .ok_or_else(|| invalid(id))?;
         let primary = resolve_binding(decision, manifest)?.ok_or_else(|| invalid(id))?;
+        if let DecisionBinding::DiscoverPublicGit {
+            query,
+            limit,
+            exclude_owners,
+            registry_absent_only,
+        } = primary
+        {
+            if replacements.is_empty() || replacements.len() > 3 || !(1..=5).contains(limit) {
+                return Err(invalid(id));
+            }
+            let mut seen = std::collections::BTreeSet::from([query.trim().to_ascii_lowercase()]);
+            for replacement in replacements {
+                let DecisionBinding::DiscoverPublicGit {
+                    query: q,
+                    limit: l,
+                    exclude_owners: owners,
+                    registry_absent_only: absent,
+                } = replacement
+                else {
+                    return Err(invalid(id));
+                };
+                if q.trim().len() < 2
+                    || q.len() > 64
+                    || !q
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_'))
+                    || q.trim_start().starts_with('-')
+                    || l != limit
+                    || owners != exclude_owners
+                    || absent != registry_absent_only
+                    || !seen.insert(q.trim().to_ascii_lowercase())
+                {
+                    return Err(invalid(id));
+                }
+            }
+            continue;
+        }
         let DecisionBinding::ComposeGlueSearch {
             options,
             max_attempts,
@@ -333,6 +376,112 @@ fn validate_repair_alternatives(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod source_repair_tests {
+    use super::*;
+    fn binding(query: &str, excluded: Vec<String>) -> DecisionBinding {
+        DecisionBinding::DiscoverPublicGit {
+            query: query.into(),
+            limit: 3,
+            exclude_owners: excluded,
+            registry_absent_only: false,
+        }
+    }
+    fn fixture() -> (ArchitecturePlan, BindingManifest, String) {
+        let plan = composer_core::compile_architecture("build a local task app").unwrap();
+        let id = "product-contract-boundary".to_owned();
+        let manifest = BindingManifest {
+            schema_version: 1,
+            rules: vec![BindingRule {
+                selector: crate::BindingSelector {
+                    decision_id: Some(id.clone()),
+                    subsystem: None,
+                    category: None,
+                },
+                binding: binding("composer nonexistent zq8f9k2", vec![]),
+            }],
+        };
+        (plan, manifest, id)
+    }
+    #[test]
+    fn reviewed_source_repair_preserves_scope_and_only_retries_empty_search() {
+        let (plan, manifest, id) = fixture();
+        let valid = BTreeMap::from([(id.clone(), vec![binding("strsim", vec![])])]);
+        assert!(validate_repair_alternatives(&plan, &manifest, &valid).is_ok());
+        for bad in [
+            binding("strsim", vec!["changed".into()]),
+            binding("is:private", vec![]),
+            binding("composer nonexistent zq8f9k2", vec![]),
+        ] {
+            assert!(
+                validate_repair_alternatives(
+                    &plan,
+                    &manifest,
+                    &BTreeMap::from([(id.clone(), vec![bad])])
+                )
+                .is_err()
+            );
+        }
+        let primary = &manifest.rules[0].binding;
+        assert!(retryable_repair_failure(
+            primary,
+            &EngineFailure {
+                class: composer_core::FailureClass::Dependency,
+                message: "public Git discovery returned zero candidates".into()
+            }
+        ));
+        assert!(!retryable_repair_failure(
+            primary,
+            &EngineFailure {
+                class: composer_core::FailureClass::Dependency,
+                message: "authentication failed".into()
+            }
+        ));
+        let catalog = vec![
+            crate::BindingCandidate {
+                id: "good".into(),
+                decision_id: id.clone(),
+                description: "reviewed".into(),
+                binding: binding("strsim", vec![]),
+            },
+            crate::BindingCandidate {
+                id: "bad".into(),
+                decision_id: id.clone(),
+                description: "not same scope".into(),
+                binding: binding("strsim", vec!["changed".into()]),
+            },
+        ];
+        let approved = crate::assisted::approved_repairs(&manifest, &catalog).unwrap();
+        assert_eq!(approved[&id].len(), 1);
+    }
+    #[test]
+    #[ignore = "requires authenticated GitHub CLI and network"]
+    fn live_empty_public_search_recovers_to_reviewed_query() {
+        let (plan, manifest, id) = fixture();
+        let alternative = BTreeMap::from([(id.clone(), vec![binding("strsim", vec![])])]);
+        let result = execute_architecture_with_repair(
+            &plan,
+            &manifest,
+            &alternative,
+            &SchedulerOptions::default(),
+        )
+        .unwrap();
+        let record = result.records.iter().find(|r| r.decision_id == id).unwrap();
+        assert_eq!(
+            record.status,
+            DecisionExecutionStatus::Executed,
+            "{:?}",
+            record.failure
+        );
+        assert_eq!(result.repair_attempts.len(), 1);
+        assert!(!result.summary.verification_complete);
+        println!(
+            "live source repair produced evidence after {} engine executions",
+            result.summary.engine_executions
+        );
+    }
 }
 
 pub fn binding_requests(

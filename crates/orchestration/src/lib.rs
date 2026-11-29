@@ -38,4 +38,4 @@ pub use glue_search::{compose_glue_search, synthesize_glue};
 
 pub use core_import::{CorePlanImport, import_core_plan};
 
-pub use core_sources::{CoreSourceReport, acquire_core_sources};
+pub use core_sources::{CoreSourceReport, acquire_core_sources, derive_core_source_candidates};

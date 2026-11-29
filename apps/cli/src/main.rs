@@ -70,6 +70,9 @@ enum Command {
         /// Reuse an imported Core discovery blueprint; its requirement must match.
         #[arg(long)]
         blueprint: Option<PathBuf>,
+        /// Derive source-only candidates from exact repository pins in the blueprint.
+        #[arg(long, requires = "blueprint")]
+        source_workspace: Option<PathBuf>,
         /// Explicit model provider; no automatic fallback.
         #[arg(long, value_parser = ["openai", "anthropic", "gemini", "ollama"])]
         provider: String,
@@ -719,6 +722,7 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
         Command::ComposeAssisted {
             requirement,
             blueprint,
+            source_workspace,
             provider,
             model,
             catalog,
@@ -728,7 +732,8 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
         } => {
             use composer_orchestration::{
                 BindingCandidate, BindingContext, HttpCompositionModel, ModelProvider,
-                compose_assisted, compose_imported_assisted, derive_candidates, import_core_plan,
+                compose_assisted, compose_imported_assisted, derive_candidates,
+                derive_core_source_candidates, import_core_plan,
             };
             if output.exists() {
                 return Err("assisted output already exists".into());
@@ -761,6 +766,10 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
                     != Some(requirement.as_str())
                 {
                     return Err("blueprint requirement differs from requested requirement".into());
+                }
+                let mut candidates = candidates;
+                if let Some(workspace) = source_workspace {
+                    candidates.extend(derive_core_source_candidates(&bytes, &workspace)?);
                 }
                 compose_imported_assisted(
                     &model,

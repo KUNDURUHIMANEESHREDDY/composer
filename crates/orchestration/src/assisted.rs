@@ -497,7 +497,7 @@ pub fn compose_imported_assisted(
 
 /// Only identical reviewed glue contracts with a larger caller-supplied search
 /// budget qualify for repair. Never substitute different tests or dependencies.
-pub(crate) fn approved_glue_repairs(
+pub(crate) fn approved_repairs(
     bindings: &BindingManifest,
     catalog: &[BindingCandidate],
 ) -> Result<BTreeMap<String, Vec<DecisionBinding>>, String> {
@@ -506,6 +506,43 @@ pub(crate) fn approved_glue_repairs(
         let Some(id) = &rule.selector.decision_id else {
             continue;
         };
+        if let DecisionBinding::DiscoverPublicGit {
+            query,
+            limit,
+            exclude_owners,
+            registry_absent_only,
+        } = &rule.binding
+        {
+            let mut seen = BTreeSet::from([query.trim().to_ascii_lowercase()]);
+            let mut choices = Vec::new();
+            for c in catalog.iter().filter(|c| &c.decision_id == id) {
+                if let DecisionBinding::DiscoverPublicGit {
+                    query: q,
+                    limit: l,
+                    exclude_owners: owners,
+                    registry_absent_only: absent,
+                } = &c.binding
+                    && l == limit
+                    && owners == exclude_owners
+                    && absent == registry_absent_only
+                    && q.trim().len() >= 2
+                    && q.len() <= 64
+                    && !q.trim_start().starts_with('-')
+                    && q.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_'))
+                    && seen.insert(q.trim().to_ascii_lowercase())
+                {
+                    choices.push(c.binding.clone());
+                    if choices.len() == 3 {
+                        break;
+                    }
+                }
+            }
+            if !choices.is_empty() {
+                result.insert(id.clone(), choices);
+            }
+            continue;
+        }
         let DecisionBinding::ComposeGlueSearch {
             options,
             max_attempts,
@@ -630,7 +667,7 @@ fn compose_assisted_plan(
         .map(|r| r.decision_id)
         .collect();
     let execution = if execute {
-        let alternatives = approved_glue_repairs(&bindings, catalog)?;
+        let alternatives = approved_repairs(&bindings, catalog)?;
         Some(
             execute_architecture_with_repair(&architecture, &bindings, &alternatives, options)
                 .map_err(|e| e.to_string())?,
