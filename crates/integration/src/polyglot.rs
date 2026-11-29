@@ -364,6 +364,168 @@ pub fn compose_verified_polyglot(
     result
 }
 
+/// Independently replay a pipeline spanning multiple staged polyglot output
+/// groups. Only already reviewed components may participate. Runtime bytes
+/// must match the staged and original verified capsules, with no extra files.
+/// The supplied parent is an exclusively owned, unpublished transaction tree.
+pub fn verify_staged_application_pipeline(
+    groups: &[(PathBuf, Vec<PolyglotComponent>)],
+    cases: &[PolyglotPipelineCase],
+    parent: &Path,
+) -> Result<serde_json::Value, PolyglotError> {
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeMap;
+    let invalid = |s: &str| PolyglotError::InvalidOutput(s.into());
+    let total: usize = groups.iter().map(|(_, c)| c.len()).sum();
+    if !(2..=4).contains(&groups.len())
+        || !(4..=8).contains(&total)
+        || !(1..=8).contains(&cases.len())
+    {
+        return Err(invalid(
+            "application pipeline requires 2-4 groups, 4-8 components and 1-8 cases",
+        ));
+    }
+    for case in cases {
+        if serde_json::to_vec(&case.input)?.len() > MAX_CONTRACT_BYTES
+            || serde_json::to_vec(&case.expected_output)?.len() > MAX_CONTRACT_BYTES
+        {
+            return Err(invalid("application contract exceeds JSON limit"));
+        }
+    }
+    let mut prepared = Vec::new();
+    let mut identity = Vec::new();
+    let mut roots = HashSet::new();
+    for (root, components) in groups {
+        if root.parent() != Some(parent) || !roots.insert(root.clone()) || components.len() < 2 {
+            return Err(invalid(
+                "application group must be a distinct staged output",
+            ));
+        }
+        let name = root
+            .file_name()
+            .ok_or_else(|| invalid("missing group name"))?;
+        for component in components {
+            let original = verify_capsule(&component.capsule_root)?;
+            let id = &original.manifest.capability_id;
+            validate_capability_id(id)?;
+            let path = root.join(".composer/polyglot/components").join(id);
+            let staged = verify_capsule(&path.join("capsule"))?;
+            if staged.verification.manifest_sha256 != original.verification.manifest_sha256 {
+                return Err(invalid("staged capsule differs from reviewed source"));
+            }
+            validate_component(component, &staged)?;
+            validate_image_id(&component.runtime_image_id)?;
+            verify_local_image_id(&component.runtime_image_id)?;
+            let runtime = path.join("runtime");
+            let mut expected = BTreeMap::new();
+            let mut bytes = 0u64;
+            for file in &staged.manifest.files {
+                if !matches!(file.file_kind.as_str(), "source" | "dependency_manifest") {
+                    continue;
+                }
+                let Some(source) = file.source_path.as_deref() else {
+                    continue;
+                };
+                let relative = safe_relative(source)?;
+                bytes = bytes
+                    .checked_add(file.size_bytes)
+                    .ok_or_else(|| invalid("runtime size overflow"))?;
+                if file.size_bytes > 16 * 1024 * 1024
+                    || bytes > 128 * 1024 * 1024
+                    || expected.len() >= 4096
+                    || expected.insert(relative, file).is_some()
+                {
+                    return Err(invalid(
+                        "runtime snapshot exceeds limits or duplicates paths",
+                    ));
+                }
+            }
+            let mut stack = vec![runtime.clone()];
+            let mut visited = 0usize;
+            while let Some(dir) = stack.pop() {
+                let meta = fs::symlink_metadata(&dir)?;
+                if !meta.is_dir() || meta.file_type().is_symlink() {
+                    return Err(invalid("unsafe runtime directory"));
+                }
+                for entry in fs::read_dir(dir)? {
+                    let entry = entry?;
+                    visited += 1;
+                    if visited > 8192 {
+                        return Err(invalid("runtime entry limit exceeded"));
+                    }
+                    let file = entry.path();
+                    let meta = fs::symlink_metadata(&file)?;
+                    #[cfg(windows)]
+                    let reparse = {
+                        use std::os::windows::fs::MetadataExt;
+                        meta.file_attributes() & 0x400 != 0
+                    };
+                    #[cfg(not(windows))]
+                    let reparse = false;
+                    if reparse || meta.file_type().is_symlink() {
+                        return Err(invalid("unsafe runtime link"));
+                    }
+                    if meta.is_dir() {
+                        stack.push(file);
+                        continue;
+                    }
+                    let relative = file
+                        .strip_prefix(&runtime)
+                        .map_err(|_| invalid("runtime escaped root"))?;
+                    let expected_file = expected
+                        .remove(relative)
+                        .ok_or_else(|| invalid("unreviewed runtime file"))?;
+                    if !meta.is_file()
+                        || meta.len() != expected_file.size_bytes
+                        || format!("{:x}", Sha256::digest(fs::read(&file)?)) != expected_file.sha256
+                    {
+                        return Err(invalid("staged runtime differs from verified capsule"));
+                    }
+                }
+            }
+            if !expected.is_empty() {
+                return Err(invalid("missing verified runtime file"));
+            }
+            identity.push(serde_json::json!({"group":name,"capability_id":id,
+                "capsule_manifest_sha256":staged.verification.manifest_sha256,
+                "runtime_image_id":component.runtime_image_id,"language":component.language,
+                "entrypoint":component.entrypoint}));
+            prepared.push((id.clone(), component, runtime));
+        }
+    }
+    let scratch = parent.join(format!(".application-pipeline-{}", Uuid::new_v4().simple()));
+    fs::create_dir(&scratch)?;
+    let result = (|| {
+        for (case_index, case) in cases.iter().enumerate() {
+            let mut current = case.input.clone();
+            for (step, (id, component, runtime)) in prepared.iter().enumerate() {
+                current = execute_component(
+                    id,
+                    component,
+                    runtime,
+                    &scratch.join(format!("case-{}-step-{}", case_index + 1, step + 1)),
+                    case_index + 1,
+                    &current,
+                )?;
+            }
+            if current != case.expected_output {
+                return Err(PolyglotError::OutputMismatch {
+                    capability_id: "application-pipeline".into(),
+                    case_index: case_index + 1,
+                    reason: "cross-group output differs from independent contract".into(),
+                });
+            }
+        }
+        Ok(
+            serde_json::json!({"schema_version":1,"scope":"cross-group staged JSON process pipeline",
+            "cases_passed":cases.len(),"contracts_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(cases)?)),
+            "steps":identity,"network":"none","runtime_bytes_verified":true}),
+        )
+    })();
+    fs::remove_dir_all(&scratch)?;
+    result
+}
+
 fn validate_options(options: &PolyglotOptions) -> Result<(), PolyglotError> {
     if !options.license_reviewed {
         return Err(PolyglotError::ReviewRequired);

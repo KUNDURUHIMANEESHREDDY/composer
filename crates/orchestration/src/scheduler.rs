@@ -459,6 +459,18 @@ pub struct AtomicArchitectureResult {
     /// Relative paths under output_root, not the historical staging paths in evidence.
     pub components: BTreeMap<String, String>,
     pub execution: ExecutionOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub application_verification: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub application_failure: Option<String>,
+}
+
+/// Independently authored ordered contract covering every staged polyglot group.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApplicationPipelineContract {
+    pub group_decision_ids: Vec<String>,
+    pub cases: Vec<composer_integration::PolyglotPipelineCase>,
 }
 
 fn atomic_error(e: impl std::fmt::Display) -> OrchestrationError {
@@ -474,6 +486,16 @@ pub fn execute_atomic_architecture(
     manifest: &BindingManifest,
     output_root: &std::path::Path,
     options: &SchedulerOptions,
+) -> Result<AtomicArchitectureResult, OrchestrationError> {
+    execute_atomic_architecture_with_pipeline(plan, manifest, output_root, options, None)
+}
+
+pub fn execute_atomic_architecture_with_pipeline(
+    plan: &ArchitecturePlan,
+    manifest: &BindingManifest,
+    output_root: &std::path::Path,
+    options: &SchedulerOptions,
+    application: Option<&ApplicationPipelineContract>,
 ) -> Result<AtomicArchitectureResult, OrchestrationError> {
     use std::{
         collections::BTreeSet,
@@ -587,6 +609,45 @@ pub fn execute_atomic_architecture(
     if plan.decisions.iter().any(|d| !ids.contains(&d.id)) {
         return Err(atomic_error("unbound decision"));
     }
+    if let Some(contract) = application {
+        let ordered: BTreeSet<_> = contract.group_decision_ids.iter().cloned().collect();
+        let total: usize = manifest
+            .rules
+            .iter()
+            .map(|r| match &r.binding {
+                DecisionBinding::VerifyPolyglot { options } => options.components.len(),
+                _ => 0,
+            })
+            .sum();
+        if ordered != ids
+            || ordered.len() != contract.group_decision_ids.len()
+            || !(2..=4).contains(&ordered.len())
+            || !(4..=8).contains(&total)
+            || !(1..=8).contains(&contract.cases.len())
+            || manifest
+                .rules
+                .iter()
+                .any(|r| !matches!(r.binding, DecisionBinding::VerifyPolyglot { .. }))
+        {
+            return Err(atomic_error(
+                "application contract must cover every group exactly once; only 2-4 polyglot groups and 4-8 components are supported",
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        for id in &contract.group_decision_ids {
+            let decision = plan
+                .decisions
+                .iter()
+                .find(|d| &d.id == id)
+                .expect("validated decision");
+            if decision.dependencies.iter().any(|d| !seen.contains(d)) {
+                return Err(atomic_error(
+                    "application pipeline order violates architecture dependencies",
+                ));
+            }
+            seen.insert(id.clone());
+        }
+    }
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(atomic_error)?
@@ -617,6 +678,8 @@ pub fn execute_atomic_architecture(
             output_root: final_root.clone(),
             components,
             execution,
+            application_verification: None,
+            application_failure: None,
         };
         if !result.execution.summary.verification_complete {
             return Ok(result);
@@ -690,7 +753,35 @@ pub fn execute_atomic_architecture(
                 return Err(atomic_error("missing verified component output"));
             }
         }
-        let ledger = serde_json::json!({"schema_version":1,"scope":"verified component bundle; pipeline contracts cover components within each polyglot decision, not interactions between separate output groups", "polyglot_pipeline_cases_passed":pipeline_cases,
+        if let Some(contract) = application {
+            let groups = contract
+                .group_decision_ids
+                .iter()
+                .map(|id| {
+                    let rule = remapped
+                        .rules
+                        .iter()
+                        .find(|r| r.selector.decision_id.as_ref() == Some(id))
+                        .expect("validated exact rule");
+                    let DecisionBinding::VerifyPolyglot { options } = &rule.binding else {
+                        unreachable!("validated polyglot group")
+                    };
+                    (options.output_root.clone(), options.components.clone())
+                })
+                .collect::<Vec<_>>();
+            match composer_integration::verify_staged_application_pipeline(
+                &groups,
+                &contract.cases,
+                &scratch,
+            ) {
+                Ok(proof) => result.application_verification = Some(proof),
+                Err(error) => {
+                    result.application_failure = Some(error.to_string());
+                    return Ok(result);
+                }
+            }
+        }
+        let ledger = serde_json::json!({"schema_version":1,"application_verification":result.application_verification,"scope":"verified component bundle; pipeline contracts cover components within each polyglot decision, not interactions between separate output groups", "polyglot_pipeline_cases_passed":pipeline_cases,
             "publication":"single directory rename","components":result.components,"execution":result.execution});
         let bytes = serde_json::to_vec_pretty(&ledger)?;
         if bytes.len() > 32 * 1024 * 1024 {
@@ -1300,6 +1391,311 @@ mod rust_repair_tests {
         .unwrap();
         assert!(!proof["strict_registry_closure"].is_null());
         assert_eq!(proof["reviewed_archive_verified"], true);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires Windows Docker and exact local Rust/Python/Node images"]
+    fn live_application_pipeline_rejects_cross_group_only_failure() {
+        use composer_core::{DecisionRisk, ExecutionWave};
+        use composer_integration::{
+            PolyglotComponent, PolyglotContractCase, PolyglotOptions, PolyglotPipelineCase,
+        };
+        use composer_intelligence::{
+            CapsuleOptions, SourceLanguage, analyze_repository, create_feature_capsule,
+        };
+        use std::{fs, path::PathBuf};
+        let root =
+            std::env::temp_dir().join(format!("composer-app-pipeline-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let final_root = root.join("application");
+        let mut plan = composer_core::compile_architecture("build a local task app").unwrap();
+        let ids: Vec<_> = plan
+            .decisions
+            .iter()
+            .take(2)
+            .map(|d| d.id.clone())
+            .collect();
+        plan.decisions.truncate(2);
+        plan.risk_register.clear();
+        for (i, d) in plan.decisions.iter_mut().enumerate() {
+            d.category = DecisionCategory::Verification;
+            d.dependencies = if i == 0 { vec![] } else { vec![ids[0].clone()] };
+            d.acceptance_criteria = vec!["Reviewed subsystem process contracts pass.".into()];
+        }
+        plan.execution_waves = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| ExecutionWave {
+                index: i,
+                decision_ids: vec![id.clone()],
+            })
+            .collect();
+        plan.summary.decision_count = 2;
+        plan.summary.execution_wave_count = 2;
+        plan.summary.high_or_critical_risk_decisions = plan
+            .decisions
+            .iter()
+            .filter(|d| matches!(d.risk, DecisionRisk::High | DecisionRisk::Critical))
+            .count();
+        plan.validate().unwrap();
+        let capsule = |name: &str, file: &str, source: &str, symbol: &str| {
+            let src = root.join(format!("{name}-source"));
+            fs::create_dir_all(src.join(file).parent().unwrap()).unwrap();
+            fs::write(src.join("LICENSE-MIT"), "MIT License\n").unwrap();
+            fs::write(src.join(file), source).unwrap();
+            if name == "rust-triple" {
+                fs::write(src.join("Cargo.toml"),"[package]\nname='rust_triple'\nversion='0.1.0'\nedition='2024'\nlicense='MIT'\n").unwrap();
+            }
+            let graph = analyze_repository(&src).unwrap();
+            let seed = graph.symbols.iter().find(|s| s.name == symbol).unwrap();
+            let out = root.join(name);
+            create_feature_capsule(
+                &graph,
+                &CapsuleOptions {
+                    capability_id: name.into(),
+                    description: "Reviewed local arithmetic fixture".into(),
+                    seed_symbol_ids: vec![seed.id.clone()],
+                    output_dir: out.clone(),
+                },
+            )
+            .unwrap();
+            out
+        };
+        let rust = capsule(
+            "rust-triple",
+            "src/main.rs",
+            r#"use std::io::Read;
+fn triple(value:i64)->i64 {value*3}
+fn main(){
+ let mut input=String::new();
+ std::io::stdin().read_to_string(&mut input).unwrap();
+ let value:i64=input.trim().trim_end_matches('}').split_once(':').unwrap().1.trim().parse().unwrap();
+ println!("{{\"value\":{}}}",triple(value));
+}"#,
+            "triple",
+        );
+        let python = |expression: &str| {
+            format!(
+                "import json\nimport sys\ndef transform(value):\n    return {expression}\nif __name__ == '__main__':\n    request=json.load(sys.stdin)\n    print(json.dumps({{'value':transform(request['value'])}}))\n"
+            )
+        };
+        let double = capsule(
+            "python-double",
+            "main.py",
+            &python("value * 2"),
+            "transform",
+        );
+        let faulty = capsule(
+            "python-fault",
+            "main.py",
+            &python("value if value >= 0 else value + 1"),
+            "transform",
+        );
+        let identity = capsule("python-identity", "main.py", &python("value"), "transform");
+        let node = capsule(
+            "node-increment",
+            "main.js",
+            "const fs=require('fs');\nfunction increment(value){return value+1;}\nconst request=JSON.parse(fs.readFileSync(0,'utf8'));\nprocess.stdout.write(JSON.stringify({value:increment(request.value)}));\n",
+            "increment",
+        );
+        let component = |capsule_root: PathBuf,
+                         language,
+                         entrypoint: &str,
+                         image: &str,
+                         input: i64,
+                         expected: i64| PolyglotComponent {
+            capsule_root,
+            language,
+            entrypoint: PathBuf::from(entrypoint),
+            runtime_image_id: std::env::var(image).unwrap(),
+            contract_cases: vec![PolyglotContractCase {
+                input: json!({"value":input}),
+                expected_output: json!({"value":expected}),
+            }],
+        };
+        let case = |input: i64, expected: i64| PolyglotPipelineCase {
+            input: json!({"value":input}),
+            expected_output: json!({"value":expected}),
+        };
+        let target_a = root.join("target-a");
+        let target_b = root.join("target-b");
+        fs::create_dir(&target_a).unwrap();
+        fs::create_dir(&target_b).unwrap();
+        fs::write(target_a.join("README.md"), "original A").unwrap();
+        fs::write(target_b.join("README.md"), "original B").unwrap();
+        let group_a = PolyglotOptions {
+            components: vec![
+                component(
+                    rust,
+                    SourceLanguage::Rust,
+                    "Cargo.toml",
+                    "COMPOSER_RUST_IMAGE_ID",
+                    4,
+                    12,
+                ),
+                component(
+                    double,
+                    SourceLanguage::Python,
+                    "main.py",
+                    "COMPOSER_PYTHON_IMAGE_ID",
+                    12,
+                    24,
+                ),
+            ],
+            pipeline_cases: vec![case(4, 24)],
+            target_root: target_a.clone(),
+            output_root: final_root.join("component-a"),
+            license_reviewed: true,
+        };
+        let mut group_b = PolyglotOptions {
+            components: vec![
+                component(
+                    faulty,
+                    SourceLanguage::Python,
+                    "main.py",
+                    "COMPOSER_PYTHON_IMAGE_ID",
+                    24,
+                    24,
+                ),
+                component(
+                    node,
+                    SourceLanguage::JavaScript,
+                    "main.js",
+                    "COMPOSER_NODE_IMAGE_ID",
+                    24,
+                    25,
+                ),
+            ],
+            pipeline_cases: vec![case(24, 25)],
+            target_root: target_b.clone(),
+            output_root: final_root.join("component-b"),
+            license_reviewed: true,
+        };
+        let rule = |id: String, options| BindingRule {
+            selector: crate::BindingSelector {
+                decision_id: Some(id),
+                subsystem: None,
+                category: None,
+            },
+            binding: DecisionBinding::VerifyPolyglot { options },
+        };
+        let mut manifest = BindingManifest {
+            schema_version: 1,
+            rules: vec![
+                rule(ids[0].clone(), group_a.clone()),
+                rule(ids[1].clone(), group_b.clone()),
+            ],
+        };
+        let application = ApplicationPipelineContract {
+            group_decision_ids: ids.clone(),
+            cases: vec![case(4, 25), case(-2, -11)],
+        };
+        let budget = SchedulerOptions::default();
+        let mut omitted = application.clone();
+        omitted.group_decision_ids.pop();
+        assert!(
+            execute_atomic_architecture_with_pipeline(
+                &plan,
+                &manifest,
+                &final_root,
+                &budget,
+                Some(&omitted)
+            )
+            .is_err()
+        );
+        let mut reverse = application.clone();
+        reverse.group_decision_ids.reverse();
+        assert!(
+            execute_atomic_architecture_with_pipeline(
+                &plan,
+                &manifest,
+                &final_root,
+                &budget,
+                Some(&reverse)
+            )
+            .is_err()
+        );
+        let rejected = execute_atomic_architecture_with_pipeline(
+            &plan,
+            &manifest,
+            &final_root,
+            &budget,
+            Some(&application),
+        )
+        .unwrap();
+        assert!(
+            rejected.execution.summary.verification_complete,
+            "{:?}",
+            rejected.execution.records
+        );
+        assert_eq!(rejected.execution.summary.verified, 2);
+        assert!(!rejected.published);
+        assert!(rejected.application_verification.is_none());
+        assert!(
+            rejected
+                .application_failure
+                .as_deref()
+                .unwrap()
+                .contains("cross-group output differs"),
+            "{:?}",
+            rejected.application_failure
+        );
+        assert!(!final_root.exists());
+        assert!(!fs::read_dir(&root).unwrap().any(|e| {
+            e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".composer-atomic-")
+        }));
+        group_b.components[0].capsule_root = identity;
+        manifest.rules[1] = rule(ids[1].clone(), group_b.clone());
+        let passed = execute_atomic_architecture_with_pipeline(
+            &plan,
+            &manifest,
+            &final_root,
+            &budget,
+            Some(&application),
+        )
+        .unwrap();
+        assert!(passed.published, "{:?}", passed.application_failure);
+        let proof = passed.application_verification.unwrap();
+        assert_eq!(proof["cases_passed"], 2);
+        assert_eq!(proof["steps"].as_array().unwrap().len(), 4);
+        assert_eq!(proof["runtime_bytes_verified"], true);
+        let ledger: serde_json::Value = serde_json::from_slice(
+            &fs::read(final_root.join("composer-architecture-evidence.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ledger["application_verification"], proof);
+        assert_eq!(
+            fs::read_to_string(target_a.join("README.md")).unwrap(),
+            "original A"
+        );
+        assert_eq!(
+            fs::read_to_string(target_b.join("README.md")).unwrap(),
+            "original B"
+        );
+        // Directly test that the independent gate detects mutated staged
+        // runtime bytes even if the capsule manifest itself is still valid.
+        let group_a_root = final_root.join("component-a");
+        let group_b_root = final_root.join("component-b");
+        let runtime =
+            group_b_root.join(".composer/polyglot/components/python-identity/runtime/main.py");
+        fs::write(&runtime, "print('tampered')\n").unwrap();
+        let error = composer_integration::verify_staged_application_pipeline(
+            &[
+                (group_a_root, group_a.components),
+                (group_b_root, group_b.components),
+            ],
+            &application.cases,
+            &final_root,
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("staged runtime differs"),
+            "{error}"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

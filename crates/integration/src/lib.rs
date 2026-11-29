@@ -59,6 +59,7 @@ pub use git_discovery::{GitDiscoveryReport, discover_public_git};
 pub use polyglot::{
     PolyglotComponent, PolyglotComponentEvidence, PolyglotContractCase, PolyglotError,
     PolyglotOptions, PolyglotPipelineCase, PolyglotResult, compose_verified_polyglot,
+    verify_staged_application_pipeline,
 };
 pub use upstream_crate::{UpstreamCrateOptions, UpstreamCrateResult, verify_upstream_crate};
 pub use upstream_git::{

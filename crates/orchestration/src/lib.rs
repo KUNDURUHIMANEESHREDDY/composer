@@ -28,9 +28,10 @@ pub use model::{
     MAX_ENGINE_EXECUTIONS, RepairAttempt, SchedulerOptions,
 };
 pub use scheduler::{
-    AtomicArchitectureResult, BindingRequest, OrchestrationError, RegeneratedExecution,
-    binding_requests, execute_architecture, execute_architecture_with_regeneration,
-    execute_architecture_with_repair, execute_atomic_architecture, route_family,
+    ApplicationPipelineContract, AtomicArchitectureResult, BindingRequest, OrchestrationError,
+    RegeneratedExecution, binding_requests, execute_architecture,
+    execute_architecture_with_regeneration, execute_architecture_with_repair,
+    execute_atomic_architecture, execute_atomic_architecture_with_pipeline, route_family,
 };
 
 pub use assisted::{

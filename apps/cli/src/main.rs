@@ -204,6 +204,9 @@ enum Command {
         plan: PathBuf,
         #[arg(long)]
         bindings: PathBuf,
+        /// Independent JSON process pipeline contract covering every polyglot group.
+        #[arg(long)]
+        application_contract: Option<PathBuf>,
         /// New absolute bundle directory; its parent must already exist.
         #[arg(long)]
         application_root: PathBuf,
@@ -1105,11 +1108,14 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
         Command::ExecuteAtomicArchitecture {
             plan,
             bindings,
+            application_contract,
             application_root,
             output,
             max_engine_executions,
         } => {
-            use composer_orchestration::execute_atomic_architecture;
+            use composer_orchestration::{
+                ApplicationPipelineContract, execute_atomic_architecture_with_pipeline,
+            };
             if fs::symlink_metadata(&output).is_ok() {
                 return Err("execution result already exists".into());
             }
@@ -1144,7 +1150,16 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             {
                 return Err("execution result must be outside the application root".into());
             }
-            let result = execute_atomic_architecture(
+            let application: Option<ApplicationPipelineContract> = application_contract
+                .as_ref()
+                .map(|path| -> Result<_, Box<dyn Error>> {
+                    Ok(serde_json::from_slice(&read_bounded_regular(
+                        path,
+                        8 * 1024 * 1024,
+                    )?)?)
+                })
+                .transpose()?;
+            let result = execute_atomic_architecture_with_pipeline(
                 &plan,
                 &manifest,
                 &application_root,
@@ -1152,6 +1167,7 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
                     auto_repair: false,
                     max_engine_executions,
                 },
+                application.as_ref(),
             )?;
             let bytes = serde_json::to_vec_pretty(&result)?;
             if bytes.len() > 32 * 1024 * 1024 {
