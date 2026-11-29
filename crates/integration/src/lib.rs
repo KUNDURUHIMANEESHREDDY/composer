@@ -57,9 +57,9 @@ pub use external_discovery::{
 };
 pub use git_discovery::{GitDiscoveryReport, discover_public_git};
 pub use polyglot::{
-    ApplicationStateTrace, ApplicationStateTransition, PolyglotComponent,
-    PolyglotComponentEvidence, PolyglotContractCase, PolyglotError, PolyglotOptions,
-    PolyglotPipelineCase, PolyglotResult, compose_verified_polyglot,
+    ApplicationSqliteContract, ApplicationStateTrace, ApplicationStateTransition,
+    PolyglotComponent, PolyglotComponentEvidence, PolyglotContractCase, PolyglotError,
+    PolyglotOptions, PolyglotPipelineCase, PolyglotResult, compose_verified_polyglot,
     validate_application_state_traces, verify_staged_application_pipeline,
     verify_staged_application_workflows,
 };

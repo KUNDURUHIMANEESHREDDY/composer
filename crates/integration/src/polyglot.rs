@@ -382,6 +382,17 @@ pub struct ApplicationStateTransition {
 pub struct ApplicationStateTrace {
     pub initial_state: serde_json::Value,
     pub transitions: Vec<ApplicationStateTransition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database: Option<ApplicationSqliteContract>,
+}
+
+/// A disposable SQLite key/value store, independently read after the trace.
+/// The observer is a fixed verifier-owned script, not application code.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApplicationSqliteContract {
+    pub python_image_id: String,
+    pub expected_rows: std::collections::BTreeMap<String, i64>,
 }
 
 /// Validate bounded trace coverage before starting the transaction.
@@ -405,6 +416,17 @@ pub fn validate_application_state_traces(
             || serde_json::to_vec(&trace.initial_state)?.len() > MAX_CONTRACT_BYTES / 4
         {
             return Err(invalid("invalid initial state or transition count"));
+        }
+        if let Some(db) = &trace.database {
+            validate_image_id(&db.python_image_id)?;
+            if db.expected_rows.len() > 256
+                || db
+                    .expected_rows
+                    .keys()
+                    .any(|k| k.is_empty() || k.len() > 128 || k.chars().any(char::is_control))
+            {
+                return Err(invalid("database contract exceeds row or key bounds"));
+            }
         }
         transition_count += trace.transitions.len();
         if transition_count > 32 {
@@ -610,13 +632,42 @@ pub fn verify_staged_application_workflows(
         }
         let mut transitions_passed = 0usize;
         let mut traces_passed = 0usize;
+        let mut database_checks = 0usize;
+        let observer_runtime = scratch.join("database-observer");
+        if traces.iter().any(|trace| trace.database.is_some()) {
+            fs::create_dir(&observer_runtime)?;
+            fs::write(
+                observer_runtime.join("observe.py"),
+                r#"import json
+import sqlite3
+with sqlite3.connect('file:/state/state.sqlite?mode=ro&immutable=1', uri=True) as db:
+    db.execute('PRAGMA trusted_schema=OFF')
+    db.execute('PRAGMA query_only=ON')
+    if db.execute('PRAGMA quick_check(1)').fetchone() != ('ok',):
+        raise ValueError('database integrity check failed')
+    if db.execute("SELECT type FROM sqlite_schema WHERE name='state'").fetchone() != ('table',):
+        raise ValueError('missing real state table')
+    rows = db.execute('SELECT key,value FROM state ORDER BY key LIMIT 257').fetchall()
+    if len(rows)>256 or any(type(k) is not str or type(v) is not int or len(k)>128 for k,v in rows):
+        raise ValueError('invalid database rows')
+    if len(dict(rows)) != len(rows):
+        raise ValueError('duplicate keys')
+    print(json.dumps(dict(rows)))
+"#,
+            )?;
+        }
         for (trace_index, trace) in traces.iter().enumerate() {
             let mut state = trace.initial_state.clone();
+            let database_root = scratch.join(format!("trace-{}-database", trace_index + 1));
+            if let Some(db) = &trace.database {
+                verify_local_image_id(&db.python_image_id)?;
+                fs::create_dir(&database_root)?;
+            }
             for (step_index, step) in trace.transitions.iter().enumerate() {
                 let index = sizes[..step.group_index].iter().sum::<usize>() + step.component_index;
                 let (id, component, runtime) = &prepared[index];
                 let request = serde_json::json!({"state":state,"operation":step.operation});
-                let actual = execute_component(
+                let actual = execute_component_with_storage(
                     id,
                     component,
                     runtime,
@@ -627,7 +678,14 @@ pub fn verify_staged_application_workflows(
                     )),
                     step_index + 1,
                     &request,
+                    trace
+                        .database
+                        .as_ref()
+                        .map(|_| (database_root.as_path(), false)),
                 )?;
+                if trace.database.is_some() {
+                    validate_sqlite_storage(&database_root, false)?;
+                }
                 let expected =
                     serde_json::json!({"state":step.expected_state,"result":step.expected_result});
                 if actual != expected {
@@ -641,14 +699,41 @@ pub fn verify_staged_application_workflows(
                 state = actual["state"].clone();
                 transitions_passed += 1;
             }
+            if let Some(db) = &trace.database {
+                validate_sqlite_storage(&database_root, true)?;
+                let observer = PolyglotComponent {
+                    capsule_root: observer_runtime.clone(),
+                    language: SourceLanguage::Python,
+                    entrypoint: PathBuf::from("observe.py"),
+                    runtime_image_id: db.python_image_id.clone(),
+                    contract_cases: vec![],
+                };
+                let actual = execute_component_with_storage(
+                    "independent-sqlite-observer",
+                    &observer,
+                    &observer_runtime,
+                    &scratch.join(format!("trace-{}-database-observation", trace_index + 1)),
+                    trace_index + 1,
+                    &serde_json::Value::Null,
+                    Some((database_root.as_path(), true)),
+                )?;
+                if actual != serde_json::to_value(&db.expected_rows)? {
+                    return Err(PolyglotError::OutputMismatch {
+                        capability_id: "application-sqlite".into(),
+                        case_index: trace_index + 1,
+                        reason: "persisted database rows differ from independent contract".into(),
+                    });
+                }
+                database_checks += 1;
+            }
             traces_passed += 1;
         }
         Ok(
             serde_json::json!({"schema_version":1,"scope":"cross-group staged JSON process pipeline and explicit state transitions",
             "cases_passed":cases.len(),"contracts_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(cases)?)),
-            "state_traces_passed":traces_passed,"state_transitions_passed":transitions_passed,
+            "state_traces_passed":traces_passed,"state_transitions_passed":transitions_passed,"database_checks_passed":database_checks,
             "state_contracts_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(traces)?)),
-            "state_isolation":"fresh initial JSON state per trace; isolated process per transition",
+            "state_isolation":"fresh initial JSON and disposable database per trace; isolated process per transition; database observer uses read-only mount",
             "steps":identity,"network":"none","runtime_bytes_verified":true}),
         )
     })();
@@ -897,6 +982,45 @@ fn run_contract_case(
     Ok(())
 }
 
+fn validate_sqlite_storage(root: &Path, require_database: bool) -> Result<(), PolyglotError> {
+    let invalid = || {
+        PolyglotError::InvalidOutput(
+            "database storage contains unexpected files, links or exceeds 16 MiB".into(),
+        )
+    };
+    let safe = |meta: &fs::Metadata| {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if meta.file_attributes() & 0x400 != 0 {
+                return false;
+            }
+        }
+        !meta.file_type().is_symlink()
+    };
+    let meta = fs::symlink_metadata(root)?;
+    if !meta.is_dir() || !safe(&meta) {
+        return Err(invalid());
+    }
+    let mut count = 0;
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let meta = fs::symlink_metadata(entry.path())?;
+        if entry.file_name() != "state.sqlite"
+            || !meta.is_file()
+            || !safe(&meta)
+            || meta.len() > 16 * 1024 * 1024
+        {
+            return Err(invalid());
+        }
+        count += 1;
+    }
+    if require_database && count != 1 {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 fn execute_component(
     capability_id: &str,
     component: &PolyglotComponent,
@@ -904,6 +1028,26 @@ fn execute_component(
     case_dir: &Path,
     case_index: usize,
     input: &serde_json::Value,
+) -> Result<serde_json::Value, PolyglotError> {
+    execute_component_with_storage(
+        capability_id,
+        component,
+        runtime_root,
+        case_dir,
+        case_index,
+        input,
+        None,
+    )
+}
+
+fn execute_component_with_storage(
+    capability_id: &str,
+    component: &PolyglotComponent,
+    runtime_root: &Path,
+    case_dir: &Path,
+    case_index: usize,
+    input: &serde_json::Value,
+    storage: Option<(&Path, bool)>,
 ) -> Result<serde_json::Value, PolyglotError> {
     fs::create_dir(case_dir)?;
     let case_name = case_dir
@@ -949,12 +1093,16 @@ fn execute_component(
         &mount_arg(&request_dir, "/request", true)?,
         "--mount",
         &mount_arg(case_dir, "/case", false)?,
-        "--entrypoint",
-        "sh",
-        image_id,
-        "-c",
-        script,
     ]);
+    if let Some((root, readonly)) = storage {
+        command.args([
+            "--mount",
+            &mount_arg(root, "/state", readonly)?,
+            "--ulimit",
+            "fsize=16777216:16777216",
+        ]);
+    }
+    command.args(["--entrypoint", "sh", image_id, "-c", script]);
 
     let docker_log = fs::File::create(case_dir.join("docker.log"))?;
     let docker_err = docker_log.try_clone()?;
@@ -995,12 +1143,25 @@ fn execute_component(
     }
 
     let output_path = case_dir.join("output.json");
-    let metadata = fs::metadata(&output_path).map_err(|_| PolyglotError::ContractFailed {
-        capability_id: capability_id.to_owned(),
-        case_index,
-        reason: "component produced no JSON output".into(),
-    })?;
-    if metadata.len() > MAX_CONTRACT_BYTES as u64 {
+    let metadata =
+        fs::symlink_metadata(&output_path).map_err(|_| PolyglotError::ContractFailed {
+            capability_id: capability_id.to_owned(),
+            case_index,
+            reason: "component produced no JSON output".into(),
+        })?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return Err(PolyglotError::InvalidOutput(
+                "unsafe output reparse point".into(),
+            ));
+        }
+    }
+    if !metadata.is_file()
+        || metadata.file_type().is_symlink()
+        || metadata.len() > MAX_CONTRACT_BYTES as u64
+    {
         return Err(PolyglotError::ContractFailed {
             capability_id: capability_id.to_owned(),
             case_index,
