@@ -150,9 +150,17 @@ fn existing_dependency_keys(target: &Path) -> Result<BTreeSet<String>, VerifiedR
     let cargo: toml::Value = toml::from_str(&fs::read_to_string(target.join("Cargo.toml"))?)
         .map_err(|err| VerifiedRustError::Toml(err.to_string()))?;
     let mut keys = BTreeSet::new();
-    for group in ["dependencies", "build-dependencies", "dev-dependencies"] {
-        if let Some(table) = cargo.get(group).and_then(toml::Value::as_table) {
-            keys.extend(table.keys().cloned());
+    let mut collect = |manifest: &toml::Value| {
+        for group in ["dependencies", "build-dependencies", "dev-dependencies"] {
+            if let Some(table) = manifest.get(group).and_then(toml::Value::as_table) {
+                keys.extend(table.keys().cloned());
+            }
+        }
+    };
+    collect(&cargo);
+    if let Some(targets) = cargo.get("target").and_then(toml::Value::as_table) {
+        for target in targets.values() {
+            collect(target);
         }
     }
     Ok(keys)
@@ -264,11 +272,17 @@ fn version_plan(
     let matches = versions
         .into_iter()
         .filter(|version| req.matches(version))
+        .filter(|version| {
+            options
+                .reviewed_archive_pins
+                .as_ref()
+                .is_none_or(|pins| pins.contains_key(&format!("{}@{}", candidate.package, version)))
+        })
         .take(MAX_VERSIONS_PER_CANDIDATE)
         .collect::<Vec<_>>();
     if matches.is_empty() {
         return Err(VerifiedRustError::Dependency(format!(
-            "no stable, pre-cached crates.io release matches {} {} (no network fetch attempted)",
+            "no eligible stable, pre-cached and (when required) reviewed crates.io release matches {} {} (no network fetch attempted)",
             candidate.package, candidate.version_requirement
         )));
     }
@@ -577,6 +591,19 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![1, 2, 2]
         );
+    }
+
+    #[test]
+    fn target_specific_aliases_are_reserved() {
+        let base = std::env::temp_dir().join(format!("composer-target-alias-{}", Uuid::new_v4()));
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("Cargo.toml"), "[target.'cfg(windows)'.dependencies]\nstrsim='0.10'\n[target.'cfg(unix)'.dev-dependencies]\ncomposer_strsim='0.9'\n").unwrap();
+        let keys = existing_dependency_keys(&base).unwrap();
+        assert_eq!(
+            isolation_alias("strsim", &keys).unwrap(),
+            Some("composer_strsim_2".into())
+        );
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

@@ -330,6 +330,165 @@ fn rust_tree(source: &str) -> Option<Tree> {
 
 /// Visit root-level functions only. Methods, nested modules, impl blocks,
 /// generics, lifetimes, unsafe and async functions cannot be safely mapped.
+pub(crate) fn top_level_git_scalar_paths(source: &str) -> Vec<String> {
+    let mut names: Vec<_> = scan_public_functions(source, Path::new("src/lib.rs"), "")
+        .into_iter()
+        .filter(|f| {
+            !f.body_is_unimplemented
+                && f.parameters.len() <= 4
+                && f.parameters
+                    .iter()
+                    .all(|ty| ty == "&str" || (allowed_type(ty) && ty != "()"))
+                && allowed_type(&f.result)
+                && f.result != "&str"
+        })
+        .map(|f| f.name)
+        .collect();
+    names.sort();
+    names.dedup();
+    names.truncate(64);
+    names
+}
+
+/// Extract documentation and a concrete signature from the exact parsed API.
+pub(crate) fn semantic_scalar_document(
+    source: &str,
+    symbol: &str,
+) -> Option<(String, Vec<String>, String)> {
+    let tree = rust_tree(source)?;
+    let root = tree.root_node();
+    let mut cursor = root.walk();
+    let mut found = Vec::new();
+    for node in root.named_children(&mut cursor) {
+        let Some(function) = parse_function(node, source, Path::new("src/lib.rs"), "") else {
+            continue;
+        };
+        if function.name != symbol || function.body_is_unimplemented {
+            continue;
+        }
+        let mut docs = Vec::new();
+        let mut previous = node.prev_named_sibling();
+        while let Some(p) = previous {
+            if !matches!(
+                p.kind(),
+                "line_comment" | "block_comment" | "attribute_item"
+            ) {
+                break;
+            }
+            let raw = p.utf8_text(source.as_bytes()).ok()?;
+            if raw.starts_with("///") {
+                docs.push(raw.trim_start_matches("///").trim().to_owned());
+            } else if p.kind() != "attribute_item" {
+                break;
+            }
+            if docs.len() >= 24 {
+                break;
+            }
+            previous = p.prev_named_sibling();
+        }
+        docs.reverse();
+        let text = docs
+            .iter()
+            .take_while(|s| {
+                !s.starts_with("# Example") && !s.starts_with("    ") && !s.starts_with("```")
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ");
+        found.push((text, function.parameters, function.result));
+    }
+    if found.len() == 1 { found.pop() } else { None }
+}
+
+/// Bounded syntax-only implementation context. Resolve only unique same-file
+/// bare calls; method/trait dispatch and dynamic call targets are not inferred.
+pub(crate) fn semantic_implementation(source: &str, symbol: &str) -> Option<String> {
+    use std::collections::{BTreeMap, BTreeSet, VecDeque};
+    let tree = rust_tree(source)?;
+    let root = tree.root_node();
+    let mut cursor = root.walk();
+    let mut functions = BTreeMap::<String, Vec<Node<'_>>>::new();
+    for node in root
+        .named_children(&mut cursor)
+        .filter(|n| n.kind() == "function_item")
+    {
+        let name = node
+            .child_by_field_name("name")?
+            .utf8_text(source.as_bytes())
+            .ok()?;
+        functions.entry(name.to_owned()).or_default().push(node);
+    }
+    let mut queue = VecDeque::from([(symbol.to_owned(), 0usize)]);
+    let mut seen = BTreeSet::new();
+    let mut blocks = Vec::new();
+    while let Some((name, depth)) = queue.pop_front() {
+        if seen.len() >= 8 || depth > 2 || !seen.insert(name.clone()) {
+            continue;
+        }
+        let Some(nodes) = functions.get(&name) else {
+            continue;
+        };
+        if nodes.len() != 1 {
+            continue;
+        }
+        let node = nodes[0];
+        if depth == 0 && parse_function(node, source, Path::new("src/lib.rs"), "").is_none() {
+            return None;
+        }
+        let body = node.child_by_field_name("body")?;
+        let signature = source.get(node.start_byte()..body.start_byte())?;
+        let mut code = String::new();
+        let mut stack = vec![body];
+        let mut calls = BTreeSet::new();
+        let mut visited = 0;
+        while let Some(n) = stack.pop() {
+            visited += 1;
+            if visited > 4096 {
+                break;
+            }
+            if matches!(n.kind(), "line_comment" | "block_comment") {
+                continue;
+            }
+            if n.kind() == "call_expression" {
+                if let Some(callee) = n.child_by_field_name("function") {
+                    if callee.kind() == "identifier" {
+                        if let Ok(c) = callee.utf8_text(source.as_bytes()) {
+                            if functions.contains_key(c) {
+                                calls.insert(c.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
+            if n.child_count() == 0 {
+                if let Ok(token) = n.utf8_text(source.as_bytes()) {
+                    if code.len() + token.len() + 1 <= 600 {
+                        if !code.is_empty() {
+                            code.push(' ');
+                        }
+                        code.push_str(token);
+                    }
+                }
+            } else {
+                let mut c = n.walk();
+                let children: Vec<_> = n.children(&mut c).collect();
+                stack.extend(children.into_iter().rev());
+            }
+        }
+        blocks.push(format!(
+            "{} {}",
+            signature.split_whitespace().collect::<Vec<_>>().join(" "),
+            code
+        ));
+        queue.extend(calls.into_iter().map(|c| (c, depth + 1)));
+    }
+    if blocks.is_empty() {
+        None
+    } else {
+        Some(blocks.join(" ").chars().take(1200).collect())
+    }
+}
+
 fn scan_public_functions(source: &str, file: &Path, module: &str) -> Vec<ApiFunction> {
     let Some(tree) = rust_tree(source) else {
         return Vec::new();
@@ -349,9 +508,37 @@ pub(crate) fn discover_public_scalar_paths(crate_root: &Path) -> Vec<String> {
     discover_public_api_paths(crate_root, "scalar")
 }
 
+#[derive(Debug)]
+pub(crate) struct SemanticApi {
+    pub description: String,
+    pub implementation: String,
+    pub concrete_signature: Option<(Vec<String>, String)>,
+}
+
+pub(crate) fn semantic_public_api(
+    crate_root: &Path,
+    kind: &str,
+    symbol: &str,
+) -> Option<SemanticApi> {
+    let (_, mut evidence) = scan_public_api(crate_root, kind, Some(symbol));
+    if evidence.len() == 1 {
+        evidence.pop()
+    } else {
+        None
+    }
+}
+
 pub(crate) fn discover_public_api_paths(crate_root: &Path, kind: &str) -> Vec<String> {
-    if !matches!(kind, "scalar" | "generic" | "macro") {
-        return Vec::new();
+    scan_public_api(crate_root, kind, None).0
+}
+
+fn scan_public_api(
+    crate_root: &Path,
+    kind: &str,
+    wanted: Option<&str>,
+) -> (Vec<String>, Vec<SemanticApi>) {
+    if !matches!(kind, "scalar" | "generic" | "macro" | "trait") {
+        return (Vec::new(), Vec::new());
     }
     const MAX_FILES: usize = 128;
     const MAX_DEPTH: usize = 6;
@@ -361,8 +548,74 @@ pub(crate) fn discover_public_api_paths(crate_root: &Path, kind: &str) -> Vec<St
         bytes: u64,
         paths: Vec<String>,
         kind: String,
+        wanted: Option<String>,
+        evidence: Vec<SemanticApi>,
     }
     impl Scan {
+        fn record(
+            &mut self,
+            path: String,
+            node: Node<'_>,
+            source: &str,
+            signature: Option<(Vec<String>, String)>,
+        ) {
+            if self.wanted.as_deref() == Some(path.as_str()) {
+                let mut docs = Vec::new();
+                let mut previous = node.prev_named_sibling();
+                for _ in 0..24 {
+                    let Some(p) = previous else {
+                        break;
+                    };
+                    let Ok(raw) = p.utf8_text(source.as_bytes()) else {
+                        break;
+                    };
+                    if raw.starts_with("///") {
+                        docs.push(raw.trim_start_matches("///").trim());
+                    } else if p.kind() != "attribute_item" {
+                        break;
+                    }
+                    previous = p.prev_named_sibling();
+                }
+                docs.reverse();
+                let description = docs
+                    .into_iter()
+                    .take_while(|d| !d.starts_with("# Example") && !d.starts_with("```"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let mut tokens = Vec::new();
+                let mut stack = vec![node];
+                let mut bytes = 0usize;
+                let mut visited = 0;
+                while let Some(n) = stack.pop() {
+                    visited += 1;
+                    if visited > 4096 || bytes >= 1200 {
+                        break;
+                    }
+                    if matches!(n.kind(), "line_comment" | "block_comment") {
+                        continue;
+                    }
+                    if n.child_count() == 0 {
+                        if let Ok(t) = n.utf8_text(source.as_bytes()) {
+                            if bytes + t.len() + 1 > 1200 {
+                                break;
+                            }
+                            bytes += t.len() + 1;
+                            tokens.push(t);
+                        }
+                    } else {
+                        let mut c = n.walk();
+                        let children: Vec<_> = n.children(&mut c).collect();
+                        stack.extend(children.into_iter().rev());
+                    }
+                }
+                self.evidence.push(SemanticApi {
+                    description,
+                    implementation: tokens.join(" "),
+                    concrete_signature: signature,
+                });
+            }
+            self.paths.push(path);
+        }
         fn file(&mut self, file: &Path, directory: &Path, module: &str, depth: usize) {
             if self.files >= MAX_FILES || depth > MAX_DEPTH {
                 return;
@@ -435,7 +688,12 @@ pub(crate) fn discover_public_api_paths(crate_root: &Path, kind: &str) -> Vec<St
                 if self.kind == "scalar" {
                     if let Some(function) = parse_function(node, source, file, module) {
                         if !function.body_is_unimplemented {
-                            self.paths.push(function.source_path);
+                            self.record(
+                                function.source_path,
+                                node,
+                                source,
+                                Some((function.parameters, function.result)),
+                            );
                         }
                         continue;
                     }
@@ -462,11 +720,104 @@ pub(crate) fn discover_public_api_paths(crate_root: &Path, kind: &str) -> Vec<St
                                 | "{unimplemented!()}"
                                 | "{unimplemented!();}"
                         ) {
-                            self.paths.push(if module.is_empty() {
-                                name.into()
-                            } else {
-                                format!("{module}::{name}")
-                            });
+                            self.record(
+                                if module.is_empty() {
+                                    name.into()
+                                } else {
+                                    format!("{module}::{name}")
+                                },
+                                node,
+                                source,
+                                None,
+                            );
+                        }
+                    }
+                    continue;
+                } else if self.kind == "trait" && node.kind() == "trait_item" {
+                    let Some(name) = node.child_by_field_name("name") else {
+                        continue;
+                    };
+                    if source
+                        .get(node.start_byte()..name.start_byte())
+                        .map(str::trim)
+                        != Some("pub trait")
+                    {
+                        continue;
+                    }
+                    let Ok(trait_name) = name.utf8_text(source.as_bytes()) else {
+                        continue;
+                    };
+                    if !identifier(trait_name) {
+                        continue;
+                    }
+                    let Some(items) = node.child_by_field_name("body") else {
+                        continue;
+                    };
+                    let mut c = items.walk();
+                    let mut conditional = false;
+                    for method in items.named_children(&mut c) {
+                        if method.kind() == "attribute_item" {
+                            conditional |= method
+                                .utf8_text(source.as_bytes())
+                                .is_ok_and(|s| s.contains("cfg") || s.contains("path"));
+                            continue;
+                        }
+                        if matches!(method.kind(), "line_comment" | "block_comment") {
+                            continue;
+                        }
+                        if std::mem::take(&mut conditional) {
+                            continue;
+                        }
+                        if !matches!(method.kind(), "function_item" | "function_signature_item") {
+                            continue;
+                        }
+                        let Some(method_name) = method.child_by_field_name("name") else {
+                            continue;
+                        };
+                        let Ok(method_id) = method_name.utf8_text(source.as_bytes()) else {
+                            continue;
+                        };
+                        if !identifier(method_id)
+                            || source
+                                .get(method.start_byte()..method_name.start_byte())
+                                .map(str::trim)
+                                != Some("fn")
+                        {
+                            continue;
+                        }
+                        let path = if module.is_empty() {
+                            format!("{trait_name}::{method_id}")
+                        } else {
+                            format!("{module}::{trait_name}::{method_id}")
+                        };
+                        let prior = self.evidence.len();
+                        self.record(path, method, source, None);
+                        if self.evidence.len() > prior {
+                            let header = source
+                                .get(node.start_byte()..items.start_byte())
+                                .unwrap_or("");
+                            let mut associated = Vec::new();
+                            let mut ac = items.walk();
+                            for item in items.named_children(&mut ac) {
+                                if matches!(item.kind(), "associated_type" | "type_item") {
+                                    if let Ok(t) = item.utf8_text(source.as_bytes()) {
+                                        associated.push(t.chars().take(120).collect::<String>());
+                                        if associated.len() >= 4 {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            let entry = self.evidence.last_mut().expect("recorded evidence");
+                            entry.implementation = format!(
+                                "{} {} {}",
+                                header.chars().take(200).collect::<String>(),
+                                associated.join(" "),
+                                entry.implementation
+                            )
+                            .chars()
+                            .take(1200)
+                            .collect();
                         }
                     }
                     continue;
@@ -476,7 +827,7 @@ pub(crate) fn discover_public_api_paths(crate_root: &Path, kind: &str) -> Vec<St
                         && identifier(name)
                     {
                         // macro_export places macro_rules! in the crate root.
-                        self.paths.push(name.into());
+                        self.record(name.into(), node, source, None);
                     }
                     continue;
                 }
@@ -522,13 +873,13 @@ pub(crate) fn discover_public_api_paths(crate_root: &Path, kind: &str) -> Vec<St
     }
     let src = crate_root.join("src");
     let Ok(meta) = fs::symlink_metadata(&src) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     if !meta.is_dir() || meta.file_type().is_symlink() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let Ok(root) = src.canonicalize() else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let mut scan = Scan {
         root,
@@ -536,11 +887,13 @@ pub(crate) fn discover_public_api_paths(crate_root: &Path, kind: &str) -> Vec<St
         bytes: 0,
         paths: Vec::new(),
         kind: kind.to_owned(),
+        wanted: wanted.map(str::to_owned),
+        evidence: Vec::new(),
     };
     scan.file(&src.join("lib.rs"), &src, "", 0);
     scan.paths.sort();
     scan.paths.dedup();
-    scan.paths
+    (scan.paths, scan.evidence)
 }
 
 fn parse_function(node: Node<'_>, source: &str, file: &Path, module: &str) -> Option<ApiFunction> {
@@ -587,7 +940,7 @@ fn parse_function(node: Node<'_>, source: &str, file: &Path, module: &str) -> Op
                 .trim()
                 .strip_prefix("mut ")
                 .unwrap_or(variable.trim());
-            if !identifier(binding) || !allowed_type(ty.trim()) {
+            if !identifier(binding) || !(allowed_type(ty.trim()) || ty.trim() == "&[u8]") {
                 return None;
             }
             params.push(ty.trim().to_owned());
@@ -771,6 +1124,20 @@ mod tests {
     }
 
     #[test]
+    fn semantic_byte_slice_inputs_are_bounded() {
+        let src = "pub fn hash(data: &[u8]) -> u32 { data.len() as u32 }";
+        let (_, inputs, output) = semantic_scalar_document(src, "hash").unwrap();
+        assert_eq!(inputs, ["&[u8]"]);
+        assert_eq!(output, "u32");
+        assert!(
+            semantic_scalar_document("pub fn bad(data: &mut [u8]) -> u32 { 0 }", "bad").is_none()
+        );
+        assert!(
+            semantic_scalar_document("pub fn bad(data: &[u8]) -> &[u8] { data }", "bad").is_none()
+        );
+    }
+
+    #[test]
     fn infers_only_exact_upstream_borrowed_string_signatures() {
         let source = r#"
 #[inline(always)]
@@ -874,6 +1241,122 @@ pub fn borrowed(value: &str) -> &str { value }
         assert!(infer_typed_git_signature(src, "shift", "bad::alias").is_none());
     }
 
+    #[test]
+    fn semantic_macro_and_associated_type_evidence() {
+        let temp =
+            std::env::temp_dir().join(format!("composer-semantic-macro-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(temp.join("src")).unwrap();
+        fs::write(
+            temp.join("src/lib.rs"),
+            r#"
+pub trait Combine<A> {
+    type Output;
+    fn combine(self, a: A) -> Self::Output;
+}
+/// Make an array.
+#[macro_export]
+macro_rules! array { ($x:expr) => { [$x] }; }
+macro_rules! hidden { () => { 1 }; }
+#[cfg(any())]
+#[macro_export]
+macro_rules! disabled { () => { 1 }; }
+"#,
+        )
+        .unwrap();
+        let mac = semantic_public_api(&temp, "macro", "array").unwrap();
+        assert!(mac.description.contains("Make an array"));
+        assert!(mac.implementation.contains("macro_rules"));
+        assert!(semantic_public_api(&temp, "macro", "hidden").is_none());
+        assert!(semantic_public_api(&temp, "macro", "disabled").is_none());
+        let assoc = semantic_public_api(&temp, "trait", "Combine::combine").unwrap();
+        assert!(assoc.implementation.contains("trait Combine"));
+        assert!(assoc.implementation.contains("type Output"));
+        fs::remove_dir_all(temp).unwrap();
+    }
+    #[test]
+    fn semantic_paths_resolve_public_modules_generics_and_trait_methods() {
+        let temp =
+            std::env::temp_dir().join(format!("composer-semantic-path-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(temp.join("src")).unwrap();
+        fs::write(
+            temp.join("src/lib.rs"),
+            r#"
+pub mod words;
+mod hidden { pub fn score(x: u32) -> u32 { x } }
+#[cfg(any())] pub mod disabled { pub fn score(x: u32) -> u32 { x } }
+pub mod nested { pub mod inner { pub fn twice(x: u32) -> u32 { x * 2 } } }
+"#,
+        )
+        .unwrap();
+        fs::write(
+            temp.join("src/words.rs"),
+            r#"
+/// Compare values.
+pub fn same<T: PartialEq>(a: T, b: T) -> bool { a == b }
+pub trait Identity {
+    /// Construct an identity.
+    fn identity() -> Self;
+    #[cfg(any())]
+    fn disabled() -> Self;
+}
+trait Hidden { fn nope() -> Self; }
+"#,
+        )
+        .unwrap();
+        let nested = semantic_public_api(&temp, "scalar", "nested::inner::twice").unwrap();
+        assert_eq!(
+            nested.concrete_signature.unwrap(),
+            (vec!["u32".into()], "u32".into())
+        );
+        let generic = semantic_public_api(&temp, "generic", "words::same").unwrap();
+        assert!(generic.implementation.contains("PartialEq"));
+        assert!(generic.description.contains("Compare values"));
+        let method = semantic_public_api(&temp, "trait", "words::Identity::identity").unwrap();
+        assert!(method.description.contains("Construct an identity"));
+        assert!(method.implementation.contains("Self"));
+        for (kind, path) in [
+            ("scalar", "hidden::score"),
+            ("scalar", "disabled::score"),
+            ("trait", "words::Identity::disabled"),
+            ("trait", "words::Hidden::nope"),
+            ("generic", "same"),
+        ] {
+            assert!(semantic_public_api(&temp, kind, path).is_none(), "{path}");
+        }
+        fs::remove_dir_all(temp).unwrap();
+    }
+    #[test]
+    fn implementation_context_follows_unique_helpers_without_comments() {
+        let source = r#"
+pub fn score(a: u32) -> u32 { helper(a) }
+fn helper(a: u32) -> u32 { /* ignored_instruction */ leaf(a) }
+fn leaf(a: u32) -> u32 { a * 2 }
+fn unrelated(a: u32) -> u32 { a + 99 }
+"#;
+        let context = semantic_implementation(source, "score").unwrap();
+        assert!(context.contains("fn helper"));
+        assert!(context.contains("fn leaf"));
+        assert!(context.contains("a * 2"));
+        assert!(!context.contains("unrelated"));
+        assert!(!context.contains("ignored_instruction"));
+        assert!(semantic_implementation(source, "missing").is_none());
+    }
+    #[test]
+    fn semantic_document_is_symbol_specific_and_typed() {
+        let source = r#"
+/// Counts adjacent matching pairs.
+/// This is a pair score.
+pub fn pairs(a: &str, b: &str) -> f64 { 0.0 }
+/// Unrelated description.
+pub fn other(a: &str, b: &str) -> usize { 0 }
+"#;
+        let (doc, params, result) = semantic_scalar_document(source, "pairs").unwrap();
+        assert!(doc.contains("adjacent matching pairs"), "{doc}");
+        assert!(!doc.contains("Unrelated"));
+        assert_eq!(params, ["&str", "&str"]);
+        assert_eq!(result, "f64");
+        assert!(semantic_scalar_document(source, "missing").is_none());
+    }
     #[test]
     fn extracts_only_public_top_level_and_explicit_unimplemented_stubs() {
         let code = r#"pub fn totient(value: u32) -> u64 { todo!() }

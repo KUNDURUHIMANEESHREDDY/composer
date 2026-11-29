@@ -165,6 +165,9 @@ fn compose_contract_batch_inner(
                 license_reviewed: true,
                 strict_closure: true,
                 compiler_pool: true,
+                semantic_model: None,
+                semantic_reranker: None,
+                semantic_source_context: false,
                 target_member: options.target_member.clone(),
                 strict_git_cache: options.git_cache.clone(),
             })?;

@@ -47,7 +47,7 @@ fn allowed_type(s: &str, is_result: bool) -> bool {
             | "char"
             | "bool"
             | "String"
-    ) || (!is_result && s == "&str")
+    ) || (!is_result && matches!(s, "&str" | "&[u8]"))
         || (is_result && s == "()")
 }
 
@@ -185,11 +185,17 @@ mod tests {
                 .len(),
             0
         );
+        assert_eq!(
+            parse_rule("hash=ported(&[u8])->u32").unwrap().parameters,
+            vec!["&[u8]"]
+        );
         for invalid in [
             "math::double=bad(u16;panic!())->u64",
             "math::double=bad(Vec<u8>)->u64",
             "math::double=bad(u64)->u64;unsafe{}",
             "math::double=bad(u16)->&str",
+            "math::double=bad(u16)->&[u8]",
+            "math::double=bad(&mut [u8])->u64",
             "math::double=bad(u16,u16,u16,u16,u16)->u64",
             "math::double=bad(u16)->u64\npub fn evil(){}",
             "../foo=bad(u16)->u64",

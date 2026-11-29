@@ -1,9 +1,6 @@
 //! Shared strict workspace layout for registry batch verification.
-//! Explicit member paths only; no silent workspace truncation.
-use crate::{
-    VerifiedRustError,
-    upstream_git::{checked_virtual_member_path, workspace_member_roots},
-};
+//! Bounded member expansion; Cargo metadata remains the final authority.
+use crate::{VerifiedRustError, upstream_git::checked_virtual_member_path};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -29,15 +26,281 @@ fn read_manifest(path: &Path) -> Result<toml::Value, VerifiedRustError> {
     }
     toml::from_str(&fs::read_to_string(path)?).map_err(|e| VerifiedRustError::Toml(e.to_string()))
 }
+// Expand one path segment at a time, never following directory symlinks.
+// Cargo's sandboxed metadata must still confirm the exact resulting set.
+fn expand_members(root: &Path, cargo: &toml::Value) -> Result<Vec<PathBuf>, VerifiedRustError> {
+    let Some(workspace) = cargo.get("workspace") else {
+        return Ok(Vec::new());
+    };
+    let patterns = |key: &str| -> Result<Vec<&str>, VerifiedRustError> {
+        match workspace.get(key) {
+            None => Ok(Vec::new()),
+            Some(v) => v
+                .as_array()
+                .ok_or_else(|| reject("invalid workspace path list"))?
+                .iter()
+                .map(|v| v.as_str().ok_or_else(|| reject("invalid workspace path")))
+                .collect(),
+        }
+    };
+    let mut members = BTreeSet::new();
+    let mut inspected = 0usize;
+    for pattern in patterns("members")? {
+        if pattern == "." {
+            continue;
+        }
+        let parts: Vec<_> = pattern.split('/').collect();
+        if parts.len() > 4
+            || pattern.len() > 100
+            || parts.iter().any(|p| {
+                p.is_empty()
+                    || p.starts_with('.')
+                    || p.contains("**")
+                    || !p
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_*?[]".contains(&b))
+            })
+        {
+            return Err(reject("unsafe or unsupported workspace pattern"));
+        }
+        let mut paths = vec![PathBuf::new()];
+        for part in parts {
+            let matcher = glob::Pattern::new(part).map_err(|_| reject("invalid workspace glob"))?;
+            let mut next = Vec::new();
+            for base in paths {
+                for entry in fs::read_dir(root.join(&base))? {
+                    let entry = entry?;
+                    inspected += 1;
+                    if inspected > 8192 {
+                        return Err(reject("workspace scan limit exceeded"));
+                    }
+                    let name = entry.file_name();
+                    let Some(name) = name.to_str() else {
+                        continue;
+                    };
+                    if !matcher.matches(name) {
+                        continue;
+                    }
+                    let path = base.join(name);
+                    let normalized = path.to_string_lossy().replace('\\', "/");
+                    let ty = entry.file_type()?;
+                    if ty.is_symlink() {
+                        return Err(reject("symlinked workspace member refused"));
+                    }
+                    if ty.is_dir() {
+                        checked_virtual_member_path(&normalized)?;
+                        next.push(path);
+                    }
+                }
+            }
+            paths = next;
+        }
+        if paths.is_empty() {
+            return Err(reject("workspace member pattern has no directory matches"));
+        }
+        members.extend(paths);
+        if members.len() > 128 {
+            return Err(reject("too many Cargo workspace members"));
+        }
+    }
+    let exclusions = exclusion_patterns(cargo)?;
+    members.retain(|p| !is_excluded(p, &exclusions));
+    Ok(members.into_iter().collect())
+}
+
+fn exclusion_patterns(cargo: &toml::Value) -> Result<Vec<glob::Pattern>, VerifiedRustError> {
+    let Some(value) = cargo.get("workspace").and_then(|w| w.get("exclude")) else {
+        return Ok(Vec::new());
+    };
+    value
+        .as_array()
+        .ok_or_else(|| reject("invalid workspace exclusion list"))?
+        .iter()
+        .map(|v| {
+            let p = v
+                .as_str()
+                .ok_or_else(|| reject("invalid workspace exclusion"))?;
+            if p.starts_with('/') || p.contains('\\') || p.split('/').any(|s| s == "..") {
+                return Err(reject("unsafe workspace exclusion"));
+            }
+            glob::Pattern::new(p).map_err(|_| reject("invalid workspace exclusion"))
+        })
+        .collect()
+}
+fn is_excluded(path: &Path, patterns: &[glob::Pattern]) -> bool {
+    let path = path.to_string_lossy().replace('\\', "/");
+    patterns.iter().any(|e| {
+        e.matches_with(
+            &path,
+            glob::MatchOptions {
+                case_sensitive: true,
+                require_literal_separator: true,
+                require_literal_leading_dot: true,
+            },
+        )
+    })
+}
+fn local_dependency_dir(base: &Path, raw: &str) -> Result<PathBuf, VerifiedRustError> {
+    use std::path::Component;
+    if raw.is_empty() || raw.contains('\\') || raw.contains(':') {
+        return Err(reject("unsafe local dependency path"));
+    }
+    let mut path = base.to_path_buf();
+    for part in Path::new(raw).components() {
+        match part {
+            Component::Normal(n) => path.push(n),
+            Component::CurDir => (),
+            Component::ParentDir if path.pop() => (),
+            _ => return Err(reject("local dependency escapes workspace")),
+        }
+    }
+    if !path.as_os_str().is_empty() {
+        checked_virtual_member_path(&path.to_string_lossy().replace('\\', "/"))?;
+    }
+    Ok(path)
+}
+fn safe_member_manifest(root: &Path, relative: &Path) -> Result<toml::Value, VerifiedRustError> {
+    let mut current = root.to_path_buf();
+    for part in relative.components() {
+        current.push(part);
+        let m = fs::symlink_metadata(&current)?;
+        if !m.is_dir() || m.file_type().is_symlink() {
+            return Err(reject("symlinked or invalid local dependency directory"));
+        }
+    }
+    read_manifest(&current.join("Cargo.toml"))
+}
+fn dependency_tables(manifest: &toml::Value) -> Vec<&toml::map::Map<String, toml::Value>> {
+    let mut tables = Vec::new();
+    for section in [Some(manifest)].into_iter().flatten().chain(
+        manifest
+            .get("target")
+            .and_then(toml::Value::as_table)
+            .into_iter()
+            .flat_map(|t| t.values()),
+    ) {
+        for key in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            if let Some(table) = section.get(key).and_then(toml::Value::as_table) {
+                tables.push(table);
+            }
+        }
+    }
+    tables
+}
+// Cargo automatically makes in-tree path dependencies workspace members.
+// Follow only actual references, not every unused workspace dependency.
+fn discover_members(root: &Path, cargo: &toml::Value) -> Result<Vec<PathBuf>, VerifiedRustError> {
+    let mut members: BTreeSet<_> = expand_members(root, cargo)?.into_iter().collect();
+    if cargo.get("package").is_some() {
+        members.insert(PathBuf::new());
+    }
+    if cargo.get("workspace").is_none() {
+        return Ok(members.into_iter().collect());
+    }
+    let exclusions = exclusion_patterns(cargo)?;
+    let inherited = cargo
+        .get("workspace")
+        .and_then(|w| w.get("dependencies"))
+        .and_then(toml::Value::as_table);
+    let mut queue: Vec<_> = members.iter().cloned().collect();
+    while let Some(dir) = queue.pop() {
+        let manifest = safe_member_manifest(root, &dir)?;
+        for table in dependency_tables(&manifest) {
+            for (key, dependency) in table {
+                let (dependency, base) =
+                    if dependency.get("workspace").and_then(toml::Value::as_bool) == Some(true) {
+                        let d = inherited
+                            .and_then(|t| t.get(key))
+                            .ok_or_else(|| reject("missing inherited workspace dependency"))?;
+                        (d, Path::new(""))
+                    } else {
+                        (dependency, dir.as_path())
+                    };
+                let Some(raw) = dependency.get("path").and_then(toml::Value::as_str) else {
+                    continue;
+                };
+                let path = local_dependency_dir(base, raw)?;
+                if is_excluded(&path, &exclusions) {
+                    continue;
+                }
+                if members.insert(path.clone()) {
+                    if members.len() > 128 {
+                        return Err(reject("too many Cargo workspace members"));
+                    }
+                    queue.push(path);
+                }
+            }
+        }
+    }
+    Ok(members.into_iter().collect())
+}
+
+// Local crates.io overrides are permitted only for already discovered members
+// of the target. Exact Cargo metadata and lock closure remain mandatory.
+fn verify_local_overrides(
+    root: &Path,
+    cargo: &toml::Value,
+    members: &[PathBuf],
+) -> Result<(), VerifiedRustError> {
+    if cargo.get("replace").is_some() {
+        return Err(reject("Cargo replace overrides are unsupported"));
+    }
+    let Some(patch) = cargo.get("patch") else {
+        return Ok(());
+    };
+    let registries = patch
+        .as_table()
+        .ok_or_else(|| reject("invalid Cargo patch table"))?;
+    for (registry, values) in registries {
+        if registry != "crates-io" {
+            return Err(reject("non-crates.io override refused"));
+        }
+        let entries = values
+            .as_table()
+            .ok_or_else(|| reject("invalid Cargo patch entries"))?;
+        for (name, value) in entries {
+            let fields = value
+                .as_table()
+                .ok_or_else(|| reject("patch must be an in-workspace path"))?;
+            if fields.len() != 1 {
+                return Err(reject("only exact local path overrides are supported"));
+            }
+            let path = fields
+                .get("path")
+                .and_then(toml::Value::as_str)
+                .ok_or_else(|| reject("external Cargo patch refused"))?;
+            let dir = local_dependency_dir(Path::new(""), path)?;
+            if !members.contains(&dir) {
+                return Err(reject("patch path is not a discovered workspace member"));
+            }
+            let manifest = safe_member_manifest(root, &dir)?;
+            if manifest
+                .get("package")
+                .and_then(|p| p.get("name"))
+                .and_then(toml::Value::as_str)
+                != Some(name)
+            {
+                return Err(reject("local patch name differs from package identity"));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl StrictWorkspace {
     pub(crate) fn load(root: &Path, member: Option<&str>) -> Result<Self, VerifiedRustError> {
         let cargo = read_manifest(&root.join("Cargo.toml"))?;
         let is_workspace = cargo.get("workspace").is_some();
         let virtual_root = cargo.get("package").is_none();
-        if cargo.get("patch").is_some() || cargo.get("replace").is_some() {
-            return Err(reject("strict workspace does not permit package overrides"));
-        }
-        let member_roots = workspace_member_roots(&cargo)?;
+        let expanded = discover_members(root, &cargo)?;
+        verify_local_overrides(root, &cargo, &expanded)?;
+        let member_roots = expanded
+            .iter()
+            .filter_map(|p| p.components().next())
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
         let relative_dir = member
             .map(checked_virtual_member_path)
             .transpose()?
@@ -47,24 +310,7 @@ impl StrictWorkspace {
                 "virtual workspace requires an explicitly selected member",
             ));
         }
-        let mut declared = Vec::new();
-        if !virtual_root {
-            declared.push(PathBuf::new());
-        }
-        if let Some(members) = cargo
-            .get("workspace")
-            .and_then(|w| w.get("members"))
-            .and_then(toml::Value::as_array)
-        {
-            for m in members {
-                let m = m
-                    .as_str()
-                    .ok_or_else(|| reject("invalid workspace member"))?;
-                if m != "." {
-                    declared.push(checked_virtual_member_path(m)?);
-                }
-            }
-        }
+        let declared = expanded;
         if !declared.contains(&relative_dir) {
             return Err(reject(
                 "selected package is not a declared workspace member",
@@ -167,6 +413,167 @@ impl StrictWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_patch_requires_matching_in_workspace_package() {
+        let root = std::env::temp_dir().join(format!("composer-patch-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(root.join("member")).unwrap();
+        fs::write(
+            root.join("member/Cargo.toml"),
+            "[package]\nname='member'\nversion='1.0.0'\n",
+        )
+        .unwrap();
+        for (patch, valid) in [
+            ("member={path='member'}", true),
+            ("wrong={path='member'}", false),
+            ("member={path='../escape'}", false),
+            ("member={git='https://github.com/example/example'}", false),
+        ] {
+            fs::write(
+                root.join("Cargo.toml"),
+                format!("[workspace]\nmembers=['member']\n[patch.crates-io]\n{patch}\n"),
+            )
+            .unwrap();
+            assert_eq!(
+                StrictWorkspace::load(&root, Some("member")).is_ok(),
+                valid,
+                "{patch}"
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn follows_inherited_and_target_specific_path_dependencies() {
+        let root = std::env::temp_dir().join(format!("composer-implicit-{}", uuid::Uuid::new_v4()));
+        for name in ["app", "helper", "nested"] {
+            fs::create_dir_all(root.join(name)).unwrap();
+        }
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers=['app']\n[workspace.dependencies]\nhelper={path='helper'}\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("app/Cargo.toml"),
+            "[package]\nname='app'\nversion='1.0.0'\n[dependencies]\nhelper.workspace=true\n",
+        )
+        .unwrap();
+        fs::write(root.join("helper/Cargo.toml"), "[package]\nname='helper'\nversion='1.0.0'\n[target.'cfg(unix)'.dev-dependencies]\nnested={path='../nested'}\n").unwrap();
+        fs::write(
+            root.join("nested/Cargo.toml"),
+            "[package]\nname='nested'\nversion='1.0.0'\n",
+        )
+        .unwrap();
+        let layout = StrictWorkspace::load(&root, Some("app")).unwrap();
+        assert_eq!(
+            layout.local_names,
+            BTreeSet::from(["app".into(), "helper".into(), "nested".into()])
+        );
+        assert!(local_dependency_dir(Path::new("app"), "../../escape").is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // Read-only comparison: independently generated Cargo --no-deps metadata.
+    // Does not claim dependency resolution, compilation or behavioral success.
+    #[test]
+    #[ignore = "requires five pinned upstream checkouts and Cargo metadata files"]
+    fn public_workspace_topology_matches_cargo() {
+        let base =
+            PathBuf::from(std::env::var_os("COMPOSER_ARCHITECTURE_HELDOUT").expect("fixture path"));
+        let mut failures = Vec::new();
+        for name in ["tokio", "tower", "bevy", "rustls", "nushell"] {
+            let root = base.join(name);
+            let result = (|| -> Result<usize, Box<dyn std::error::Error>> {
+                let text = fs::read_to_string(base.join(format!("{name}.metadata.json")))?;
+                let metadata: serde_json::Value =
+                    serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
+                let cargo = read_manifest(&root.join("Cargo.toml"))?;
+                let discovered = discover_members(&root, &cargo)?;
+                let member = if cargo.get("package").is_none() {
+                    Some(
+                        discovered
+                            .first()
+                            .ok_or("empty workspace")?
+                            .to_string_lossy()
+                            .replace('\\', "/"),
+                    )
+                } else {
+                    None
+                };
+                if name == "nushell" {
+                    // This pinned checkout uses a mutable branch override.
+                    // Topology can be compared, but strict admission must fail.
+                    let err = StrictWorkspace::load(&root, member.as_deref()).unwrap_err();
+                    assert!(err.to_string().contains("only exact local path overrides"));
+                    println!("STRICT ADMISSION REFUSED {name}: unpinned Git patch");
+                } else {
+                    let layout = StrictWorkspace::load(&root, member.as_deref())?;
+                    assert_eq!(layout.local_names.len(), discovered.len());
+                }
+                let actual = discovered
+                    .into_iter()
+                    .map(|p| p.join("Cargo.toml").to_string_lossy().replace('\\', "/"))
+                    .collect::<BTreeSet<_>>();
+                let expected = metadata["packages"]
+                    .as_array()
+                    .ok_or("missing packages")?
+                    .iter()
+                    .map(|p| {
+                        let path =
+                            Path::new(p["manifest_path"].as_str().ok_or("missing manifest")?);
+                        Ok(path
+                            .strip_prefix(&root)?
+                            .to_string_lossy()
+                            .replace('\\', "/"))
+                    })
+                    .collect::<Result<BTreeSet<_>, Box<dyn std::error::Error>>>()?;
+                if actual != expected {
+                    return Err(format!(
+                        "missing {:?}; extra {:?}",
+                        expected.difference(&actual),
+                        actual.difference(&expected)
+                    )
+                    .into());
+                }
+                Ok(actual.len())
+            })();
+            match result {
+                Ok(count) => println!("TOPOLOGY PASS {name}: {count} members"),
+                Err(err) => {
+                    println!("TOPOLOGY FAIL {name}: {err}");
+                    failures.push(name);
+                }
+            }
+        }
+        assert!(failures.is_empty(), "failed topology: {failures:?}");
+    }
+
+    #[test]
+    fn expands_globs_and_exclusions_without_accepting_traversal() {
+        let root = std::env::temp_dir().join(format!("composer-glob-{}", uuid::Uuid::new_v4()));
+        for n in ["one", "two", "excluded"] {
+            let dir = root.join("crates").join(n);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("Cargo.toml"),
+                format!("[package]\nname='{n}'\nversion='1.0.0'\n"),
+            )
+            .unwrap();
+        }
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers=['crates/*']\nexclude=['crates/excluded']\n",
+        )
+        .unwrap();
+        let layout = StrictWorkspace::load(&root, Some("crates/one")).unwrap();
+        assert_eq!(
+            layout.local_names,
+            BTreeSet::from(["one".into(), "two".into()])
+        );
+        assert!(StrictWorkspace::load(&root, Some("crates/excluded")).is_err());
+        fs::write(root.join("Cargo.toml"), "[workspace]\nmembers=['../*']\n").unwrap();
+        assert!(StrictWorkspace::load(&root, Some("crates/one")).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn explicit_virtual_members_required_and_all_members_recorded() {
         let root = std::env::temp_dir().join(format!(

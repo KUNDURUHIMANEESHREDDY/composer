@@ -1,0 +1,217 @@
+//! Offline embedding ranking. Candidate identities and permission remain Rust-owned.
+//! The encoder receives only the explicit query and bounded reviewed API descriptions.
+use crate::{
+    UpstreamRecoveryCandidate, VerifiedRustError,
+    api_signature::parse_rule,
+    contract_driven::ReviewedApiInventory,
+    external_discovery::{bounded_command_with_timeout, registry_source_roots},
+};
+use serde::Serialize;
+use std::{collections::BTreeSet, fs, path::Path, process::Command};
+
+#[derive(Debug, Serialize)]
+pub struct SemanticRank {
+    pub package: String,
+    pub symbol: String,
+    pub score: f64,
+    pub embedding_score: f64,
+    pub reranker_logit: Option<f64>,
+    pub source_context: bool,
+}
+
+const ENCODER: &str = include_str!("semantic_encoder.py");
+
+pub(crate) fn rank(
+    query: &str,
+    signature: Option<&str>,
+    kind: &str,
+    model: &Path,
+    reranker: Option<&Path>,
+    source_context: bool,
+    registry: &Path,
+    inventory: &ReviewedApiInventory,
+    excluded: &[String],
+) -> Result<(Vec<UpstreamRecoveryCandidate>, Vec<SemanticRank>), VerifiedRustError> {
+    if query.trim().is_empty() || query.chars().count() > 512 || query.chars().any(char::is_control)
+    {
+        return Err(VerifiedRustError::Unsafe("invalid semantic query".into()));
+    }
+    if !model.is_absolute() || !model.is_dir() || !model.join("model.safetensors").is_file() {
+        return Err(VerifiedRustError::Unsafe(
+            "explicit absolute local safetensors model directory required".into(),
+        ));
+    }
+    if reranker
+        .is_some_and(|p| !p.is_absolute() || !p.is_dir() || !p.join("model.safetensors").is_file())
+    {
+        return Err(VerifiedRustError::Unsafe(
+            "explicit absolute local reranker safetensors directory required".into(),
+        ));
+    }
+    let target = signature
+        .map(|sig| parse_rule(&format!("candidate={sig}")))
+        .transpose()?;
+    let mut candidates = Vec::new();
+    let mut documents = Vec::new();
+    for c in &inventory.approved_sources {
+        let Ok(repo) = composer_repository::GitHubRepository::parse(&c.upstream_repository) else {
+            continue;
+        };
+        if excluded.iter().any(|o| o.eq_ignore_ascii_case(&repo.owner)) {
+            continue;
+        }
+        let key = format!("{}@{}", c.package, c.version_requirement);
+        let Some(pin) = inventory.archive_sha256.get(&key) else {
+            continue;
+        };
+        crate::registry_provenance::verify_archive(
+            registry,
+            &c.package,
+            &c.version_requirement,
+            pin,
+        )?;
+        let Some(roots) = registry_source_roots(registry, &c.package, &c.version_requirement)
+        else {
+            continue;
+        };
+        if roots.len() != 1 {
+            continue;
+        }
+        let Some(api) =
+            crate::api_discovery::semantic_public_api(&roots[0], kind, &c.public_symbol)
+        else {
+            continue;
+        };
+        // For generics and trait paths, type checking must be performed by
+        // Rust, not by comparing unresolved type-variable spellings.
+        if kind == "scalar"
+            && !api
+                .concrete_signature
+                .as_ref()
+                .zip(target.as_ref())
+                .is_some_and(|((params, result), t)| params == &t.parameters && result == &t.result)
+        {
+            continue;
+        }
+        let mut doc = api.description;
+        let mut context = api.implementation;
+        // Preserve the existing root-scalar helper context when available.
+        if kind == "scalar" && !c.public_symbol.contains("::") {
+            let path = roots[0].join("src/lib.rs");
+            let source = fs::read_to_string(path)?;
+            if let Some((d, _, _)) =
+                crate::api_discovery::semantic_scalar_document(&source, &c.public_symbol)
+            {
+                doc = d;
+            }
+            if source_context {
+                if let Some(body) =
+                    crate::api_discovery::semantic_implementation(&source, &c.public_symbol)
+                {
+                    context = body;
+                }
+            }
+        }
+        let desc = format!(
+            "{}: {}",
+            c.public_symbol.replace("::", " ").replace('_', " "),
+            doc
+        );
+        let document = if source_context || kind != "scalar" {
+            // Preserve code separately from prose so model token limits cannot
+            // truncate all implementation evidence behind long documentation.
+            format!(
+                "{}\n{}",
+                desc.chars().take(200).collect::<String>(),
+                context.chars().take(800).collect::<String>()
+            )
+        } else {
+            desc.chars().take(350).collect::<String>()
+        };
+        documents.push(document);
+        candidates.push(c.clone());
+    }
+    if candidates.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let payload = serde_json::to_string(&(query, &documents))?;
+    if payload.encode_utf16().count() > 16000 {
+        return Err(VerifiedRustError::Unsafe(
+            "semantic payload too large".into(),
+        ));
+    }
+    let mut command = Command::new("python");
+    command
+        .args(["-I", "-c", ENCODER])
+        .arg(model)
+        .arg(reranker.unwrap_or_else(|| Path::new("")))
+        .arg(if source_context { "source" } else { "docs" })
+        .arg(payload)
+        .env("HF_HUB_OFFLINE", "1")
+        .env("TRANSFORMERS_OFFLINE", "1")
+        .env("HF_HUB_DISABLE_TELEMETRY", "1")
+        .env("TOKENIZERS_PARALLELISM", "false")
+        .env("OMP_NUM_THREADS", "2")
+        .env("MKL_NUM_THREADS", "2");
+    let raw = bounded_command_with_timeout(
+        &mut command,
+        "offline semantic encoder",
+        std::time::Duration::from_secs(if reranker.is_some() { 180 } else { 120 }),
+    )?;
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Scores {
+        embedding: Vec<f64>,
+        reranker: Option<Vec<f64>>,
+    }
+    let scores: Scores = serde_json::from_str(&raw)?;
+    if scores.embedding.len() != candidates.len()
+        || scores
+            .embedding
+            .iter()
+            .any(|s| !s.is_finite() || !(-1.001..=1.001).contains(s))
+        || scores.reranker.is_some() != reranker.is_some()
+        || scores.reranker.as_ref().is_some_and(|v| {
+            v.len() != candidates.len() || v.iter().any(|s| !s.is_finite() || s.abs() > 100.0)
+        })
+    {
+        return Err(VerifiedRustError::Unsafe(
+            "invalid encoder or reranker scores".into(),
+        ));
+    }
+    let mut ordered: Vec<_> = candidates
+        .into_iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let embedding = scores.embedding[i];
+            let logit = scores.reranker.as_ref().map(|v| v[i]);
+            (c, logit.unwrap_or(embedding), embedding, logit)
+        })
+        .collect();
+    ordered.sort_by(|a, b| {
+        b.1.total_cmp(&a.1)
+            .then(b.2.total_cmp(&a.2))
+            .then(a.0.package.cmp(&b.0.package))
+            .then(a.0.public_symbol.cmp(&b.0.public_symbol))
+    });
+    let report = ordered
+        .iter()
+        .map(|(c, s, e, l)| SemanticRank {
+            package: c.package.clone(),
+            symbol: c.public_symbol.clone(),
+            score: *s,
+            embedding_score: *e,
+            reranker_logit: *l,
+            source_context: source_context || kind != "scalar",
+        })
+        .collect();
+    let mut seen = BTreeSet::new();
+    let (mut primary, rest): (Vec<_>, Vec<_>) = ordered
+        .into_iter()
+        .partition(|(c, _, _, _)| seen.insert(c.upstream_repository.clone()));
+    primary.extend(rest);
+    Ok((
+        primary.into_iter().take(5).map(|(c, _, _, _)| c).collect(),
+        report,
+    ))
+}

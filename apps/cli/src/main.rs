@@ -152,6 +152,15 @@ enum Command {
     },
     /// Discover live Rust APIs and select a reviewed implementation using independent target tests.
     ComposeDiscoveredRust {
+        /// Explicit local pretrained encoder directory, no downloads or remote code.
+        #[arg(long)]
+        semantic_model: Option<PathBuf>,
+        /// Optional local single-logit cross-encoder directory.
+        #[arg(long, requires = "semantic_model")]
+        semantic_reranker: Option<PathBuf>,
+        /// Include bounded implementation and same-file helper context.
+        #[arg(long, requires = "semantic_model")]
+        semantic_source_context: bool,
         query: String,
         target: PathBuf,
         #[arg(long)]
@@ -168,7 +177,7 @@ enum Command {
         registry_cache: PathBuf,
         #[arg(long = "exclude-owner")]
         excluded_owners: Vec<String>,
-        #[arg(long, default_value = "scalar", value_parser = ["scalar", "generic", "macro"])]
+        #[arg(long, default_value = "scalar", value_parser = ["scalar", "generic", "macro", "trait"])]
         api_kind: String,
         #[arg(long)]
         no_default_features: bool,
@@ -360,6 +369,17 @@ enum Command {
     },
     /// Discover independent existing Rust capabilities via Cargo search/info
     /// and Composer's existing Rust analyzer. Read-only, no upstream code execution.
+    DiscoverPublicGit {
+        /// Only return candidates whose package names are absent from the public index.
+        #[arg(long)]
+        registry_absent_only: bool,
+        query: String,
+        #[arg(long, default_value_t = 3)]
+        limit: usize,
+        #[arg(long = "exclude-owner")]
+        exclude_owners: Vec<String>,
+    },
+    /// Discover public registry Rust APIs using Cargo metadata.
     DiscoverExternalRust {
         /// Public capability query, e.g. jaro or levenshtein.
         query: String,
@@ -562,6 +582,9 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             println!("{}", serde_json::to_string_pretty(&result)?);
         }
         Command::ComposeDiscoveredRust {
+            semantic_model,
+            semantic_reranker,
+            semantic_source_context,
             query,
             target,
             inventory,
@@ -590,6 +613,9 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
                 license_reviewed,
                 strict_closure: false,
                 compiler_pool: false,
+                semantic_model,
+                semantic_reranker,
+                semantic_source_context,
                 target_member: None,
                 strict_git_cache: None,
             })?;
@@ -777,6 +803,23 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
                 verify_upstream_git_candidates(&options, &alternative_public_symbols)?
             };
             println!("{}", serde_json::to_string_pretty(&result)?);
+        }
+        Command::DiscoverPublicGit {
+            registry_absent_only,
+            query,
+            limit,
+            exclude_owners,
+        } => {
+            let report = composer_integration::discover_public_git(
+                &query,
+                limit,
+                &exclude_owners,
+                registry_absent_only,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            if report.candidates.is_empty() {
+                return Err("no supported public Git API candidates".into());
+            }
         }
         Command::DiscoverExternalRust {
             query,

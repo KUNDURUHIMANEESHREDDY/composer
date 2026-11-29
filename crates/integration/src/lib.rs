@@ -11,10 +11,12 @@ mod contract_batch;
 mod contract_driven;
 mod dependencies;
 mod external_discovery;
+mod git_discovery;
 mod multifile;
 mod registry_provenance;
 mod reviewed;
 mod reviewed_upstream_adapter;
+mod semantic_retrieval;
 mod strict_git;
 mod strict_workspace;
 mod upstream_crate;
@@ -46,6 +48,7 @@ pub use dependencies::{
 pub use external_discovery::{
     ExternalDiscoveryOptions, ExternalDiscoveryResult, discover_external_rust,
 };
+pub use git_discovery::{GitDiscoveryReport, discover_public_git};
 pub use upstream_crate::{UpstreamCrateOptions, UpstreamCrateResult, verify_upstream_crate};
 pub use upstream_git::{
     UpstreamGitOptions, UpstreamGitResult, verify_upstream_git, verify_upstream_git_candidates,

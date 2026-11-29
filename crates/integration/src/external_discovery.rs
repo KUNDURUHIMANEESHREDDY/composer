@@ -65,7 +65,18 @@ fn read_metadata(mut pipe: impl Read) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn bounded_command(command: &mut Command, operation: &str) -> Result<String, VerifiedRustError> {
+pub(crate) fn bounded_command(
+    command: &mut Command,
+    operation: &str,
+) -> Result<String, VerifiedRustError> {
+    bounded_command_with_timeout(command, operation, COMMAND_TIMEOUT)
+}
+
+pub(crate) fn bounded_command_with_timeout(
+    command: &mut Command,
+    operation: &str,
+    timeout: Duration,
+) -> Result<String, VerifiedRustError> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -108,7 +119,7 @@ fn bounded_command(command: &mut Command, operation: &str) -> Result<String, Ver
             if status.is_some() && stdout.is_some() && stderr.is_some() {
                 break;
             }
-            if start.elapsed() >= COMMAND_TIMEOUT {
+            if start.elapsed() >= timeout {
                 return Err(VerifiedRustError::Dependency(format!(
                     "{operation}: external metadata command timed out"
                 )));
@@ -181,7 +192,11 @@ fn version_from_info(info: &str) -> Option<String> {
     }
 }
 
-fn registry_source_roots(registry: &Path, package: &str, version: &str) -> Option<Vec<PathBuf>> {
+pub(crate) fn registry_source_roots(
+    registry: &Path,
+    package: &str,
+    version: &str,
+) -> Option<Vec<PathBuf>> {
     let source_roots = registry.join("src");
     let roots = fs::read_dir(source_roots).ok()?;
     let mut candidates = Vec::new();

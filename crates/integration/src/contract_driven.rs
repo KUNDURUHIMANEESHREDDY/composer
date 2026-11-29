@@ -39,6 +39,9 @@ pub struct ContractDrivenOptions {
     pub license_reviewed: bool,
     pub strict_closure: bool,
     pub compiler_pool: bool,
+    pub semantic_model: Option<PathBuf>,
+    pub semantic_reranker: Option<PathBuf>,
+    pub semantic_source_context: bool,
     pub target_member: Option<String>,
     pub strict_git_cache: Option<PathBuf>,
 }
@@ -51,6 +54,7 @@ pub struct ContractDrivenResult {
     pub cached_reviewed_candidates: Vec<UpstreamRecoveryCandidate>,
     pub integration: Option<UpstreamRecoveryResult>,
     pub completed: bool,
+    pub semantic_ranking: Vec<crate::semantic_retrieval::SemanticRank>,
     pub limitation: String,
 }
 
@@ -277,28 +281,99 @@ pub fn compose_contract_driven(
         &options.target_alias,
         options.api_kind == "macro",
     )?;
-    let discovery = discover_external_rust(&ExternalDiscoveryOptions {
-        query: options.query.clone(),
-        function_name: None,
-        api_kind: options.api_kind.clone(),
-        exclude_owners: options.excluded_owners.clone(),
-        registry_cache: options.registry_cache.clone(),
-        max_candidates: 5,
-    })?;
-    let (mut candidates, cached_reviewed_candidates) = expand_reviewed_candidates(
-        &options.query,
-        &options.api_kind,
-        &options.registry_cache,
-        &discovery.candidates,
-        &inventory.approved_sources,
-        &options.excluded_owners,
-    );
+    if (options.semantic_reranker.is_some() || options.semantic_source_context)
+        && options.semantic_model.is_none()
+    {
+        return Err(VerifiedRustError::Unsafe(
+            "reranking requires a semantic encoder".into(),
+        ));
+    }
+    if options.api_kind == "trait" && options.semantic_model.is_none() {
+        return Err(VerifiedRustError::Unsafe(
+            "trait selection requires semantic mode and explicit reviewed method paths".into(),
+        ));
+    }
+    let mut semantic_ranking = Vec::new();
+    let semantic_candidates = if let Some(model) = &options.semantic_model {
+        if !matches!(
+            options.api_kind.as_str(),
+            "scalar" | "generic" | "trait" | "macro"
+        ) {
+            return Err(VerifiedRustError::Unsafe(
+                "semantic retrieval supports scalar, generic, reviewed trait-method and exported declarative macro APIs".into(),
+            ));
+        }
+        let signature = options.target_signature.as_deref();
+        if signature.is_none() && matches!(options.api_kind.as_str(), "scalar" | "trait") {
+            return Err(VerifiedRustError::Unsafe(
+                "scalar and trait semantic retrieval require an explicit target signature".into(),
+            ));
+        }
+        let (pool, ranking) = crate::semantic_retrieval::rank(
+            &options.query,
+            signature,
+            &options.api_kind,
+            model,
+            options.semantic_reranker.as_deref(),
+            options.semantic_source_context,
+            &options.registry_cache,
+            &inventory,
+            &options.excluded_owners,
+        )?;
+        semantic_ranking = ranking;
+        Some(pool)
+    } else {
+        None
+    };
+    let discovery = if semantic_candidates.is_some() {
+        ExternalDiscoveryResult {
+            query: options.query.clone(),
+            function_name: None,
+            api_kind: options.api_kind.clone(),
+            selection_mode: if options.semantic_reranker.is_some() {
+                "offline_cross_encoder_reviewed_pool"
+            } else {
+                "offline_embedding_reviewed_pool"
+            }
+            .into(),
+            candidates: Vec::new(),
+            inspected_packages: 0,
+            rejected_packages: 0,
+            provenance_limit: "Offline reviewed archive search; no live registry search".into(),
+        }
+    } else {
+        discover_external_rust(&ExternalDiscoveryOptions {
+            query: options.query.clone(),
+            function_name: None,
+            api_kind: options.api_kind.clone(),
+            exclude_owners: options.excluded_owners.clone(),
+            registry_cache: options.registry_cache.clone(),
+            max_candidates: 5,
+        })?
+    };
+    let (mut candidates, cached_reviewed_candidates) = if let Some(pool) = semantic_candidates {
+        (pool, Vec::new())
+    } else {
+        expand_reviewed_candidates(
+            &options.query,
+            &options.api_kind,
+            &options.registry_cache,
+            &discovery.candidates,
+            &inventory.approved_sources,
+            &options.excluded_owners,
+        )
+    };
     // Typed contracts may consider reviewed public functions even when their
     // names share no query words. Actual Rust compilation and independent
     // tests, not a name match, decide acceptance. Bound this pool to five.
-    if options.compiler_pool && options.target_signature.is_some() && options.api_kind != "macro" {
+    if options.semantic_model.is_none()
+        && options.compiler_pool
+        && options.target_signature.is_some()
+        && options.api_kind != "macro"
+    {
+        let mut typed = Vec::new();
         for candidate in &inventory.approved_sources {
-            if candidates.len() >= 5 {
+            if typed.len() >= 2 {
                 break;
             }
             if candidates
@@ -323,9 +398,11 @@ pub fn compose_contract_driven(
                 candidate,
                 &options.api_kind,
             ) {
-                candidates.push(candidate.clone());
+                typed.push(candidate.clone());
             }
         }
+        candidates.truncate(5 - typed.len());
+        candidates.extend(typed);
     }
     let unreviewed_discovery_count = discovery
         .candidates
@@ -360,7 +437,7 @@ pub fn compose_contract_driven(
     };
     let completed = integration.as_ref().is_some_and(|r| r.completed);
     Ok(ContractDrivenResult {
-        discovery, reviewed_candidates: candidates, unreviewed_discovery_count, cached_reviewed_candidates, integration, completed,
+        discovery, reviewed_candidates: candidates, unreviewed_discovery_count, cached_reviewed_candidates, integration, completed, semantic_ranking,
         limitation: "Bounded live registry discovery plus exact reviewed cached API search; compiler and target tests select compatible APIs. Registry-to-Git provenance is not authenticated, and tests do not establish universal semantic equivalence.".into(),
     })
 }
