@@ -1,0 +1,357 @@
+//! Bind a reviewed exact archive digest to the bytes Cargo will read.
+//! No extraction or third-party code execution on the host.
+use crate::VerifiedRustError;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeSet,
+    fs,
+    io::{Cursor, Read},
+    path::{Component, Path, PathBuf},
+};
+
+const MAX_ARCHIVE: u64 = 16 * 1024 * 1024;
+const MAX_FILE: u64 = 4 * 1024 * 1024;
+const MAX_TOTAL: u64 = 32 * 1024 * 1024;
+const MAX_FILES: usize = 2048;
+fn refused(message: &str) -> VerifiedRustError {
+    VerifiedRustError::Unsafe(format!("registry provenance: {message}"))
+}
+pub(crate) fn valid_digest(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+fn regular_bytes(path: &Path, limit: u64) -> Result<Vec<u8>, VerifiedRustError> {
+    let m = fs::symlink_metadata(path)?;
+    if !m.is_file() || m.file_type().is_symlink() || m.len() > limit {
+        return Err(refused("nonregular or oversized file"));
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(refused("file exceeds byte limit"));
+    }
+    Ok(bytes)
+}
+fn inventory(
+    root: &Path,
+    at: &Path,
+    found: &mut BTreeSet<PathBuf>,
+    depth: usize,
+) -> Result<(), VerifiedRustError> {
+    if depth > 24 {
+        return Err(refused("source tree nesting exceeds limit"));
+    }
+    let mut count = 0;
+    for e in fs::read_dir(at)? {
+        let e = e?;
+        count += 1;
+        if count > MAX_FILES {
+            return Err(refused("source directory exceeds entry limit"));
+        }
+        let ty = e.file_type()?;
+        if ty.is_symlink() {
+            return Err(refused("symlink in extracted registry source"));
+        }
+        if ty.is_dir() {
+            inventory(root, &e.path(), found, depth + 1)?;
+        } else if ty.is_file() {
+            let path = e
+                .path()
+                .strip_prefix(root)
+                .map_err(|_| refused("source path escapes root"))?
+                .to_path_buf();
+            if path == Path::new(".cargo-ok") {
+                continue;
+            }
+            found.insert(path);
+            if found.len() > MAX_FILES {
+                return Err(refused("too many source files"));
+            }
+        } else {
+            return Err(refused("nonregular source tree entry"));
+        }
+    }
+    Ok(())
+}
+fn compare_archive(bytes: &[u8], source: &Path, prefix: &str) -> Result<usize, VerifiedRustError> {
+    let root = fs::symlink_metadata(source)?;
+    if !root.is_dir() || root.file_type().is_symlink() {
+        return Err(refused("invalid extracted source directory"));
+    }
+    let mut actual = BTreeSet::new();
+    inventory(source, source, &mut actual, 0)?;
+    let mut archive = tar::Archive::new(
+        flate2::read::GzDecoder::new(Cursor::new(bytes)).take(MAX_TOTAL + 8 * 1024 * 1024),
+    );
+    let mut expected = BTreeSet::new();
+    let mut total = 0u64;
+    let mut count = 0usize;
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        count += 1;
+        if count > MAX_FILES {
+            return Err(refused("too many archive entries"));
+        }
+        let path = entry.path()?.into_owned();
+        let mut components = path.components();
+        if components.next() != Some(Component::Normal(prefix.as_ref())) {
+            return Err(refused("unexpected archive package root"));
+        }
+        let mut relative = PathBuf::new();
+        for part in components {
+            match part {
+                Component::Normal(n) => relative.push(n),
+                _ => return Err(refused("invalid archive path")),
+            }
+        }
+        if entry.header().entry_type().is_dir() {
+            continue;
+        }
+        if !entry.header().entry_type().is_file()
+            || relative.as_os_str().is_empty()
+            || relative == Path::new(".cargo-ok")
+            || entry.size() > MAX_FILE
+            || !expected.insert(relative.clone())
+        {
+            return Err(refused("unsupported, duplicate or oversized archive entry"));
+        }
+        total = total.saturating_add(entry.size());
+        if total > MAX_TOTAL {
+            return Err(refused("archive exceeds total uncompressed limit"));
+        }
+        if !actual.contains(&relative) {
+            return Err(refused("archive file absent from extracted source"));
+        }
+        let mut raw = Vec::new();
+        entry.read_to_end(&mut raw)?;
+        if regular_bytes(&source.join(&relative), MAX_FILE)? != raw {
+            return Err(refused("extracted source differs from pinned archive"));
+        }
+    }
+    if expected != actual || !expected.contains(Path::new("Cargo.toml")) || expected.is_empty() {
+        return Err(refused(
+            "extracted source file inventory differs from pinned archive",
+        ));
+    }
+    Ok(expected.len())
+}
+pub(crate) fn verify_archive(
+    registry: &Path,
+    package: &str,
+    version: &str,
+    digest: &str,
+) -> Result<usize, VerifiedRustError> {
+    if !valid_digest(digest) {
+        return Err(refused("invalid independently reviewed SHA-256"));
+    }
+    let prefix = format!("{package}-{version}");
+    let cache = registry.join("cache");
+    let mut matches = Vec::new();
+    for e in fs::read_dir(cache)? {
+        let e = e?;
+        if e.file_type()?.is_dir()
+            && e.file_name()
+                .to_string_lossy()
+                .starts_with("index.crates.io-")
+        {
+            let archive = e.path().join(format!("{prefix}.crate"));
+            if archive.exists() {
+                matches.push((
+                    archive,
+                    registry.join("src").join(e.file_name()).join(&prefix),
+                ));
+            }
+        }
+    }
+    if matches.len() != 1 {
+        return Err(refused("exactly one cached archive is required"));
+    }
+    let (archive, source) = matches.pop().unwrap();
+    let bytes = regular_bytes(&archive, MAX_ARCHIVE)?;
+    if format!("{:x}", Sha256::digest(&bytes)) != digest {
+        return Err(refused(
+            "archive SHA-256 differs from independent review pin",
+        ));
+    }
+    compare_archive(&bytes, &source, &prefix)
+}
+
+/// Check every nonlocal lockfile package, including optional/dev dependencies.
+/// Refuse alternate registries, Git dependencies, path dependencies and missing
+/// pins; this strict mode currently supports one standalone root package.
+pub(crate) fn verify_lock_closure(
+    lock: &Path,
+    registry: &Path,
+    local_names: &BTreeSet<String>,
+    pins: &std::collections::BTreeMap<String, String>,
+    git: Option<(
+        &Path,
+        &std::collections::BTreeMap<String, String>,
+        &serde_json::Value,
+    )>,
+) -> Result<serde_json::Value, VerifiedRustError> {
+    let text = String::from_utf8(regular_bytes(lock, 4 * 1024 * 1024)?)
+        .map_err(|_| refused("invalid lockfile UTF-8"))?;
+    let parsed_lock: toml::Value =
+        toml::from_str(&text).map_err(|e| VerifiedRustError::Toml(e.to_string()))?;
+    let packages = parsed_lock
+        .get("package")
+        .and_then(toml::Value::as_array)
+        .ok_or_else(|| refused("missing lock package list"))?;
+    if packages.is_empty() || packages.len() > 128 {
+        return Err(refused("lock package count outside strict bounds"));
+    }
+    let mut local = BTreeSet::new();
+    let mut rows = Vec::new();
+    let mut git_rows = Vec::new();
+    let mut seen = BTreeSet::new();
+    for p in packages {
+        let name = p
+            .get("name")
+            .and_then(toml::Value::as_str)
+            .ok_or_else(|| refused("missing package name"))?;
+        let version = p
+            .get("version")
+            .and_then(toml::Value::as_str)
+            .ok_or_else(|| refused("missing version"))?;
+        if name.is_empty()
+            || name.len() > 64
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            || semver::Version::parse(version)
+                .ok()
+                .is_none_or(|v| v.to_string() != version)
+            || !seen.insert(format!("{name}@{version}"))
+        {
+            return Err(refused("invalid or duplicate lock package identity"));
+        }
+        match p.get("source").and_then(toml::Value::as_str) {
+            None if local_names.contains(name) => {
+                local.insert(name.to_owned());
+            }
+            Some("registry+https://github.com/rust-lang/crates.io-index") => {
+                let key = format!("{name}@{version}");
+                let approved = pins
+                    .get(&key)
+                    .ok_or_else(|| refused(&format!("unapproved resolved dependency {key}")))?;
+                // Use the existing exact identity/checksum resolver; V1
+                // Cargo.lock stores checksums in its metadata table.
+                let checksum =
+                    crate::upstream_crate::locked_registry_checksum(lock, name, version)?;
+                if checksum != *approved {
+                    return Err(refused(&format!(
+                        "resolved dependency checksum differs: {key}"
+                    )));
+                }
+                let files = verify_archive(registry, name, version, approved)?;
+                rows.push(serde_json::json!({"package":name,"version":version,"sha256":approved,"matched_files":files}));
+            }
+            Some(source) if source.starts_with("git+") && git.is_some() => {
+                let (cache, pins, meta) = git.unwrap();
+                let tree = pins
+                    .get(source)
+                    .ok_or_else(|| refused("unapproved Git dependency source"))?;
+                git_rows.push(crate::strict_git::verify_git_package(
+                    source, name, version, tree, cache, meta,
+                )?);
+            }
+            _ => {
+                return Err(refused(
+                    "non-registry or additional local dependency in strict closure",
+                ));
+            }
+        }
+    }
+    if &local != local_names || rows.is_empty() {
+        return Err(refused(
+            "strict closure requires every declared local package and registry dependencies",
+        ));
+    }
+    Ok(
+        serde_json::json!({"registry_packages":rows,"git_packages":git_rows,"local_roots":local.len(),"local_packages":local,"lock_package_count":packages.len()}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    #[test]
+    fn strict_closure_rejects_unapproved_registry_and_non_registry_sources() {
+        let root =
+            std::env::temp_dir().join(format!("composer-lock-closure-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let lock = root.join("Cargo.lock");
+        let pins = std::collections::BTreeMap::new();
+        for source in [
+            "registry+https://github.com/rust-lang/crates.io-index",
+            "git+https://github.com/example/other",
+        ] {
+            fs::write(&lock,format!("version = 4\n[[package]]\nname='target'\nversion='1.0.0'\n[[package]]\nname='other'\nversion='1.0.0'\nsource='{source}'\nchecksum='{}'\n","a".repeat(64))).unwrap();
+            let error = verify_lock_closure(
+                &lock,
+                &root,
+                &BTreeSet::from(["target".to_owned()]),
+                &pins,
+                None,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(
+                error.contains(if source.starts_with("registry+") {
+                    "unapproved resolved dependency other@1.0.0"
+                } else {
+                    "non-registry"
+                }),
+                "{error}"
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn archive_pin_and_extracted_source_are_both_enforced() {
+        let root =
+            std::env::temp_dir().join(format!("composer-provenance-{}", uuid::Uuid::new_v4()));
+        let src = root.join("src/index.crates.io-test/example-1.0.0");
+        let cache = root.join("cache/index.crates.io-test");
+        fs::create_dir_all(src.join("src")).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+        let files = [
+            ("Cargo.toml", b"[package]\nname='example'\n".as_slice()),
+            ("src/lib.rs", b"pub fn one()->u8{1}".as_slice()),
+        ];
+        let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::default(),
+        ));
+        for (path, bytes) in files {
+            fs::write(src.join(path), bytes).unwrap();
+            let mut header = tar::Header::new_gnu();
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, format!("example-1.0.0/{path}"), bytes)
+                .unwrap();
+        }
+        let bytes = builder.into_inner().unwrap().finish().unwrap();
+        fs::write(cache.join("example-1.0.0.crate"), &bytes).unwrap();
+        let hash = format!("{:x}", Sha256::digest(&bytes));
+        assert_eq!(verify_archive(&root, "example", "1.0.0", &hash).unwrap(), 2);
+        assert!(verify_archive(&root, "example", "1.0.0", &"0".repeat(64)).is_err());
+        fs::write(src.join("src/lib.rs"), b"changed").unwrap();
+        assert!(verify_archive(&root, "example", "1.0.0", &hash).is_err());
+        fs::write(src.join("src/lib.rs"), files[1].1).unwrap();
+        fs::File::create(src.join("extra.rs"))
+            .unwrap()
+            .write_all(b"unexpected")
+            .unwrap();
+        assert!(verify_archive(&root, "example", "1.0.0", &hash).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+}

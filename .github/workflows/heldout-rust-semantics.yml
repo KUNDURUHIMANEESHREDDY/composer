@@ -26,7 +26,9 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
       - name: Prepare restricted verifier
         run: bash scripts/prefetch-pinned-rust-verifier.sh
-      - name: Attempt three held-out semantic transfers and independent negative controls
+      - name: Prepare pinned nightly verifier for reverse transfer
+        run: docker pull --platform=linux/amd64 docker.io/rustlang/rust@sha256:eb59a92b7f3abf22b62141998ad2f2b477425ccd2f796a1dd87e79bc78beccab
+      - name: Attempt three forward and three reverse transfers with independent negative controls
         env:
           COMPOSER_UNSEEN_REPEATS: "3"
         shell: bash

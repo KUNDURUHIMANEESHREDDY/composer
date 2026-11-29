@@ -15,7 +15,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from test_pinned_public_multifile import CACHE, clone_exact, run
+from test_pinned_public_multifile import CACHE, clone_exact, run, cli as shared_cli
 
 UPSTREAM_URL = "https://github.com/TheAlgorithms/Rust.git"
 UPSTREAM_SHA = "976f1cdcdab3fab85301c38b28c28e6c5c503e9a"
@@ -40,8 +40,7 @@ fn independent_totient_contract() {
 
 
 def cli(*args: str, require_success: bool = True, timeout: int = 320):
-    return run("cargo", "run", "--quiet", "-p", "composer-cli", "--",
-               *args, require_success=require_success, timeout=timeout)
+    return shared_cli(*args, require_success=require_success, timeout=timeout)
 
 
 def verify_unpublished_on_registry() -> None:

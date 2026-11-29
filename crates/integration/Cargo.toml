@@ -11,6 +11,8 @@ composer-repository.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+flate2 = "=1.1.11"
+tar = { version = "=0.4.46", default-features = false }
 semver.workspace = true
 thiserror.workspace = true
 toml.workspace = true

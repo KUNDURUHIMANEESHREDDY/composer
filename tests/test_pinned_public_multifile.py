@@ -13,6 +13,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from functools import lru_cache
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,16 +50,45 @@ def run(*args: str, cwd: Path = ROOT, timeout: int = 300,
     return result
 
 
-def cli(*args: str, require_success: bool = True) -> subprocess.CompletedProcess[str]:
-    return run(
-        "cargo", "run", "--quiet", "-p", "composer-cli", "--",
-        *args, require_success=require_success
-    )
+@lru_cache(maxsize=1)
+def isolated_composer_cli() -> Path:
+    """Build once, then run a per-process executable copy.
+
+    Cargo may replace target/debug/composer.exe when another task rebuilds
+    Composer. Running the original executable from a long acceptance test
+    holds a Windows file lock and makes that rebuild fail. The independently
+    copied binary is frozen for this test process and does not lock Cargo's
+    output path. Source builds remain Cargo-managed and --locked.
+    """
+    run("cargo", "build", "--locked", "--jobs", "1", "-p", "composer-cli", timeout=320)
+    target_dir = Path(os.environ.get("CARGO_TARGET_DIR", str(ROOT / "target")))
+    if not target_dir.is_absolute():
+        target_dir = ROOT / target_dir
+    executable = target_dir / "debug" / ("composer.exe" if os.name == "nt" else "composer")
+    if not executable.is_file():
+        raise RuntimeError(f"Composer CLI build succeeded but binary is absent: {executable}")
+    isolated = Path(tempfile.mkdtemp(prefix="composer-cli-acceptance-"))
+    # Register cleanup after the subprocess exits. Do not erase the artifact
+    # before all tests using this frozen binary have completed.
+    import atexit
+    atexit.register(shutil.rmtree, isolated, ignore_errors=True)
+    private_binary = isolated / executable.name
+    shutil.copy2(executable, private_binary)
+    return private_binary
+
+
+def cli(*args: str, require_success: bool = True, timeout: int = 320) -> subprocess.CompletedProcess[str]:
+    return run(str(isolated_composer_cli()), *args, require_success=require_success, timeout=timeout)
 
 
 def clone_exact(repo: str, sha: str, dest: Path) -> None:
+    # The Windows Git system default may set core.autocrlf=true. The
+    # verifier deliberately disables system/global Git configuration, so a
+    # worktree checked out with that default looks modified under its
+    # trusted status check. Pin the clone's local checkout policy first.
+    # Do not weaken the verifier or normalize already-trusted source bytes.
     run("git", "clone", "--quiet", "--filter=blob:none", "--no-checkout",
-        repo, str(dest), timeout=120)
+        "--config", "core.autocrlf=false", repo, str(dest), timeout=120)
     run("git", "-C", str(dest), "fetch", "--quiet", "--depth", "1",
         "origin", sha, timeout=120)
     run("git", "-C", str(dest), "checkout", "--quiet", "--detach", sha)
@@ -211,6 +241,17 @@ def main() -> None:
              "src/range_query/specs.rs", "src/range_query/dynamic_arq.rs",
              "src/range_query/sqrt_decomp.rs"},
         )
+        # Prevent a resolver change from silently expanding these pinned
+        # module-local capabilities into unrelated crate-root dependencies.
+        for capsule, expected_count, prefix in (
+            (graph, 4, "src/graph/"),
+            (range_query, 5, "src/range_query/"),
+        ):
+            manifest = json.loads((capsule / "manifest.json").read_text())
+            included = [path.replace("\\", "/") for path in manifest["included_source_files"]]
+            assert len(included) == expected_count and all(
+                path.startswith(prefix) for path in included
+            ), f"Unexpected expanded capsule: {included}"
         # Independent public-to-public positive acceptance: geometry module
         # from TheAlgorithms into the different EbTech existing Cargo project.
         geometry_source = root / "thealgorithms-source"
@@ -223,6 +264,10 @@ def main() -> None:
              "src/geometry/closest_points.rs"},
             expected_sha=GEOMETRY_SHA,
         )
+        geometry_paths = json.loads((geometry / "manifest.json").read_text())["included_source_files"]
+        assert len(geometry_paths) == 8 and all(
+            path.replace("\\", "/").startswith("src/geometry/") for path in geometry_paths
+        ), f"Missing or expanded pinned geometry closure: {geometry_paths}"
         assert CACHE.is_dir(), f"No Cargo registry available at {CACHE}"
         geometry_contract = (
             "use contest_algorithms::ImportedClosestPoints;\n"

@@ -6,12 +6,13 @@ use std::{error::Error, fs, net::SocketAddr, path::PathBuf};
 use clap::{Parser, Subcommand};
 use composer_core::ProjectSpec;
 use composer_integration::{
-    BatchRustOptions, ExternalDiscoveryOptions, IntegrationOptions, RustWiringOptions,
-    UpstreamCrateOptions, UpstreamGitOptions, UpstreamRecoveryCandidate, UpstreamRecoveryOptions,
-    VerifiedRustOptions, apply_integration, compose_verified_rust, compose_verified_rust_batch,
-    discover_external_rust, discover_rust_api_contracts, plan_integration, recover_upstream_crate,
-    verify_capsule, verify_upstream_crate, verify_upstream_git, verify_upstream_git_candidates,
-    wire_rust_module,
+    BatchRustOptions, ContractBatchOptions, ContractDrivenOptions, ExternalDiscoveryOptions,
+    IntegrationOptions, RustWiringOptions, UpstreamCrateOptions, UpstreamGitOptions,
+    UpstreamRecoveryCandidate, UpstreamRecoveryOptions, VerifiedRustOptions, apply_integration,
+    compose_contract_batch, compose_contract_driven, compose_verified_rust,
+    compose_verified_rust_batch, discover_external_rust, discover_rust_api_contracts,
+    plan_integration, recover_upstream_crate, verify_capsule, verify_upstream_crate,
+    verify_upstream_git, verify_upstream_git_candidates, wire_rust_module,
 };
 use composer_intelligence::{
     CapsuleOptions, analyze_repository, create_feature_capsule, recommend_feature_seeds,
@@ -149,6 +150,51 @@ enum Command {
         #[arg(long)]
         license_reviewed: bool,
     },
+    /// Discover live Rust APIs and select a reviewed implementation using independent target tests.
+    ComposeDiscoveredRust {
+        query: String,
+        target: PathBuf,
+        #[arg(long)]
+        inventory: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long)]
+        target_alias: String,
+        #[arg(long)]
+        target_signature: Option<String>,
+        #[arg(long)]
+        contract_test: PathBuf,
+        #[arg(long)]
+        registry_cache: PathBuf,
+        #[arg(long = "exclude-owner")]
+        excluded_owners: Vec<String>,
+        #[arg(long, default_value = "scalar", value_parser = ["scalar", "generic", "macro"])]
+        api_kind: String,
+        #[arg(long)]
+        no_default_features: bool,
+        #[arg(long)]
+        license_reviewed: bool,
+    },
+    /// Atomically compose reviewed upstream capabilities with complete registry lock checks.
+    ComposeDiscoveredBatch {
+        target: PathBuf,
+        #[arg(long)]
+        target_member: Option<String>,
+        #[arg(long)]
+        git_cache: Option<PathBuf>,
+        #[arg(long)]
+        plan: PathBuf,
+        #[arg(long)]
+        inventory: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long)]
+        registry_cache: PathBuf,
+        #[arg(long = "exclude-owner")]
+        excluded_owners: Vec<String>,
+        #[arg(long)]
+        license_reviewed: bool,
+    },
     /// Stage a verified Feature Capsule into a new target-local namespace.
     Integrate {
         /// Path to a Feature Capsule directory.
@@ -211,12 +257,18 @@ enum Command {
         /// Exact published version (not a semver range).
         #[arg(long)]
         version: String,
-        /// Existing upstream public function to re-export.
+        /// Existing upstream public function or reviewed exported macro to re-export.
         #[arg(long)]
         public_symbol: String,
         /// Target-visible API name referenced by the contract test.
         #[arg(long)]
         target_alias: String,
+        /// Disable default features of the new upstream dependency, not the target.
+        #[arg(long)]
+        no_default_features: bool,
+        /// Require an independent assertion directly invoking the imported macro.
+        #[arg(long)]
+        macro_contract: bool,
         /// Reviewed target-owned API, e.g. ported(String)->String; only bounded String borrowing.
         #[arg(long)]
         target_signature: Option<String>,
@@ -311,9 +363,12 @@ enum Command {
     DiscoverExternalRust {
         /// Public capability query, e.g. jaro or levenshtein.
         query: String,
-        /// Target function name required in upstream source, e.g. jaro.
+        /// Optional exact upstream function name. Omit for query-ranked scalar API suggestions.
         #[arg(long)]
-        function: String,
+        function: Option<String>,
+        /// Static discovery mode; generic and macro APIs require reviewed compiler tests.
+        #[arg(long, default_value = "scalar", value_parser = ["scalar", "generic", "macro"])]
+        api_kind: String,
         /// Pre-existing Cargo registry directory, e.g. ~/.cargo/registry.
         #[arg(long)]
         registry_cache: PathBuf,
@@ -378,8 +433,19 @@ enum Command {
     },
 }
 
+// Keep the large command-dispatch future off the small Windows main stack.
+fn main() -> Result<(), Box<dyn Error>> {
+    let outcome = std::thread::Builder::new()
+        .name("composer-cli-dispatch".into())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| run_cli().map_err(|error| error.to_string()))?
+        .join()
+        .map_err(|_| "Composer CLI dispatch worker panicked")?;
+    outcome.map_err(Into::into)
+}
+
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn Error>> {
+async fn run_cli() -> Result<(), Box<dyn Error>> {
     match Cli::parse().command {
         Command::ValidateSpec { path } => {
             let contents = fs::read_to_string(&path)?;
@@ -495,6 +561,69 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 })?;
             println!("{}", serde_json::to_string_pretty(&result)?);
         }
+        Command::ComposeDiscoveredRust {
+            query,
+            target,
+            inventory,
+            output,
+            target_alias,
+            target_signature,
+            contract_test,
+            registry_cache,
+            excluded_owners,
+            api_kind,
+            no_default_features,
+            license_reviewed,
+        } => {
+            let report = compose_contract_driven(&ContractDrivenOptions {
+                query,
+                target,
+                inventory,
+                output,
+                target_alias,
+                target_signature,
+                contract_test,
+                registry_cache,
+                excluded_owners,
+                api_kind,
+                disable_default_features: no_default_features,
+                license_reviewed,
+                strict_closure: false,
+                compiler_pool: false,
+                target_member: None,
+                strict_git_cache: None,
+            })?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            if !report.completed {
+                return Err(
+                    "no discovered reviewed candidate passed the independent contract".into(),
+                );
+            }
+        }
+        Command::ComposeDiscoveredBatch {
+            target,
+            target_member,
+            git_cache,
+            plan,
+            inventory,
+            output,
+            registry_cache,
+            excluded_owners,
+            license_reviewed,
+        } => {
+            let report = compose_contract_batch(&ContractBatchOptions {
+                target,
+                target_member,
+                git_cache,
+                plan,
+                inventory,
+                output,
+                registry_cache,
+                excluded_owners,
+                license_reviewed,
+            })?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
         Command::Integrate {
             capsule,
             target,
@@ -568,6 +697,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
             version,
             public_symbol,
             target_alias,
+            no_default_features,
+            macro_contract,
             target_signature,
             contract_test,
             registry_cache,
@@ -583,6 +714,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 public_symbol,
                 target_alias,
                 dependency_alias: None,
+                expected_archive_sha256: None,
+                strict_closure_pins: None,
+                target_member: None,
+                strict_git_cache: None,
+                strict_git_pins: Default::default(),
+                disable_default_features: no_default_features,
+                macro_contract,
                 target_signature,
                 contract_test,
                 registry_cache,
@@ -643,6 +781,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Command::DiscoverExternalRust {
             query,
             function,
+            api_kind,
             registry_cache,
             exclude_owners,
             limit,
@@ -651,6 +790,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             let report = discover_external_rust(&ExternalDiscoveryOptions {
                 query,
                 function_name: function,
+                api_kind,
                 exclude_owners,
                 registry_cache,
                 max_candidates: limit,
@@ -698,6 +838,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 contract_test,
                 registry_cache,
                 candidates,
+                reviewed_archive_pins: None,
+                strict_closure: false,
+                target_member: None,
+                strict_git_cache: None,
+                strict_git_pins: Default::default(),
+                disable_default_features: false,
+                macro_contract: false,
+                target_signature: None,
                 license_reviewed,
             })?;
             println!("{}", serde_json::to_string_pretty(&report)?);

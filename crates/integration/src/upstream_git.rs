@@ -329,7 +329,9 @@ pub struct UpstreamGitResult {
 /// Exact workspace member directories are copied through the existing
 /// bounded, symlink-safe snapshot. Cargo glob patterns and traversal refuse
 /// integration rather than silently omitting members.
-fn workspace_member_roots(cargo: &toml::Value) -> Result<Vec<String>, VerifiedRustError> {
+pub(crate) fn workspace_member_roots(
+    cargo: &toml::Value,
+) -> Result<Vec<String>, VerifiedRustError> {
     let Some(workspace) = cargo.get("workspace") else {
         return Ok(Vec::new());
     };
@@ -382,7 +384,7 @@ fn workspace_member_paths_are_bounded_and_nontraversing() {
     }
 }
 
-fn checked_virtual_member_path(input: &str) -> Result<PathBuf, VerifiedRustError> {
+pub(crate) fn checked_virtual_member_path(input: &str) -> Result<PathBuf, VerifiedRustError> {
     let parts = input.split('/').collect::<Vec<_>>();
     if parts.is_empty()
         || parts.len() > 4
@@ -442,7 +444,7 @@ fn valid_public_path(input: &str) -> bool {
     !names.is_empty() && names.len() <= 4 && names.iter().all(|part| ascii_ident(part))
 }
 
-fn git_read(path: &Path, args: &[&str]) -> Result<String, VerifiedRustError> {
+pub(crate) fn git_read(path: &Path, args: &[&str]) -> Result<String, VerifiedRustError> {
     let mut command = Command::new("git");
     command
         .arg("-C")
@@ -466,6 +468,12 @@ fn git_read(path: &Path, args: &[&str]) -> Result<String, VerifiedRustError> {
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "")
         .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env(
             "GIT_CONFIG_GLOBAL",
@@ -525,7 +533,7 @@ struct ReviewedSourceEvidence {
     supplemental_legal_documents: Vec<ReviewedLegalDocument>,
 }
 
-fn tracked_blob_matches(
+pub(crate) fn tracked_blob_matches(
     checkout: &Path,
     revision: &str,
     relative_path: &str,

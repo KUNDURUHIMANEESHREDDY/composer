@@ -55,8 +55,23 @@ jobs:
       - name: Install official upstream NSIS tool (exact Chocolatey version)
         shell: pwsh
         run: |
-          choco install nsis --version=3.13.0 -y --no-progress
-          if ($LASTEXITCODE -ne 0) { throw "Upstream NSIS installation failed" }
+          # The package feed can return transient HTTP 504 errors. Retry the
+          # same exact package, never an unpinned substitute.
+          $installed = $false
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            choco install nsis --version=3.13.0 -y --no-progress
+            if ($LASTEXITCODE -eq 0) { $installed = $true; break }
+            if ($attempt -lt 3) { Start-Sleep -Seconds (15 * $attempt) }
+          }
+          if (-not $installed) { throw "Pinned upstream NSIS installation failed after 3 attempts" }
+          $makensis = 'C:\Program Files (x86)\NSIS\makensis.exe'
+          if (-not (Test-Path $makensis)) {
+            $makensis = (Get-Command makensis -ErrorAction Stop).Source
+          }
+          $version = (& $makensis /VERSION | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $version -notmatch '^v?3\.13(?:\.0)?$') {
+            throw "Unexpected NSIS compiler version: $version"
+          }
       - name: Build actual current-user Windows setup EXE using NSIS
         shell: pwsh
         run: |

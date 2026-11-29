@@ -60,11 +60,11 @@ def create_target(source: Path, root: Path, name: str, conflict: bool = False):
     (target / CONTRACT).write_text(JARO_CONTRACT, encoding="utf-8")
     if conflict:
         manifest = target / "Cargo.toml"
-        body = manifest.read_text()
+        body = manifest.read_text(encoding="utf-8")
         assert "[dependencies]" in body
         manifest.write_text(body.replace(
             "[dependencies]", '[dependencies]\nstrsim = "=0.10.0"', 1
-        ))
+        ), encoding="utf-8")
     snapshots = (
         (target / "Cargo.toml").read_bytes(),
         (target / "src/lib.rs").read_bytes(),
@@ -84,7 +84,7 @@ def fetch_real_crates(target: Path, root: Path) -> None:
     src = root / "prefetch"
     shutil.copytree(target, src, ignore=shutil.ignore_patterns(".git"))
     toml = src / "Cargo.toml"
-    content = toml.read_text()
+    content = toml.read_text(encoding="utf-8")
     toml.write_text(content.replace(
         "[dependencies]",
         "[dependencies]\n"
@@ -92,7 +92,7 @@ def fetch_real_crates(target: Path, root: Path) -> None:
         'composer_strsim_new = { package = "strsim", version = "=0.11.1" }\n'
         'textdistance = "=1.1.1"',
         1,
-    ))
+    ), encoding="utf-8")
     run("cargo", "fetch", "--manifest-path", str(toml),
         "--target", "x86_64-unknown-linux-gnu", timeout=180)
     for prefix in ["strsim-0.10.0.crate", "strsim-0.11.1.crate",
@@ -136,10 +136,10 @@ def fallback_to_another_public_repo(source: Path, root: Path) -> None:
     assert report["attempts"][0]["package"] == "strsim"
     assert report["attempts"][1]["package"] == "textdistance"
     assert output.is_dir()
-    manifest = (output / "Cargo.toml").read_text()
+    manifest = (output / "Cargo.toml").read_text(encoding="utf-8")
     assert '=1.1.1' in manifest, manifest
-    assert "pub use textdistance::str::jaro as ported_jaro" in (output / "src/lib.rs").read_text()
-    proof = json.loads((output / "composer-recovery-evidence.json").read_text())
+    assert "pub use textdistance::str::jaro as ported_jaro" in (output / "src/lib.rs").read_text(encoding="utf-8")
+    proof = json.loads((output / "composer-recovery-evidence.json").read_text(encoding="utf-8"))
     assert proof["network_disabled"] is True
     assert proof["tests_passed"] is True
     assert proof["provenance_commit_matched_to_registry_artifact"] is False
@@ -154,10 +154,10 @@ def recover_version_conflict(source: Path, root: Path) -> None:
     assert report["selected_package"] == "strsim"
     assert report["selected_version"] == "0.11.1"
     assert report["attempts"][0]["isolated_dependency"] is True
-    manifest = (output / "Cargo.toml").read_text()
+    manifest = (output / "Cargo.toml").read_text(encoding="utf-8")
     assert '=0.10.0' in manifest and '=0.11.1' in manifest, manifest
     assert "composer_strsim" in manifest
-    assert "pub use composer_strsim::jaro as ported_jaro" in (output / "src/lib.rs").read_text()
+    assert "pub use composer_strsim::jaro as ported_jaro" in (output / "src/lib.rs").read_text(encoding="utf-8")
     assert (output / "composer-recovery-evidence.json").is_file()
     preserved(target, before)
     print("PASS conflicting existing strsim 0.10.0 preserved; strsim 0.11.1 isolated and verified", flush=True)
@@ -169,7 +169,7 @@ def resolve_unpinned_version(source: Path, root: Path) -> None:
     report, output = recover(target, root, "cached-latest", [broad])
     assert report["completed"] is True, report
     assert report["selected_version"] == "1.1.1", report
-    assert '=1.1.1' in (output / "Cargo.toml").read_text()
+    assert '=1.1.1' in (output / "Cargo.toml").read_text(encoding="utf-8")
     assert report["tests_passed"] is True
     preserved(target, before)
     print("PASS broad latest cached request resolved to exact verified release", flush=True)
@@ -200,7 +200,7 @@ def main() -> None:
         clone_exact(*TARGET, target)
         import tomllib
         for path, expected in [(src_a, "strsim"), (src_b, "textdistance")]:
-            manifest = tomllib.loads((path / "Cargo.toml").read_text())
+            manifest = tomllib.loads((path / "Cargo.toml").read_text(encoding="utf-8"))
             assert manifest["package"]["name"] == expected
             assert "MIT" in manifest["package"]["license"]
             assert (path / "LICENSE").is_file()

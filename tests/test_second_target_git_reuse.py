@@ -22,10 +22,14 @@ CONTRACT = "tests/composer_second_target_totient.rs"
 CONTRACT_SOURCE = """use rust_algorithm_club::ported_totient;
 #[test]
 fn independent_totient_oracle() {
-    for (n, expected) in [(1, 1), (2, 1), (9, 6),
-                          (10, 4), (13, 12), (36, 12), (100, 40)] {
-        assert_eq!(ported_totient(n), expected, "totient({n})");
-    }
+    // Every oracle assertion is unconditional; do not relax the admission gate.
+    assert_eq!(ported_totient(1), 1);
+    assert_eq!(ported_totient(2), 1);
+    assert_eq!(ported_totient(9), 6);
+    assert_eq!(ported_totient(10), 4);
+    assert_eq!(ported_totient(13), 12);
+    assert_eq!(ported_totient(36), 12);
+    assert_eq!(ported_totient(100), 40);
 }
 """
 

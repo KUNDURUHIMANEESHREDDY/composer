@@ -1,8 +1,7 @@
 """Held-out Rust API transfer matrix with explicit supported/unsupported outcomes.
 
 A previously verified public source is tested against an unfamiliar real target.
-A separate unfamiliar public source deliberately exercises the unresolved-import
-fail-closed path. Wrong-but-compilable semantics and disjoint dependency ranges
+A separate unfamiliar public source exercises standard-library import resolution. Wrong-but-compilable semantics and disjoint dependency ranges
 must also be rejected. No arbitrary-source reliability inference is permitted.
 """
 from __future__ import annotations
@@ -133,9 +132,7 @@ def verify_misleading_semantics(target: Path, capsule: Path, root: Path) -> None
 def verify_dependency_conflict(_target: Path, _root: Path) -> None:
     """Unit-level source/target Cargo lockfile compatibility acceptance.
 
-    Source execution with external dependencies is currently refused earlier
-    by the wiring import-closure gate; do not mislabel that as a tested
-    dependency-version conflict.
+    This unit test does not establish end-to-end dependency conflict handling.
     """
     test_name = "verified::tests::rejects_disjoint_semver_lockfile_in_dependent_target"
     checked = run(
@@ -147,15 +144,15 @@ def verify_dependency_conflict(_target: Path, _root: Path) -> None:
     print("PASS Cargo lockfile semver conflict unit gate (not end-to-end transfer)", flush=True)
 
 
-def verify_unsupported_strsim_public_source(target: Path, root: Path) -> None:
-    """Unfamiliar source with unresolved references must not be executed."""
+def verify_strsim_public_source(target: Path, root: Path) -> None:
+    """Standard-library imports are checked by isolated Cargo."""
     source = root / "unfamiliar-strsim"
     clone_exact(UNSUPPORTED_REPO, UNSUPPORTED_SHA, source)
     capsule = make_capsule(
-        source, root, "jaro", "src/lib.rs", "heldout-unsupported-strsim",
+        source, root, "jaro", "src/lib.rs", "heldout-strsim",
         {"src/lib.rs"}, expected_sha=UNSUPPORTED_SHA,
     )
-    work = root / "unsupported-strsim-target"
+    work = root / "strsim-target"
     shutil.copytree(target, work, ignore=shutil.ignore_patterns(".git"))
     lib = work / "src/lib.rs"
     lib.write_text(lib.read_text() + "\npub fn jaro(a: &str, b: &str) -> f64 { todo!() }\n")
@@ -172,16 +169,18 @@ def verify_unsupported_strsim_public_source(target: Path, root: Path) -> None:
     assert req["best_suggestion"] is not None
     rule = req["best_suggestion"]["suggested_cli_rule"]
     assert rule == "jaro=jaro(&str,&str)->f64"
-    output = root / "must-not-publish-strsim"
+    output = root / "verified-strsim"
     response = cli(
         "verify-rust", str(capsule), str(work), "--output", str(output),
         "--license-reviewed", "--registry-cache", str(CACHE),
         "--reviewed-api-rule", rule, "--contract-test", TEST,
         require_success=False,
     )
-    require_negative_failure(response, output, snapshot, work,
-                             "unresolved unfamiliar public source",
-                             "unresolved imports or unfollowed symbol references")
+    assert response.returncode == 0, response.stderr
+    evidence = json.loads((output / "composer-build-evidence.json").read_text())
+    assert evidence["tests_passed"] and evidence["network_disabled"]
+    assert (lib.read_bytes(), (work / "Cargo.toml").read_bytes(), test.read_bytes()) == snapshot
+    print("PASS unfamiliar strsim source verified in isolated Cargo", flush=True)
 
 
 def main() -> None:
@@ -201,7 +200,7 @@ def main() -> None:
         assert prepare_registry(target, root, "trigram"), "target cache unavailable"
         positive = verify_positive(source, target, capsule, root)
         verify_misleading_semantics(target, capsule, root)
-        verify_unsupported_strsim_public_source(target, root)
+        verify_strsim_public_source(target, root)
         verify_dependency_conflict(target, root)
         evidence = {
             "schema_version": 2,
@@ -213,17 +212,17 @@ def main() -> None:
             "public_target_successes": sum(x["status"] == "verified" for x in positive),
             "public_target_runs": positive,
             "wrong_but_compilable_rejected": True,
-            "unresolved_unfamiliar_source_rejected": True,
+            "strsim_standard_library_source_verified": True,
             "disjoint_dependency_unit_guard_passed": True,
-            "dependency_conflict_end_to_end": "blocked earlier by unresolved imports",
+            "dependency_conflict_end_to_end": "not covered by this benchmark",
             "limits": "Known public source to new public target; newly held-out source "
-                      "correctly refused unresolved closure. Dependency mismatch is "
+                      "verified with isolated Cargo. Dependency mismatch is "
                       "a synthetic source fixture. Manually authored contracts; "
                       "not a general semantic reliability estimate.",
         }
         print("EVIDENCE_JSON " + json.dumps(evidence, sort_keys=True), flush=True)
         print("PASS heldout matrix: three known-source/new-public-target transfers, "
-              "wrong semantics rejected, new public source unsupported "
+              "wrong semantics rejected, new public source verified "
               "and Cargo conflict unit guard passed", flush=True)
 
 

@@ -142,14 +142,18 @@ pub fn analyze_feature_boundary(
                 }
             }
         }
+    }
 
+    // Finish the import closure before classifying references: transitive
+    // imports discovered later must not depend on traversal order.
+    for file_path in &included_files {
         // Call references are followed only when their target file is already
         // connected by a resolved import (or is this same file). Repository-wide
         // name matching alone is not sufficient evidence to pull in another file.
         for reference in graph
             .references
             .iter()
-            .filter(|reference| reference.source_file == file_path)
+            .filter(|reference| &reference.source_file == file_path)
         {
             match reference.resolution {
                 SymbolResolution::ScopedNameMatch
@@ -477,6 +481,25 @@ mod tests {
             boundary.unfollowed_symbol_references[0].target_name,
             "audit_log"
         );
+    }
+
+    #[test]
+    fn classifies_calls_after_transitive_import_closure() {
+        let mut input = graph();
+        input.imports.push(ImportDependency {
+            source_file: PathBuf::from("src/token.rs"),
+            target: "crate::audit".into(),
+            kind: "use_declaration".into(),
+            line: 1,
+            resolution: ImportResolution::Local,
+            resolved_file: Some(PathBuf::from("src/audit.rs")),
+            resolved_files: vec![PathBuf::from("src/audit.rs")],
+        });
+        let boundary =
+            analyze_feature_boundary(&input, "authentication", "auth", &["sym-auth".into()])
+                .unwrap();
+        assert_eq!(boundary.included_files.len(), 3);
+        assert!(boundary.unfollowed_symbol_references.is_empty());
     }
 
     #[test]

@@ -195,6 +195,69 @@ fn resolves_rust_modules_using_nested_cargo_package_roots() {
 }
 
 #[test]
+fn resolves_nested_rust_imports_from_logical_module_directories() {
+    let workspace = temporary_workspace();
+    let src = workspace.join("src");
+    fs::create_dir_all(src.join("outer")).unwrap();
+    fs::create_dir_all(src.join("directory")).unwrap();
+    fs::write(workspace.join("Cargo.toml"), "[package]\nname='nested'\n").unwrap();
+    fs::write(
+        src.join("lib.rs"),
+        "pub mod outer; pub mod directory; pub fn root_fn() {}\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("outer.rs"),
+        "pub mod child; use self::child::leaf; use crate::outer::child::leaf; use crate::outer::Child; mod tests { use super::child::leaf; use super::*; }\n",
+    )
+    .unwrap();
+    fs::write(
+        src.join("outer/child.rs"),
+        "pub fn leaf() {} use super::super::root_fn;\n",
+    )
+    .unwrap();
+    fs::write(src.join("directory/mod.rs"), "use super::root_fn;\n").unwrap();
+    let graph = analyze_repository(&workspace).unwrap();
+    for (source, target, expected) in [
+        ("src/outer.rs", "crate::outer::Child", "src/outer.rs"),
+        ("src/outer.rs", "super::child::leaf", "src/outer/child.rs"),
+        ("src/outer.rs", "super::*", "src/outer.rs"),
+        ("src/outer.rs", "self::child::leaf", "src/outer/child.rs"),
+        (
+            "src/outer.rs",
+            "crate::outer::child::leaf",
+            "src/outer/child.rs",
+        ),
+        ("src/outer/child.rs", "super::super::root_fn", "src/lib.rs"),
+        ("src/directory/mod.rs", "super::root_fn", "src/lib.rs"),
+    ] {
+        let edge = graph
+            .imports
+            .iter()
+            .find(|i| i.source_file == PathBuf::from(source) && i.target == target)
+            .unwrap();
+        assert_eq!(edge.resolution, ImportResolution::Local, "{target}");
+        assert_eq!(
+            edge.resolved_file,
+            Some(PathBuf::from(expected)),
+            "{target}"
+        );
+    }
+    // Actual same-module filesystem ambiguity still fails closed.
+    fs::create_dir_all(src.join("outer/child")).unwrap();
+    fs::write(src.join("outer/child/mod.rs"), "pub fn leaf() {}").unwrap();
+    let graph = analyze_repository(&workspace).unwrap();
+    let edge = graph
+        .imports
+        .iter()
+        .find(|i| i.target == "crate::outer::child::leaf")
+        .unwrap();
+    assert_eq!(edge.resolution, ImportResolution::Ambiguous);
+    assert!(edge.resolved_file.is_none());
+    fs::remove_dir_all(workspace).unwrap();
+}
+
+#[test]
 fn resolves_go_module_imports_to_all_files_in_a_local_package() {
     let workspace = temporary_workspace();
     let repository = workspace.join("go-project");

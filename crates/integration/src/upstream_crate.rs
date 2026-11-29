@@ -14,8 +14,8 @@ use uuid::Uuid;
 
 use crate::{
     VerifiedRustError,
-    reviewed::validate_contract_test,
-    verified::{copy_bounded_target, docker_build, inspect_local_image_id, nonroot_container_user},
+    reviewed::validate_contract_test_kind,
+    verified::{docker_build, inspect_local_image_id, nonroot_container_user},
 };
 
 const EVIDENCE_FILE: &str = "composer-upstream-crate-evidence.json";
@@ -31,6 +31,13 @@ pub struct UpstreamCrateOptions {
     /// Optional isolated Cargo dependency key (e.g. composer_strsim).
     /// Allows two incompatible package versions to coexist if Cargo accepts them.
     pub dependency_alias: Option<String>,
+    pub expected_archive_sha256: Option<String>,
+    pub strict_closure_pins: Option<std::collections::BTreeMap<String, String>>,
+    pub target_member: Option<String>,
+    pub strict_git_cache: Option<PathBuf>,
+    pub strict_git_pins: std::collections::BTreeMap<String, String>,
+    pub disable_default_features: bool,
+    pub macro_contract: bool,
     /// Optional reviewed target-owned String API contract, e.g. transliterate(String)->String.
     pub target_signature: Option<String>,
     pub contract_test: PathBuf,
@@ -50,6 +57,7 @@ pub struct UpstreamCrateResult {
     pub target_alias: String,
     pub target_signature: Option<String>,
     pub registry_checksum: String,
+    pub reviewed_archive_verified: bool,
     pub upstream_repository: String,
     pub upstream_commit_claimed: String,
     pub provenance_commit_matched_to_registry_artifact: bool,
@@ -106,7 +114,7 @@ fn validated_upstream_repository(url: &str) -> bool {
         })
 }
 
-fn locked_registry_checksum(
+pub(crate) fn locked_registry_checksum(
     lockfile: &Path,
     package: &str,
     version: &str,
@@ -184,30 +192,48 @@ fn reviewed_owned_string_adapter(
         crate::api_signature::parse_rule(&format!("{}={signature}", options.public_symbol))?;
     if parsed.name != options.target_alias
         || parsed.source != options.public_symbol
-        || parsed.parameters.is_empty()
-        || !parsed.parameters.iter().all(|ty| ty == "String")
+        || parsed.parameters.len() > 4
     {
         return Err(VerifiedRustError::Unsafe(
-            "reviewed borrowed-string adapter requires target_alias(String[,String...])->supported_return_type"
+            "reviewed typed adapter requires target_alias(supported_types...)->supported_return_type"
                 .into(),
         ));
     }
+    // Borrow owned strings as before; otherwise pass typed values directly.
+    // Rust checks parameter/result compatibility, even if behavioral tests
+    // would accept a different inferred numeric type.
     let inputs = parsed
         .parameters
         .iter()
         .enumerate()
-        .map(|(index, _)| format!("arg{index}: ::std::string::String"))
+        .map(|(index, ty)| {
+            format!(
+                "arg{index}: {}",
+                if ty == "String" {
+                    "::std::string::String"
+                } else {
+                    ty
+                }
+            )
+        })
         .collect::<Vec<_>>()
         .join(", ");
     let borrowed = parsed
         .parameters
         .iter()
         .enumerate()
-        .map(|(index, _)| format!("arg{index}.as_str()"))
+        .map(|(index, ty)| {
+            if ty == "String" {
+                format!("arg{index}.as_str()")
+            } else {
+                format!("arg{index}")
+            }
+        })
         .collect::<Vec<_>>()
         .join(", ");
     Ok(Some(format!(
         "\n// Composer: type-checked adapter to existing external upstream implementation\n\
+         /// Compiler-checked facade over the independently reviewed upstream API.\n\
          pub fn {}({inputs}) -> {} {{\n\
          {}::{}({borrowed})\n\
          }}\n",
@@ -268,21 +294,51 @@ pub fn verify_upstream_crate(
         ));
     }
 
+    if options.macro_contract && options.target_signature.is_some() {
+        return Err(VerifiedRustError::Unsafe(
+            "macro contracts cannot use a function signature adapter".into(),
+        ));
+    }
     let string_adapter = reviewed_owned_string_adapter(options)?;
+    let archive_files = options
+        .expected_archive_sha256
+        .as_deref()
+        .map(|digest| {
+            crate::registry_provenance::verify_archive(
+                &options.registry_cache,
+                &options.package,
+                &options.version,
+                digest,
+            )
+        })
+        .transpose()?;
     let source = options.target_root.canonicalize()?;
+    let layout =
+        crate::strict_workspace::StrictWorkspace::load(&source, options.target_member.as_deref())?;
+    if layout.is_workspace && options.strict_closure_pins.is_none() {
+        return Err(VerifiedRustError::Unsafe(
+            "workspace requires strict dependency closure".into(),
+        ));
+    }
+    let target_dir = &layout.target_dir;
     // The reviewed contract is supplied by the target, not generated from
     // upstream source. Avoid accepting a test that Cargo could skip.
-    validate_contract_test(&source, &options.contract_test, &options.target_alias)?;
-    let manifest = source.join("Cargo.toml");
+    validate_contract_test_kind(
+        target_dir,
+        &options.contract_test,
+        &options.target_alias,
+        options.macro_contract,
+    )?;
+    let manifest = target_dir.join("Cargo.toml");
     let toml_text = fs::read_to_string(&manifest)?;
     let mut cargo: toml::Value =
         toml::from_str(&toml_text).map_err(|err| VerifiedRustError::Toml(err.to_string()))?;
-    if cargo.get("package").is_none() || cargo.get("workspace").is_some() {
+    if cargo.get("package").is_none() {
         return Err(VerifiedRustError::Dependency(
             "upstream crate adoption requires a standalone Cargo package".into(),
         ));
     }
-    let lib = source.join("src/lib.rs");
+    let lib = target_dir.join("src/lib.rs");
     let lib_meta = fs::symlink_metadata(&lib)?;
     if !lib_meta.is_file() || lib_meta.file_type().is_symlink() {
         return Err(VerifiedRustError::Unsafe(
@@ -323,12 +379,18 @@ pub fn verify_upstream_crate(
         .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
         .as_table_mut()
         .ok_or_else(|| VerifiedRustError::Dependency("target [dependencies] is invalid".into()))?;
-    let dependency_value = if options.dependency_alias.is_some() {
+    let dependency_value = if options.dependency_alias.is_some() || options.disable_default_features
+    {
         let mut renamed = toml::map::Map::new();
-        renamed.insert(
-            "package".into(),
-            toml::Value::String(options.package.clone()),
-        );
+        if options.dependency_alias.is_some() {
+            renamed.insert(
+                "package".into(),
+                toml::Value::String(options.package.clone()),
+            );
+        }
+        if options.disable_default_features {
+            renamed.insert("default-features".into(), toml::Value::Boolean(false));
+        }
         renamed.insert(
             "version".into(),
             toml::Value::String(format!("={}", options.version)),
@@ -374,10 +436,11 @@ pub fn verify_upstream_crate(
     }
 
     let outcome = (|| {
-        copy_bounded_target(&source, &staged)?;
+        layout.copy(&source, &staged)?;
+        let staged_member = staged.join(&layout.relative_dir);
         let edited = toml::to_string_pretty(&cargo)
             .map_err(|err| VerifiedRustError::Toml(err.to_string()))?;
-        fs::write(staged.join("Cargo.toml"), edited)?;
+        fs::write(staged_member.join("Cargo.toml"), edited)?;
         let mut updated_lib = lib_source.clone();
         if let Some(adapter) = &string_adapter {
             updated_lib.push_str(adapter);
@@ -390,33 +453,161 @@ pub fn verify_upstream_crate(
                 options.target_alias
             ));
         }
-        fs::write(staged.join("src/lib.rs"), updated_lib)?;
+        fs::write(staged_member.join("src/lib.rs"), updated_lib)?;
         let image_id = inspect_local_image_id()?;
         let user = nonroot_container_user()?;
         let started = Instant::now();
-        let logs = docker_build(
-            &staged,
-            &results,
-            Some(&options.registry_cache),
-            &image_id,
-            &user,
-        )?;
+        let mut strict_lock = None;
+        let mut closure = None;
+        let mut git_metadata = None;
+        if let Some(pins) = &options.strict_closure_pins {
+            crate::verified::docker_resolve_lock(
+                &staged,
+                &results,
+                &options.registry_cache,
+                options.strict_git_cache.as_deref(),
+                &image_id,
+                &user,
+                layout.is_workspace,
+            )?;
+            if options.strict_git_cache.is_some() || layout.is_workspace {
+                let metadata = results.join("cargo-metadata.json");
+                if fs::metadata(&metadata)?.len() > 8 * 1024 * 1024 {
+                    return Err(VerifiedRustError::Unsafe(
+                        "Cargo metadata exceeds strict bound".into(),
+                    ));
+                }
+                git_metadata = Some(serde_json::from_slice::<serde_json::Value>(&fs::read(
+                    &metadata,
+                )?)?);
+            }
+            if layout.is_workspace {
+                layout.verify_metadata(git_metadata.as_ref().ok_or_else(|| {
+                    VerifiedRustError::Unsafe("missing workspace metadata".into())
+                })?)?;
+            }
+            let resolved = results.join("Cargo.lock");
+            closure = Some(crate::registry_provenance::verify_lock_closure(
+                &resolved,
+                &options.registry_cache,
+                &layout.local_names,
+                pins,
+                options
+                    .strict_git_cache
+                    .as_deref()
+                    .zip(git_metadata.as_ref())
+                    .map(|(cache, meta)| (cache, &options.strict_git_pins, meta)),
+            )?);
+            let bytes = fs::read(&resolved)?;
+            fs::write(staged.join("Cargo.lock"), &bytes)?;
+            strict_lock = Some(bytes);
+            fs::remove_file(&resolved)?;
+        }
+        let logs = if strict_lock.is_some() {
+            crate::verified::docker_build_strict(
+                &staged,
+                &results,
+                &options.registry_cache,
+                options.strict_git_cache.as_deref(),
+                &image_id,
+                &user,
+                layout.is_workspace,
+            )?
+        } else {
+            docker_build(
+                &staged,
+                &results,
+                Some(&options.registry_cache),
+                &image_id,
+                &user,
+            )?
+        };
         let elapsed = started.elapsed().as_secs_f64();
         let lockfile = results.join("Cargo.lock");
+        if let Some(before) = &strict_lock {
+            if fs::read(&lockfile)? != *before {
+                return Err(VerifiedRustError::Unsafe(
+                    "strict dependency closure changed during verification".into(),
+                ));
+            }
+            let after = crate::registry_provenance::verify_lock_closure(
+                &lockfile,
+                &options.registry_cache,
+                &layout.local_names,
+                options.strict_closure_pins.as_ref().unwrap(),
+                options
+                    .strict_git_cache
+                    .as_deref()
+                    .zip(git_metadata.as_ref())
+                    .map(|(cache, meta)| (cache, &options.strict_git_pins, meta)),
+            )?;
+            if Some(&after) != closure.as_ref() {
+                return Err(VerifiedRustError::Unsafe(
+                    "strict dependency closure changed after verification".into(),
+                ));
+            }
+        }
         let locked_checksum =
             locked_registry_checksum(&lockfile, &options.package, &options.version)?;
+        if let Some(expected) = options.expected_archive_sha256.as_deref() {
+            if locked_checksum != expected
+                || Some(crate::registry_provenance::verify_archive(
+                    &options.registry_cache,
+                    &options.package,
+                    &options.version,
+                    expected,
+                )?) != archive_files
+            {
+                return Err(VerifiedRustError::Unsafe(
+                    "reviewed archive / Cargo lock checksum mismatch".into(),
+                ));
+            }
+        }
+        // Cargo's resolved lock graph is preserved as structured evidence,
+        // not inferred from source names or a shallow cargo tree listing.
+        let lock_meta = fs::metadata(&lockfile)?;
+        if lock_meta.len() > 4 * 1024 * 1024 {
+            return Err(VerifiedRustError::Unsafe(
+                "resolved lock graph exceeds 4 MiB".into(),
+            ));
+        }
+        let resolved_lock: toml::Value = toml::from_str(&fs::read_to_string(&lockfile)?)
+            .map_err(|err| VerifiedRustError::Toml(err.to_string()))?;
+        let packages = resolved_lock
+            .get("package")
+            .and_then(toml::Value::as_array)
+            .ok_or_else(|| {
+                VerifiedRustError::Dependency("missing resolved package graph".into())
+            })?;
         fs::copy(&lockfile, staged.join("Cargo.lock"))?;
+        fs::write(
+            staged.join("composer-cargo-lock-graph.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "source": "Cargo.lock produced by offline Cargo verification",
+                "package_count": packages.len(),
+                "packages": packages,
+                "limitations": "Lockfile includes resolved packages, not proof of target-specific active features or freestanding no_std support."
+            }))?,
+        )?;
         let evidence = serde_json::json!({
             "schema_version": 1,
             "mode": "reuse_published_third_party_crate",
             "package": options.package,
             "pinned_version": options.version,
             "registry_checksum": locked_checksum,
+            "reviewed_archive_verified": archive_files.is_some(),
+            "strict_registry_closure": closure,
+            "workspace_all_targets": layout.is_workspace,
+            "target_member": options.target_member,
+            "reviewed_archive_files_matched": archive_files,
+            "cargo_lock_graph": "composer-cargo-lock-graph.json",
             "public_symbol": options.public_symbol,
             "target_alias": options.target_alias,
             "dependency_alias": options.dependency_alias,
+            "default_features_disabled": options.disable_default_features,
+            "macro_contract": options.macro_contract,
             "target_signature": options.target_signature,
-            "adapter_kind": if string_adapter.is_some() { "borrow_owned_strings_as_str" } else { "direct_reexport" },
+            "adapter_kind": if string_adapter.is_some() { "compiler_checked_explicit_signature" } else { "direct_reexport" },
             "contract_test": options.contract_test,
             "upstream_repository_claimed": options.upstream_repository,
             "upstream_commit_claimed": options.upstream_commit,
@@ -443,6 +634,7 @@ pub fn verify_upstream_crate(
             target_alias: options.target_alias.clone(),
             target_signature: options.target_signature.clone(),
             registry_checksum: locked_checksum,
+            reviewed_archive_verified: archive_files.is_some(),
             upstream_repository: options.upstream_repository.clone(),
             upstream_commit_claimed: options.upstream_commit.clone(),
             provenance_commit_matched_to_registry_artifact: false,
@@ -499,6 +691,13 @@ mod tests {
             public_symbol: "deunicode".into(),
             target_alias: "transliterate".into(),
             dependency_alias: None,
+            expected_archive_sha256: None,
+            strict_closure_pins: None,
+            target_member: None,
+            strict_git_cache: None,
+            strict_git_pins: Default::default(),
+            disable_default_features: false,
+            macro_contract: false,
             target_signature: Some("transliterate(String)->String".into()),
             contract_test: PathBuf::from("tests/contract.rs"),
             registry_cache: PathBuf::from("registry"),
@@ -514,7 +713,6 @@ mod tests {
             "different(String)->String",
             "transliterate(Vec<u8>)->String",
             "transliterate(String)->&str",
-            "transliterate()->String",
         ] {
             let proposal = UpstreamCrateOptions {
                 target_signature: Some(invalid.into()),
@@ -525,6 +723,16 @@ mod tests {
                 "{invalid}"
             );
         }
+        let typed = UpstreamCrateOptions {
+            target_signature: Some("transliterate(&str)->String".into()),
+            ..options.clone()
+        };
+        assert!(
+            reviewed_owned_string_adapter(&typed)
+                .unwrap()
+                .unwrap()
+                .contains("deunicode::deunicode(arg0)")
+        );
         let unchanged = UpstreamCrateOptions {
             target_signature: None,
             ..options
@@ -542,6 +750,13 @@ mod tests {
             public_symbol: "jaro".into(),
             target_alias: "ported_jaro".into(),
             dependency_alias: None,
+            expected_archive_sha256: None,
+            strict_closure_pins: None,
+            target_member: None,
+            strict_git_cache: None,
+            strict_git_pins: Default::default(),
+            disable_default_features: false,
+            macro_contract: false,
             target_signature: None,
             contract_test: PathBuf::from("tests/contract.rs"),
             registry_cache: PathBuf::from("cache"),

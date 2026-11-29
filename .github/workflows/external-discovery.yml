@@ -8,6 +8,8 @@ on:
     paths:
       - .github/workflows/external-discovery.yml
       - tests/test_external_discovery_public.py
+      - tests/test_query_discovery_public.py
+      - tests/test_extended_api_public.py
       - crates/integration/**
       - apps/cli/**
 
@@ -27,6 +29,10 @@ jobs:
         run: bash scripts/prefetch-pinned-rust-verifier.sh
       - name: Discover external repos and verify real functionality in unrelated public target
         run: python3 -u tests/test_external_discovery_public.py
+      - name: Discover from a capability query without specifying an upstream function
+        run: python3 -u tests/test_query_discovery_public.py
+      - name: Verify reviewed generic and macro APIs with preserved no_std configuration
+        run: python3 -u tests/test_extended_api_public.py
   cargo-discovery:
     runs-on: ubuntu-latest
     timeout-minutes: 15

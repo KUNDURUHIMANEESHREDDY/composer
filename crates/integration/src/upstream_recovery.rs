@@ -39,6 +39,14 @@ pub struct UpstreamRecoveryOptions {
     pub contract_test: PathBuf,
     pub registry_cache: PathBuf,
     pub candidates: Vec<UpstreamRecoveryCandidate>,
+    pub reviewed_archive_pins: Option<std::collections::BTreeMap<String, String>>,
+    pub strict_closure: bool,
+    pub target_member: Option<String>,
+    pub strict_git_cache: Option<PathBuf>,
+    pub strict_git_pins: std::collections::BTreeMap<String, String>,
+    pub disable_default_features: bool,
+    pub macro_contract: bool,
+    pub target_signature: Option<String>,
     pub license_reviewed: bool,
 }
 
@@ -138,17 +146,59 @@ fn registry_versions(cache: &Path, package: &str) -> Result<Vec<Version>, Verifi
     Ok(versions)
 }
 
-fn existing_direct_dependency(target: &Path, package: &str) -> Result<bool, VerifiedRustError> {
+fn existing_dependency_keys(target: &Path) -> Result<BTreeSet<String>, VerifiedRustError> {
     let cargo: toml::Value = toml::from_str(&fs::read_to_string(target.join("Cargo.toml"))?)
         .map_err(|err| VerifiedRustError::Toml(err.to_string()))?;
-    Ok(["dependencies", "build-dependencies", "dev-dependencies"]
-        .iter()
-        .any(|key| {
-            cargo
-                .get(*key)
-                .and_then(toml::Value::as_table)
-                .is_some_and(|table| table.contains_key(package))
-        }))
+    let mut keys = BTreeSet::new();
+    for group in ["dependencies", "build-dependencies", "dev-dependencies"] {
+        if let Some(table) = cargo.get(group).and_then(toml::Value::as_table) {
+            keys.extend(table.keys().cloned());
+        }
+    }
+    Ok(keys)
+}
+
+/// Preserve every existing dependency key, including namespaced aliases.
+/// A collision with composer_<package> is not a reason to abandon a valid
+/// upstream candidate: choose a bounded, deterministic unused alias.
+fn isolation_alias(
+    package: &str,
+    existing: &BTreeSet<String>,
+) -> Result<Option<String>, VerifiedRustError> {
+    if !existing.contains(package) {
+        return Ok(None);
+    }
+    let prefix = format!("composer_{}", package.replace('-', "_"));
+    for index in 0..=MAX_ATTEMPTS {
+        let suffix = if index == 0 {
+            String::new()
+        } else {
+            format!("_{}", index + 1)
+        };
+        let stem = prefix.chars().take(64 - suffix.len()).collect::<String>();
+        let alias = format!("{stem}{suffix}");
+        if alias != package && !existing.contains(&alias) {
+            return Ok(Some(alias));
+        }
+    }
+    Err(VerifiedRustError::Dependency(
+        "no free namespaced Cargo dependency alias within recovery limit".into(),
+    ))
+}
+
+/// Give each independently reviewed source one chance before retrying older
+/// versions of a source. This avoids starving later sources under the global
+/// bounded attempt budget.
+fn fair_version_schedule(plans: &[Vec<Version>]) -> Vec<(usize, Version)> {
+    let mut schedule = Vec::new();
+    for version_index in 0..MAX_VERSIONS_PER_CANDIDATE {
+        for (candidate_index, versions) in plans.iter().enumerate() {
+            if let Some(version) = versions.get(version_index) {
+                schedule.push((candidate_index, version.clone()));
+            }
+        }
+    }
+    schedule
 }
 
 fn short_error(err: &VerifiedRustError) -> String {
@@ -158,7 +208,50 @@ fn short_error(err: &VerifiedRustError) -> String {
         VerifiedRustError::Unsafe(_) => "safety_gate",
         _ => "integration_gate",
     };
-    let summary = err.to_string().chars().take(360).collect::<String>();
+    let raw = err.to_string();
+    // Prefer the actual failure evidence over a prefix that may contain
+    // successful tests from earlier test binaries. Logs are untrusted text;
+    // these labels describe observed output, never authorize publication.
+    if let VerifiedRustError::Docker(message) = err {
+        if let Some(line) = message
+            .lines()
+            .find(|line| line.trim_start().starts_with("test result: FAILED."))
+        {
+            let diagnostic = raw
+                .lines()
+                .find(|line| {
+                    line.contains("assertion failed")
+                        || line.contains("assertion `left == right` failed")
+                })
+                .unwrap_or("");
+            return format!(
+                "{kind}: behavioral_failure_reported: {} | {}",
+                line.chars().take(180).collect::<String>(),
+                diagnostic.chars().take(160).collect::<String>()
+            );
+        }
+        if let Some(line) = message
+            .lines()
+            .find(|line| line.trim_start().starts_with("error[E"))
+            .or_else(|| {
+                message.lines().find(|line| {
+                    let line = line.trim_start();
+                    line.starts_with("error: ") && !line.starts_with("error: could not compile")
+                })
+            })
+            .or_else(|| {
+                message
+                    .lines()
+                    .find(|line| line.starts_with("error: could not compile"))
+            })
+        {
+            return format!(
+                "{kind}: compilation_failure_reported: {}",
+                line.chars().take(300).collect::<String>()
+            );
+        }
+    }
+    let summary = raw.chars().take(360).collect::<String>();
     format!("{kind}: {summary}")
 }
 
@@ -227,91 +320,120 @@ pub fn recover_upstream_crate(
     }
     // Fail early for invalid target-owned contracts, rather than classifying
     // them as unsuccessful implementations during candidate fallback.
-    crate::reviewed::validate_contract_test(
+    let layout = crate::strict_workspace::StrictWorkspace::load(
         &original,
+        options.target_member.as_deref(),
+    )?;
+    crate::reviewed::validate_contract_test_kind(
+        &layout.target_dir,
         &options.contract_test,
         &options.target_alias,
+        options.macro_contract,
     )?;
 
+    let existing_keys = existing_dependency_keys(&layout.target_dir)?;
     let mut attempts = Vec::new();
-    for candidate in &options.candidates {
+    let mut version_plans = vec![Vec::new(); options.candidates.len()];
+    for (index, candidate) in options.candidates.iter().enumerate() {
+        match version_plan(options, candidate) {
+            Ok(versions) => version_plans[index] = versions,
+            Err(err) => attempts.push(UpstreamRecoveryAttempt {
+                package: candidate.package.clone(),
+                version: None,
+                public_symbol: candidate.public_symbol.clone(),
+                isolated_dependency: false,
+                status: "unavailable_or_invalid_candidate".into(),
+                explanation: short_error(&err),
+            }),
+        }
+    }
+
+    for (candidate_index, version) in fair_version_schedule(&version_plans) {
         if attempts.len() >= MAX_ATTEMPTS {
             break;
         }
-        let versions = match version_plan(options, candidate) {
-            Ok(versions) => versions,
-            Err(err) => {
+        let candidate = &options.candidates[candidate_index];
+        let expected_archive_sha256 = match &options.reviewed_archive_pins {
+            None => None,
+            Some(pins) => Some(
+                pins.get(&format!("{}@{}", candidate.package, version))
+                    .cloned()
+                    .ok_or_else(|| {
+                        VerifiedRustError::Unsafe("missing mandatory reviewed archive pin".into())
+                    })?,
+            ),
+        };
+        let alias = isolation_alias(&candidate.package, &existing_keys)?;
+        let conflict = alias.is_some();
+        let scratch = parent.join(format!(".composer-recovery-{}.tmp", Uuid::new_v4()));
+        let result = verify_upstream_crate(&UpstreamCrateOptions {
+            target_root: original.clone(),
+            output_root: scratch.clone(),
+            package: candidate.package.clone(),
+            version: version.to_string(),
+            public_symbol: candidate.public_symbol.clone(),
+            target_alias: options.target_alias.clone(),
+            dependency_alias: alias.clone(),
+            expected_archive_sha256,
+            strict_closure_pins: if options.strict_closure {
+                Some(options.reviewed_archive_pins.clone().ok_or_else(|| {
+                    VerifiedRustError::Unsafe("strict closure requires review pins".into())
+                })?)
+            } else {
+                None
+            },
+            target_member: options.target_member.clone(),
+            strict_git_cache: options.strict_git_cache.clone(),
+            strict_git_pins: options.strict_git_pins.clone(),
+            disable_default_features: options.disable_default_features,
+            macro_contract: options.macro_contract,
+            target_signature: options.target_signature.clone(),
+            contract_test: options.contract_test.clone(),
+            registry_cache: options.registry_cache.clone(),
+            upstream_repository: candidate.upstream_repository.clone(),
+            upstream_commit: candidate.upstream_commit.clone(),
+            license_reviewed: true,
+        });
+        match result {
+            Ok(verified) => {
                 attempts.push(UpstreamRecoveryAttempt {
                     package: candidate.package.clone(),
-                    version: None,
+                    version: Some(version.to_string()),
                     public_symbol: candidate.public_symbol.clone(),
-                    isolated_dependency: false,
-                    status: "unavailable_or_invalid_candidate".into(),
-                    explanation: short_error(&err),
+                    isolated_dependency: conflict,
+                    status: "verified".into(),
+                    explanation:
+                        "Independent target tests and Cargo lockfile verified in offline Docker"
+                            .into(),
                 });
-                continue;
-            }
-        };
-        let conflict = existing_direct_dependency(&original, &candidate.package)?;
-        for version in versions {
-            if attempts.len() >= MAX_ATTEMPTS {
-                break;
-            }
-            let alias =
-                conflict.then(|| format!("composer_{}", candidate.package.replace('-', "_")));
-            let scratch = parent.join(format!(".composer-recovery-{}.tmp", Uuid::new_v4()));
-            let result = verify_upstream_crate(&UpstreamCrateOptions {
-                target_root: original.clone(),
-                output_root: scratch.clone(),
-                package: candidate.package.clone(),
-                version: version.to_string(),
-                public_symbol: candidate.public_symbol.clone(),
-                target_alias: options.target_alias.clone(),
-                dependency_alias: alias.clone(),
-                target_signature: None,
-                contract_test: options.contract_test.clone(),
-                registry_cache: options.registry_cache.clone(),
-                upstream_repository: candidate.upstream_repository.clone(),
-                upstream_commit: candidate.upstream_commit.clone(),
-                license_reviewed: true,
-            });
-            match result {
-                Ok(verified) => {
-                    attempts.push(UpstreamRecoveryAttempt {
-                        package: candidate.package.clone(),
-                        version: Some(version.to_string()),
-                        public_symbol: candidate.public_symbol.clone(),
-                        isolated_dependency: conflict,
-                        status: "verified".into(),
-                        explanation:
-                            "Independent target tests and Cargo lockfile verified in offline Docker"
-                                .into(),
-                    });
-                    let proof_path = scratch.join(RECOVERY_EVIDENCE);
-                    let proof = serde_json::json!({
-                        "schema_version": 1,
-                        "selected_package": candidate.package,
-                        "selected_version": version.to_string(),
-                        "selected_symbol": candidate.public_symbol,
-                        "isolated_dependency": conflict,
-                        "registry_checksum": verified.registry_checksum,
-                        "attempts": attempts,
-                        "network_disabled": true,
-                        "target_unchanged": true,
-                        "source_repository_claimed": candidate.upstream_repository,
-                        "source_commit_claimed": candidate.upstream_commit,
-                        "provenance_commit_matched_to_registry_artifact": false,
-                        "tests_passed": true,
-                    });
-                    if let Err(err) = fs::write(&proof_path, serde_json::to_vec_pretty(&proof)?) {
-                        let _ = fs::remove_dir_all(&scratch);
-                        return Err(err.into());
-                    }
-                    if let Err(err) = fs::rename(&scratch, &final_output) {
-                        let _ = fs::remove_dir_all(&scratch);
-                        return Err(err.into());
-                    }
-                    return Ok(UpstreamRecoveryResult {
+                let proof_path = scratch.join(RECOVERY_EVIDENCE);
+                let proof = serde_json::json!({
+                    "schema_version": 1,
+                    "selected_package": candidate.package,
+                    "selected_version": version.to_string(),
+                    "selected_symbol": candidate.public_symbol,
+                    "isolated_dependency": conflict,
+                    "default_features_disabled": options.disable_default_features,
+                    "macro_contract": options.macro_contract,
+                    "registry_checksum": verified.registry_checksum,
+                    "reviewed_archive_verified": verified.reviewed_archive_verified,
+                    "attempts": attempts,
+                    "network_disabled": true,
+                    "target_unchanged": true,
+                    "source_repository_claimed": candidate.upstream_repository,
+                    "source_commit_claimed": candidate.upstream_commit,
+                    "provenance_commit_matched_to_registry_artifact": false,
+                    "tests_passed": true,
+                });
+                if let Err(err) = fs::write(&proof_path, serde_json::to_vec_pretty(&proof)?) {
+                    let _ = fs::remove_dir_all(&scratch);
+                    return Err(err.into());
+                }
+                if let Err(err) = fs::rename(&scratch, &final_output) {
+                    let _ = fs::remove_dir_all(&scratch);
+                    return Err(err.into());
+                }
+                return Ok(UpstreamRecoveryResult {
                         completed: true,
                         output_root: Some(final_output.clone()),
                         selected_package: Some(candidate.package.clone()),
@@ -323,20 +445,19 @@ pub fn recover_upstream_crate(
                         evidence_path: Some(final_output.join(RECOVERY_EVIDENCE)),
                         limitation: "Candidates require independent review; no online repository discovery or provenance matching. Docker is not VM isolation.".into(),
                     });
-                }
-                Err(err) => {
-                    // verify_upstream_crate publishes scratch only after tests
-                    // pass. Defend against partial artifacts anyway.
-                    let _ = fs::remove_dir_all(&scratch);
-                    attempts.push(UpstreamRecoveryAttempt {
-                        package: candidate.package.clone(),
-                        version: Some(version.to_string()),
-                        public_symbol: candidate.public_symbol.clone(),
-                        isolated_dependency: conflict,
-                        status: "rejected".into(),
-                        explanation: short_error(&err),
-                    });
-                }
+            }
+            Err(err) => {
+                // verify_upstream_crate publishes scratch only after tests
+                // pass. Defend against partial artifacts anyway.
+                let _ = fs::remove_dir_all(&scratch);
+                attempts.push(UpstreamRecoveryAttempt {
+                    package: candidate.package.clone(),
+                    version: Some(version.to_string()),
+                    public_symbol: candidate.public_symbol.clone(),
+                    isolated_dependency: conflict,
+                    status: "rejected".into(),
+                    explanation: short_error(&err),
+                });
             }
         }
     }
@@ -357,6 +478,29 @@ pub fn recover_upstream_crate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejection_summary_preserves_reported_failure_not_prior_success() {
+        let noisy = format!(
+            "{}\ntest result: FAILED. 0 passed; 1 failed\nassertion failed: expected behavior",
+            "prior test passed\n".repeat(60)
+        );
+        let result = short_error(&VerifiedRustError::Docker(noisy));
+        assert!(result.contains("behavioral_failure_reported"));
+        assert!(result.contains("assertion failed"));
+        assert!(
+            short_error(&VerifiedRustError::Docker(
+                "error[E0277]: trait bound not satisfied".into()
+            ))
+            .contains("compilation_failure_reported")
+        );
+        assert!(
+            !short_error(&VerifiedRustError::Docker(
+                "container could not start".into()
+            ))
+            .contains("behavioral_failure_reported")
+        );
+    }
 
     #[test]
     fn resolves_newest_cached_stable_version_and_semver_range() {
@@ -398,6 +542,70 @@ mod tests {
     }
 
     #[test]
+    fn bounded_recovery_gives_independent_candidates_a_fair_chance() {
+        let plans = (0..MAX_CANDIDATES)
+            .map(|_| {
+                ["1.3.0", "1.2.0", "1.1.0"]
+                    .iter()
+                    .map(|v| Version::parse(v).unwrap())
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let schedule = fair_version_schedule(&plans);
+        assert_eq!(schedule.len(), MAX_CANDIDATES * MAX_VERSIONS_PER_CANDIDATE);
+        let first_ten = schedule
+            .iter()
+            .take(MAX_ATTEMPTS)
+            .map(|(index, _)| *index)
+            .collect::<Vec<_>>();
+        assert_eq!(first_ten, vec![0, 1, 2, 3, 4, 0, 1, 2, 3, 4]);
+        assert_eq!(schedule[0].1, Version::parse("1.3.0").unwrap());
+        assert_eq!(schedule[5].1, Version::parse("1.2.0").unwrap());
+
+        let sparse = vec![
+            vec![],
+            vec![Version::parse("1.0.0").unwrap()],
+            vec![
+                Version::parse("2.0.0").unwrap(),
+                Version::parse("1.0.0").unwrap(),
+            ],
+        ];
+        assert_eq!(
+            fair_version_schedule(&sparse)
+                .iter()
+                .map(|(index, _)| *index)
+                .collect::<Vec<_>>(),
+            vec![1, 2, 2]
+        );
+    }
+
+    #[test]
+    fn dependency_isolation_preserves_existing_renamed_dependencies() {
+        let base = std::env::temp_dir().join(format!("composer-alias-{}", Uuid::new_v4()));
+        fs::create_dir_all(&base).unwrap();
+        fs::write(
+            base.join("Cargo.toml"),
+            "[package]\nname = \"target\"\nversion = \"0.1.0\"\n             [dependencies]\nstrsim = \"=0.10.0\"\ncomposer_strsim = \"=0.9.0\"\n             [dev-dependencies]\ncomposer_strsim_2 = \"=0.8.0\"\n",
+        )
+        .unwrap();
+        let keys = existing_dependency_keys(&base).unwrap();
+        assert_eq!(
+            isolation_alias("strsim", &keys).unwrap(),
+            Some("composer_strsim_3".into())
+        );
+        assert_eq!(isolation_alias("textdistance", &keys).unwrap(), None);
+        assert!(keys.contains("composer_strsim_2"));
+        fs::remove_dir_all(base).unwrap();
+
+        let long_package = "a".repeat(64);
+        let mut keys = BTreeSet::new();
+        keys.insert(long_package.clone());
+        let alias = isolation_alias(&long_package, &keys).unwrap().unwrap();
+        assert!(alias.starts_with("composer_"));
+        assert!(alias.len() <= 64);
+    }
+
+    #[test]
     fn never_runs_unreviewed_recovery_or_accepts_unbounded_candidates() {
         let options = UpstreamRecoveryOptions {
             target_root: PathBuf::from("not-present"),
@@ -406,6 +614,14 @@ mod tests {
             contract_test: PathBuf::from("tests/external_contract.rs"),
             registry_cache: PathBuf::from("missing"),
             candidates: vec![],
+            reviewed_archive_pins: None,
+            strict_closure: false,
+            target_member: None,
+            strict_git_cache: None,
+            strict_git_pins: Default::default(),
+            disable_default_features: false,
+            macro_contract: false,
+            target_signature: None,
             license_reviewed: false,
         };
         assert!(matches!(

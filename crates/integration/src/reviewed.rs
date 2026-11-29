@@ -68,6 +68,15 @@ pub(crate) fn validate_contract_test(
     test: &Path,
     function: &str,
 ) -> Result<(), VerifiedRustError> {
+    validate_contract_test_kind(target, test, function, false)
+}
+
+pub(crate) fn validate_contract_test_kind(
+    target: &Path,
+    test: &Path,
+    function: &str,
+    macro_contract: bool,
+) -> Result<(), VerifiedRustError> {
     let components = test.components().collect::<Vec<_>>();
     let valid = matches!(
         components.as_slice(),
@@ -83,42 +92,40 @@ pub(crate) fn validate_contract_test(
     // accept a test file that the verification command may never execute.
     let cargo: toml::Value = toml::from_str(&fs::read_to_string(target.join("Cargo.toml"))?)
         .map_err(|err| VerifiedRustError::Toml(err.to_string()))?;
-    if cargo
+    let autotests_disabled = cargo
         .get("package")
         .and_then(|package| package.get("autotests"))
         .and_then(toml::Value::as_bool)
-        == Some(false)
-    {
-        // Cargo will run explicitly declared [[test]] targets even when
-        // automatic test discovery is off. Demand an exact registration;
-        // never accept merely dropping a .rs file in tests/.
+        == Some(false);
+    // When tests are explicitly configured, require exactly one unskippable
+    // registration for this contract. A matching name alone is insufficient:
+    // Cargo may point that name to a different file, gate it behind features,
+    // turn off the harness, or mark the target as not tested.
+    let explicit_tests = cargo.get("test");
+    if autotests_disabled || explicit_tests.is_some() {
         let contract_name = test.file_stem().and_then(|s| s.to_str());
         let contract_path = test.to_str().map(|s| s.replace('\\', "/"));
-        let declared = cargo
-            .get("test")
+        let declared = explicit_tests
             .and_then(toml::Value::as_array)
             .is_some_and(|targets| {
-                targets.iter().any(|entry| {
-                    entry.get("name").and_then(toml::Value::as_str) == contract_name
-                        && entry.get("path").and_then(toml::Value::as_str)
-                            == contract_path.as_deref()
-                        && entry.get("harness").and_then(toml::Value::as_bool) != Some(false)
-                })
+                targets
+                    .iter()
+                    .filter(|entry| {
+                        entry.get("name").and_then(toml::Value::as_str) == contract_name
+                            && entry.get("path").and_then(toml::Value::as_str)
+                                == contract_path.as_deref()
+                            && entry.get("harness").and_then(toml::Value::as_bool) != Some(false)
+                            && entry.get("test").and_then(toml::Value::as_bool) != Some(false)
+                            && entry.get("required-features").is_none()
+                    })
+                    .count()
+                    == 1
             });
         if !declared {
             return Err(VerifiedRustError::Unsafe(
-                "autotests=false requires an exact explicit [[test]] registration for the contract"
-                    .into(),
+                "contract requires one exact, enabled Cargo [[test]] registration".into(),
             ));
         }
-    }
-    // Explicit [[test]] targets can disable the harness, point to a different
-    // file or be skipped by required-features. Fail closed rather than merely
-    // compiling a test file that Cargo never runs.
-    if cargo.get("test").is_some() {
-        return Err(VerifiedRustError::Unsafe(
-            "explicit Cargo [[test]] configuration requires independent test-runner review".into(),
-        ));
     }
     let test_dir = target.join("tests");
     let dir = fs::symlink_metadata(&test_dir)?;
@@ -179,7 +186,7 @@ pub(crate) fn validate_contract_test(
             && attrs.iter().any(|a| a == "#[test]")
             && item
                 .child_by_field_name("body")
-                .is_some_and(|body| has_target_assertion(body, &code, function))
+                .is_some_and(|body| has_target_assertion(body, &code, function, macro_contract))
         {
             valid_test = true;
         }
@@ -224,7 +231,12 @@ fn contains_disabling_attributes(node: tree_sitter::Node<'_>, code: &str) -> boo
 // name nested in stringify!, a closure that never executes, or another macro
 // must not make a vacuous assertion look like a behavioral contract. This
 // deliberately rejects more complex expressions pending manual review.
-fn has_target_assertion(node: tree_sitter::Node<'_>, code: &str, function: &str) -> bool {
+fn has_target_assertion(
+    node: tree_sitter::Node<'_>,
+    code: &str,
+    function: &str,
+    macro_contract: bool,
+) -> bool {
     // A nested assertion may never execute (uncalled helper, conditional
     // branch or empty loop). Demand at least one simple unconditional
     // assertion instead; more complex test structure needs manual review.
@@ -258,9 +270,14 @@ fn has_target_assertion(node: tree_sitter::Node<'_>, code: &str, function: &str)
                     .chars()
                     .filter(|c| !c.is_whitespace())
                     .collect::<String>();
-                if (compact.starts_with(&format!("{function}("))
-                    || compact.starts_with(&format!("crate::{function}(")))
-                    && compact.matches(&format!("{function}(")).count() == 1
+                let invocation = if macro_contract {
+                    format!("{function}!(")
+                } else {
+                    format!("{function}(")
+                };
+                if (compact.starts_with(&invocation)
+                    || compact.starts_with(&format!("crate::{invocation}")))
+                    && compact.matches(&invocation).count() == 1
                 {
                     return true;
                 }
@@ -269,7 +286,7 @@ fn has_target_assertion(node: tree_sitter::Node<'_>, code: &str, function: &str)
     }
     let mut cursor = node.walk();
     node.named_children(&mut cursor)
-        .any(|child| has_target_assertion(child, code, function))
+        .any(|child| has_target_assertion(child, code, function, macro_contract))
 }
 
 /// Replace ONLY the body of a plain top-level public function that is still
@@ -434,6 +451,32 @@ mod tests {
     }
 
     #[test]
+    fn second_public_target_contract_admits_actual_oracle_and_refuses_loop_only() {
+        // Parse the actual CI fixture, not a separate approximation.
+        let harness = include_str!("../../../tests/test_second_target_git_reuse.py");
+        let oracle = harness
+            .split("CONTRACT_SOURCE = \"\"\"")
+            .nth(1)
+            .and_then(|rest| rest.split("\"\"\"").next())
+            .expect("second-target Python fixture must contain its oracle");
+        let root =
+            std::env::temp_dir().join(format!("composer-second-contract-{}", Uuid::new_v4()));
+        fs::create_dir_all(root.join("tests")).unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname='demo'\nversion='0.1.0'\n",
+        )
+        .unwrap();
+        let test = Path::new("tests/composer_second_target_totient.rs");
+        fs::write(root.join(test), oracle).unwrap();
+        assert!(validate_contract_test(&root, test, "ported_totient").is_ok());
+        assert!(validate_contract_test(&root, test, "different_api").is_err());
+        fs::write(root.join(test), "#[test] fn check() { for (n, expected) in [(1, 1), (36, 12)] { assert_eq!(ported_totient(n), expected); } }").unwrap();
+        assert!(validate_contract_test(&root, test, "ported_totient").is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn rejects_contract_spoofing_and_nonexecuting_attributes() {
         let root = std::env::temp_dir().join(format!("composer-contract-ast-{}", Uuid::new_v4()));
         fs::create_dir_all(root.join("tests")).unwrap();
@@ -488,6 +531,36 @@ mod tests {
     }
 
     #[test]
+    fn macro_contract_requires_direct_unconditional_invocation() {
+        let root =
+            std::env::temp_dir().join(format!("composer-macro-contract-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(root.join("tests")).unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname='test-fixture'\nversion='0.1.0'\n",
+        )
+        .unwrap();
+        let test = Path::new("tests/contract.rs");
+        let good = r#"#[test] fn check() { assert_eq!(ported!("ab"), [171u8]); }"#;
+        fs::write(root.join(test), good).unwrap();
+        assert!(validate_contract_test_kind(&root, test, "ported", true).is_ok());
+        assert!(validate_contract_test(&root, test, "ported").is_err());
+        for bad in [
+            r#"#[test] fn check() { assert_eq!(stringify!(ported!("ab")), "ported"); }"#,
+            r#"#[test] fn check() { assert_eq!(ported!("ab"), ported!("ab")); }"#,
+            r#"#[test] fn check() { if false { assert_eq!(ported!("ab"), [171u8]); } }"#,
+            r#"#[test] fn check() { assert_eq!("ported!()", "ported!()"); }"#,
+        ] {
+            fs::write(root.join(test), bad).unwrap();
+            assert!(
+                validate_contract_test_kind(&root, test, "ported", true).is_err(),
+                "{bad}"
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn refuses_invalid_contract_file_paths_and_ignored_tests() {
         let root = std::env::temp_dir().join(format!("composer-contract-{}", Uuid::new_v4()));
         fs::create_dir_all(root.join("tests")).unwrap();
@@ -514,7 +587,9 @@ mod tests {
         fs::write(root.join("Cargo.toml"), original_manifest.clone()).unwrap();
         for explicit in [
             "[[test]]\nname='contract'\npath='tests/contract.rs'\nharness=false\n",
+            "[[test]]\nname='contract'\npath='tests/contract.rs'\ntest=false\n",
             "[[test]]\nname='contract'\npath='tests/contract.rs'\nrequired-features=['optional']\n",
+            "[[test]]\nname='contract'\npath='tests/contract.rs'\n[[test]]\nname='contract'\npath='tests/contract.rs'\n",
             "[[test]]\nname='unrelated'\npath='tests/unrelated.rs'\n",
         ] {
             fs::write(

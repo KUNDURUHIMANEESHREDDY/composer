@@ -118,6 +118,7 @@ pub fn analyze_repository(repository_root: &Path) -> Result<RepositoryGraph, Ana
                 &source_file,
                 language,
                 &import.target,
+                &import.inline_modules,
                 &source_file_set,
                 &go_modules,
             );
@@ -353,6 +354,7 @@ fn resolve_import(
     source_file: &Path,
     language: SourceLanguage,
     target: &str,
+    inline_modules: &[String],
     source_files: &HashSet<PathBuf>,
     go_modules: &[GoModule],
 ) -> (ImportResolution, Vec<PathBuf>) {
@@ -361,6 +363,7 @@ fn resolve_import(
         source_file,
         language,
         target,
+        inline_modules,
         go_modules,
         source_files,
     );
@@ -385,6 +388,7 @@ fn import_candidates(
     source_file: &Path,
     language: SourceLanguage,
     target: &str,
+    inline_modules: &[String],
     go_modules: &[GoModule],
     source_files: &HashSet<PathBuf>,
 ) -> Vec<PathBuf> {
@@ -393,7 +397,9 @@ fn import_candidates(
             javascript_candidates(source_file, target)
         }
         SourceLanguage::Python => python_candidates(root, source_file, target),
-        SourceLanguage::Rust => rust_candidates(root, source_file, target),
+        SourceLanguage::Rust => {
+            rust_candidates(root, source_file, target, inline_modules, source_files)
+        }
         SourceLanguage::Go => go_candidates(target, go_modules, source_files),
     }
 }
@@ -463,7 +469,13 @@ fn python_candidates(root: &Path, source_file: &Path, target: &str) -> Vec<PathB
         .collect()
 }
 
-fn rust_candidates(root: &Path, source_file: &Path, target: &str) -> Vec<PathBuf> {
+fn rust_candidates(
+    root: &Path,
+    source_file: &Path,
+    target: &str,
+    inline_modules: &[String],
+    source_files: &HashSet<PathBuf>,
+) -> Vec<PathBuf> {
     let cleaned = target
         .trim()
         .trim_end_matches(';')
@@ -473,57 +485,52 @@ fn rust_candidates(root: &Path, source_file: &Path, target: &str) -> Vec<PathBuf
         .trim()
         .trim_end_matches("::");
 
-    // A bare "mod name" is resolved in the declaring module's directory.
-    // In foo.rs, Rust loads foo/name.rs (or foo/name/mod.rs), not
-    // the sibling name.rs. In mod.rs, lib.rs, and main.rs it loads siblings.
+    // Resolve paths from Rust's logical module directory, not just the
+    // declaring file's parent. foo.rs and foo/mod.rs share foo/ as their
+    // logical module directory. Both representations are kept ambiguous
+    // if the filesystem contains conflicting module files.
+    let file_module_dir = rust_module_directory(source_file);
+    let module_dir = inline_modules
+        .iter()
+        .fold(file_module_dir.clone(), |base, name| base.join(name));
+    // The syntax parser retains the group prefix for use super::{...}.
+    let group_prefix;
+    let cleaned = if matches!(cleaned, "self" | "super" | "crate") {
+        group_prefix = format!("{cleaned}::*");
+        group_prefix.as_str()
+    } else {
+        cleaned
+    };
     if !cleaned.contains("::") {
         let mut candidates = Vec::new();
-        if let Some(parent) = source_file.parent() {
-            let stem = source_file.file_stem().and_then(|s| s.to_str());
-            let module_dir = match stem {
-                Some("lib" | "main" | "mod") | None => parent.to_path_buf(),
-                Some(stem) => parent.join(stem),
-            };
-            add_rust_module_candidates(&mut candidates, &module_dir, cleaned);
-        }
+        add_rust_module_candidates(&mut candidates, &module_dir, cleaned);
         return candidates;
     }
 
     let package_root = nearest_cargo_package_root(root, source_file);
+    let src_root = package_root.join("src");
+    let crate_fallbacks = || vec![src_root.join("lib.rs"), src_root.join("main.rs")];
     let (base, module_path, fallback_candidates) =
         if let Some(path) = cleaned.strip_prefix("crate::") {
-            (
-                package_root.join("src"),
-                path,
-                vec![
-                    package_root.join("src/lib.rs"),
-                    package_root.join("src/main.rs"),
-                ],
-            )
+            (src_root.clone(), path, crate_fallbacks())
         } else if let Some(path) = cleaned.strip_prefix("self::") {
-            (
-                source_file
-                    .parent()
-                    .unwrap_or_else(|| Path::new(""))
-                    .to_path_buf(),
-                path,
-                vec![source_file.to_path_buf()],
-            )
+            (module_dir.clone(), path, vec![source_file.to_path_buf()])
         } else if cleaned.starts_with("super::") {
-            let mut base = source_file
-                .parent()
-                .unwrap_or_else(|| Path::new(""))
-                .to_path_buf();
+            let mut base = module_dir;
             let mut rest = cleaned;
-            let mut first = true;
             while let Some(path) = rest.strip_prefix("super::") {
-                if !first && !base.pop() {
+                if base == src_root || !base.pop() || !base.starts_with(&src_root) {
                     return Vec::new();
                 }
-                first = false;
                 rest = path;
             }
-            let fallbacks = vec![base.with_extension("rs"), base.join("mod.rs")];
+            let fallbacks = if base.starts_with(&file_module_dir) {
+                vec![source_file.to_path_buf()]
+            } else if base == src_root {
+                crate_fallbacks()
+            } else {
+                vec![base.with_extension("rs"), base.join("mod.rs")]
+            };
             (base, rest, fallbacks)
         } else {
             // External crate paths are not resolved as repository-local modules.
@@ -535,29 +542,43 @@ fn rust_candidates(root: &Path, source_file: &Path, target: &str) -> Vec<PathBuf
         .filter(|segment| !segment.is_empty() && *segment != "*")
         .collect();
     if segments.is_empty() {
-        return Vec::new();
+        return fallback_candidates;
     }
 
-    // The last segment may be an item rather than a module. Try successively
-    // shorter prefixes. If none exists as a module, fall back to the parent
-    // module file containing the imported item.
-    let mut candidates = Vec::new();
+    // Prefer the longest existing module prefix. A parent mod.rs and its
+    // nested module are not competing matches for crate::parent::child::Item.
+    // If the same logical module has both physical representations, keep both
+    // so resolve_import will reject the genuine ambiguity.
     for length in (1..=segments.len()).rev() {
         let relative = segments[..length].iter().collect::<PathBuf>();
+        let mut candidates = Vec::new();
         add_rust_module_candidates(
             &mut candidates,
             &base,
             relative.as_os_str().to_string_lossy().as_ref(),
         );
+        // Compare against the exact-case analyzed inventory, not the host
+        // filesystem: Windows treats Point.rs and point.rs as the same path.
+        // Rust identifiers are case-sensitive on every target.
+        if candidates
+            .iter()
+            .cloned()
+            .filter_map(normalize_relative_candidate)
+            .any(|candidate| source_files.contains(&candidate))
+        {
+            return candidates;
+        }
     }
 
-    if !candidates
-        .iter()
-        .any(|candidate| root.join(candidate).is_file())
-    {
-        candidates.extend(fallback_candidates);
+    fallback_candidates
+}
+
+fn rust_module_directory(source_file: &Path) -> PathBuf {
+    let parent = source_file.parent().unwrap_or_else(|| Path::new(""));
+    match source_file.file_stem().and_then(|s| s.to_str()) {
+        Some("lib" | "main" | "mod") | None => parent.to_path_buf(),
+        Some(stem) => parent.join(stem),
     }
-    candidates
 }
 
 fn nearest_cargo_package_root(root: &Path, source_file: &Path) -> PathBuf {
@@ -678,6 +699,7 @@ mod tests {
             Path::new("src/main.ts"),
             SourceLanguage::TypeScript,
             "./components/button",
+            &[],
             &files,
             &[],
         );
@@ -695,6 +717,7 @@ mod tests {
             Path::new("src/main.ts"),
             SourceLanguage::TypeScript,
             "react",
+            &[],
             &files,
             &[],
         );

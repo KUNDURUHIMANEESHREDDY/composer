@@ -743,7 +743,23 @@ fn copy_tree(
                             .all(|ch| ch.is_ascii_alphanumeric() || ch == b'-' || ch == b'_')
                 })
                 && fs::metadata(&item)?.len() <= 512 * 1024;
-            if allowed || reviewed_fixture || test_fuzz_fixture || extensionless_regex_fixture {
+            let legal_notice = matches!(
+                name.to_str(),
+                Some(
+                    "LICENSE"
+                        | "LICENSE-MIT"
+                        | "LICENSE-APACHE"
+                        | "COPYING"
+                        | "NOTICE"
+                        | "COPYRIGHT"
+                )
+            );
+            if allowed
+                || legal_notice
+                || reviewed_fixture
+                || test_fuzz_fixture
+                || extensionless_regex_fixture
+            {
                 copy_regular(&item, &destination.join(name), files, bytes)?;
             }
         } else {
@@ -886,11 +902,13 @@ fn dependency_with_features(version: &str, features: &[String]) -> toml::Value {
 /// occur as crate paths/imports in that source. This is conservative lexical
 /// selection, NOT semantic resolution; the isolated Rust compiler and Cargo
 /// lockfile checks must still prove a working integration before publication.
-/// Optional features and upstream dev dependencies are not transplanted.
-fn selected_source_direct_dependencies(
+/// Only named, directly imported, bounded source dependencies are selected.
+/// Development dependencies are handled separately and remain test-only.
+fn selected_source_dependencies(
     manifest: &CapsuleManifest,
     capsule_root: &Path,
     cargo: &toml::Value,
+    section: &str,
 ) -> Result<std::collections::BTreeMap<String, String>, VerifiedRustError> {
     let sources = manifest
         .files
@@ -923,11 +941,11 @@ fn selected_source_direct_dependencies(
         source.push('\n');
     }
     let mut chosen = std::collections::BTreeMap::new();
-    let Some(table) = cargo.get("dependencies") else {
+    let Some(table) = cargo.get(section) else {
         return Ok(chosen);
     };
     let dependencies = table.as_table().ok_or_else(|| {
-        VerifiedRustError::Dependency("source [dependencies] must be a TOML table".into())
+        VerifiedRustError::Dependency(format!("source [{section}] must be a TOML table"))
     })?;
     for (name, value) in dependencies {
         let crate_name = name.replace('-', "_");
@@ -941,6 +959,22 @@ fn selected_source_direct_dependencies(
         chosen.insert(name.clone(), version);
     }
     Ok(chosen)
+}
+
+fn selected_source_direct_dependencies(
+    manifest: &CapsuleManifest,
+    capsule_root: &Path,
+    cargo: &toml::Value,
+) -> Result<std::collections::BTreeMap<String, String>, VerifiedRustError> {
+    selected_source_dependencies(manifest, capsule_root, cargo, "dependencies")
+}
+
+fn selected_source_dev_dependencies(
+    manifest: &CapsuleManifest,
+    capsule_root: &Path,
+    cargo: &toml::Value,
+) -> Result<std::collections::BTreeMap<String, String>, VerifiedRustError> {
+    selected_source_dependencies(manifest, capsule_root, cargo, "dev-dependencies")
 }
 
 /// Conservative direct-dependency adoption. No version conflicts are
@@ -967,6 +1001,15 @@ fn merge_direct_cargo_dependencies(
     let source_value: toml::Value =
         toml::from_str(&source).map_err(|err| VerifiedRustError::Toml(err.to_string()))?;
     let source_deps = selected_source_direct_dependencies(manifest, capsule_root, &source_value)?;
+    let source_dev_deps = selected_source_dev_dependencies(manifest, capsule_root, &source_value)?;
+    if source_dev_deps
+        .keys()
+        .any(|name| source_deps.contains_key(name))
+    {
+        return Err(VerifiedRustError::Dependency(
+            "a selected dependency appears in both normal and development sections".into(),
+        ));
+    }
     let target_manifest = target_root.join("Cargo.toml");
     let mut target_value: toml::Value = toml::from_str(&fs::read_to_string(&target_manifest)?)
         .map_err(|err| VerifiedRustError::Toml(err.to_string()))?;
@@ -977,6 +1020,9 @@ fn merge_direct_cargo_dependencies(
     }
     let source_table = source_value
         .get("dependencies")
+        .and_then(toml::Value::as_table);
+    let source_dev_table = source_value
+        .get("dev-dependencies")
         .and_then(toml::Value::as_table);
     let target = target_value
         .as_table_mut()
@@ -1039,6 +1085,68 @@ fn merge_direct_cargo_dependencies(
             }
         }
     }
+    // Retain the upstream test module and its real tests. Only development
+    // crates that appear in selected source are copied into the disposable
+    // target; Cargo will compile them under --all-targets, and the lockfile
+    // constraints are independently checked before publication.
+    if !source_dev_deps.is_empty() {
+        let target_dev = target
+            .entry("dev-dependencies".to_owned())
+            .or_insert_with(|| toml::Value::Table(toml::map::Map::new()))
+            .as_table_mut()
+            .ok_or_else(|| {
+                VerifiedRustError::Dependency(
+                    "target [dev-dependencies] must be a TOML table".into(),
+                )
+            })?;
+        for (name, requested) in &source_dev_deps {
+            let from_source = source_dev_table.and_then(|v| v.get(name)).ok_or_else(|| {
+                VerifiedRustError::Dependency(format!(
+                    "{name} missing from source [dev-dependencies]"
+                ))
+            })?;
+            let (_, requested_features) = parse_versioned_dependency(name, from_source)?;
+            match target_dev.get_mut(name) {
+                None => {
+                    target_dev.insert(
+                        name.clone(),
+                        dependency_with_features(requested, &requested_features),
+                    );
+                    added.push(format!("dev:{name} = {requested}"));
+                    if !requested_features.is_empty() {
+                        feature_changes.push(format!(
+                            "dev:{name}: enabled [{}]",
+                            requested_features.join(", ")
+                        ));
+                    }
+                }
+                Some(existing) => {
+                    let (retained, mut existing_features) =
+                        parse_versioned_dependency(name, existing)?;
+                    semver::VersionReq::parse(&retained).map_err(|err| {
+                        VerifiedRustError::Dependency(format!(
+                            "invalid retained target development requirement for {name}: {err}"
+                        ))
+                    })?;
+                    let newly_enabled = requested_features
+                        .iter()
+                        .filter(|feature| !existing_features.contains(feature))
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    if !newly_enabled.is_empty() {
+                        existing_features.extend(newly_enabled.iter().cloned());
+                        existing_features.sort();
+                        existing_features.dedup();
+                        *existing = dependency_with_features(&retained, &existing_features);
+                        feature_changes.push(format!(
+                            "dev:{name}: enabled [{}]",
+                            newly_enabled.join(", ")
+                        ));
+                    }
+                }
+            }
+        }
+    }
     fs::write(
         target_manifest,
         toml::to_string_pretty(&target_value)
@@ -1079,53 +1187,68 @@ fn verify_locked_source_constraints(
             VerifiedRustError::Dependency("resolved Cargo.lock has no packages".into())
         })?;
     let source_deps = selected_source_direct_dependencies(manifest, capsule_root, &source_toml)?;
+    let source_dev_deps = selected_source_dev_dependencies(manifest, capsule_root, &source_toml)?;
     let target_deps = target_toml
         .get("dependencies")
-        .and_then(toml::Value::as_table)
-        .ok_or_else(|| VerifiedRustError::Dependency("target has no [dependencies]".into()))?;
+        .and_then(toml::Value::as_table);
+    let target_dev_deps = target_toml
+        .get("dev-dependencies")
+        .and_then(toml::Value::as_table);
     let mut reconciled = Vec::new();
-    for (name, requirement) in &source_deps {
-        let requirement = requirement.as_str();
-        let parsed = semver::VersionReq::parse(requirement).map_err(|err| {
-            VerifiedRustError::Dependency(format!("bad source version {name}: {err}"))
-        })?;
-        let (retained, _) = parse_versioned_dependency(
-            name,
-            target_deps.get(name).ok_or_else(|| {
-                VerifiedRustError::Dependency(format!("target direct requirement missing: {name}"))
-            })?,
-        )?;
-        let target_req = semver::VersionReq::parse(&retained).map_err(|err| {
-            VerifiedRustError::Dependency(format!("bad target version {name}: {err}"))
-        })?;
-        let candidates = packages
-            .iter()
-            .filter(|pkg| pkg.get("name").and_then(toml::Value::as_str) == Some(name.as_str()))
-            .collect::<Vec<_>>();
-        if candidates.len() != 1 {
-            return Err(VerifiedRustError::Dependency(format!(
-                "direct dependency {name} has {} lockfile candidates; refusing ambiguous resolution",
-                candidates.len()
-            )));
+    for (section, source, destination) in [
+        ("dependencies", &source_deps, target_deps),
+        ("dev-dependencies", &source_dev_deps, target_dev_deps),
+    ] {
+        if source.is_empty() {
+            continue;
         }
-        let chosen = candidates[0]
-            .get("version")
-            .and_then(toml::Value::as_str)
-            .ok_or_else(|| {
-                VerifiedRustError::Dependency(format!("{name} has no locked version"))
+        let destination = destination
+            .ok_or_else(|| VerifiedRustError::Dependency(format!("target has no [{section}]")))?;
+        for (name, requirement) in source {
+            let requirement = requirement.as_str();
+            let parsed = semver::VersionReq::parse(requirement).map_err(|err| {
+                VerifiedRustError::Dependency(format!("bad source version {name}: {err}"))
             })?;
-        let version = semver::Version::parse(chosen).map_err(|err| {
-            VerifiedRustError::Dependency(format!("invalid locked version for {name}: {err}"))
-        })?;
-        if !parsed.matches(&version) || !target_req.matches(&version) {
-            return Err(VerifiedRustError::Dependency(format!(
-                "{name} resolved to {chosen}; incompatible with source '{requirement}' or target '{retained}'"
-            )));
-        }
-        if retained != requirement {
-            reconciled.push(format!(
-                "{name}: source='{requirement}', target='{retained}', resolved='{chosen}'"
-            ));
+            let (retained, _) = parse_versioned_dependency(
+                name,
+                destination.get(name).ok_or_else(|| {
+                    VerifiedRustError::Dependency(format!(
+                        "target {section} requirement missing: {name}"
+                    ))
+                })?,
+            )?;
+            let target_req = semver::VersionReq::parse(&retained).map_err(|err| {
+                VerifiedRustError::Dependency(format!("bad target version {name}: {err}"))
+            })?;
+            let candidates = packages
+                .iter()
+                .filter(|pkg| pkg.get("name").and_then(toml::Value::as_str) == Some(name.as_str()))
+                .collect::<Vec<_>>();
+            if candidates.len() != 1 {
+                return Err(VerifiedRustError::Dependency(format!(
+                    "{section} dependency {name} has {} lockfile candidates; refusing ambiguous resolution",
+                    candidates.len()
+                )));
+            }
+            let chosen = candidates[0]
+                .get("version")
+                .and_then(toml::Value::as_str)
+                .ok_or_else(|| {
+                    VerifiedRustError::Dependency(format!("{name} has no locked version"))
+                })?;
+            let version = semver::Version::parse(chosen).map_err(|err| {
+                VerifiedRustError::Dependency(format!("invalid locked version for {name}: {err}"))
+            })?;
+            if !parsed.matches(&version) || !target_req.matches(&version) {
+                return Err(VerifiedRustError::Dependency(format!(
+                    "{name} resolved to {chosen}; incompatible with source '{requirement}' or target '{retained}'"
+                )));
+            }
+            if retained != requirement {
+                reconciled.push(format!(
+                    "{section}:{name}: source='{requirement}', target='{retained}', resolved='{chosen}'"
+                ));
+            }
         }
     }
     Ok(reconciled)
@@ -1225,6 +1348,9 @@ pub(crate) fn docker_build(
             contract_focused: false,
             member_package: None,
         },
+        false,
+        false,
+        false,
     )
 }
 
@@ -1253,6 +1379,9 @@ pub(crate) fn docker_build_with_git_cache(
         image_id,
         container_user,
         scope,
+        false,
+        false,
+        false,
     )
 }
 
@@ -1465,6 +1594,59 @@ fn verifier_rustflags_are_bounded() {
     );
 }
 
+/// Resolve only; no third-party build scripts or tests run in this phase.
+pub(crate) fn docker_resolve_lock(
+    staged: &Path,
+    results: &Path,
+    registry: &Path,
+    git_cache: Option<&Path>,
+    image_id: &str,
+    user: &str,
+    workspace: bool,
+) -> Result<String, VerifiedRustError> {
+    docker_build_internal(
+        staged,
+        results,
+        Some(registry),
+        git_cache,
+        image_id,
+        user,
+        VerifierTestScope {
+            contract_focused: false,
+            member_package: None,
+        },
+        true,
+        false,
+        workspace,
+    )
+}
+
+pub(crate) fn docker_build_strict(
+    staged: &Path,
+    results: &Path,
+    registry: &Path,
+    git_cache: Option<&Path>,
+    image_id: &str,
+    user: &str,
+    workspace: bool,
+) -> Result<String, VerifiedRustError> {
+    docker_build_internal(
+        staged,
+        results,
+        Some(registry),
+        git_cache,
+        image_id,
+        user,
+        VerifierTestScope {
+            contract_focused: false,
+            member_package: None,
+        },
+        false,
+        true,
+        workspace,
+    )
+}
+
 fn docker_build_internal(
     staged: &Path,
     results: &Path,
@@ -1473,6 +1655,9 @@ fn docker_build_internal(
     image_id: &str,
     container_user: &str,
     scope: VerifierTestScope<'_>,
+    resolve_only: bool,
+    strict_locked: bool,
+    strict_workspace: bool,
 ) -> Result<String, VerifiedRustError> {
     let contract_focused = scope.contract_focused;
     let workspace_member_package = scope.member_package;
@@ -1502,7 +1687,26 @@ fn docker_build_internal(
     const SCRIPT_MEMBER_ALL_FEATURES: &str = "set -eu; cp -R /input/. /work/; if cargo test --locked --offline --all-targets --all-features -p \"$COMPOSER_VERIFIER_PACKAGE\" >/tmp/composer-first-test.log 2>&1; then cat /tmp/composer-first-test.log; else if grep -Fq 'lock file' /tmp/composer-first-test.log && grep -Fq -- '--locked' /tmp/composer-first-test.log; then echo COMPOSER_REPAIR: lockfile_regenerated; cargo generate-lockfile --offline; cargo test --locked --offline --all-targets --all-features -p \"$COMPOSER_VERIFIER_PACKAGE\"; else cat /tmp/composer-first-test.log; exit 1; fi; fi; cargo tree --locked --offline --depth 2 -p \"$COMPOSER_VERIFIER_PACKAGE\"; cp Cargo.lock /results/Cargo.lock";
     let all_features = selected_verifier_features()?;
     let is_syn_test_image = selected_verifier_image()? == RUSTC_DEV_IMAGE;
-    let script = if is_syn_test_image {
+    let script = if resolve_only && (git_cache.is_some() || strict_workspace) {
+        "set -eu; cp -R /input/. /work/; cargo generate-lockfile --offline; cargo metadata --locked --offline --all-features --format-version 1 > /results/cargo-metadata.json; cp Cargo.lock /results/Cargo.lock"
+    } else if resolve_only {
+        "set -eu; cp -R /input/. /work/; cargo generate-lockfile --offline; cp Cargo.lock /results/Cargo.lock"
+    } else if strict_locked {
+        if is_syn_test_image {
+            return Err(VerifiedRustError::Unsafe(
+                "strict registry closure does not support the custom Syn image".into(),
+            ));
+        }
+        if strict_workspace && all_features {
+            "set -eu; cp -R /input/. /work/; cargo test --locked --offline --workspace --all-targets --all-features; cargo tree --locked --offline --workspace --depth 2; cp Cargo.lock /results/Cargo.lock"
+        } else if strict_workspace {
+            "set -eu; cp -R /input/. /work/; cargo test --locked --offline --workspace --all-targets; cargo tree --locked --offline --workspace --depth 2; cp Cargo.lock /results/Cargo.lock"
+        } else if all_features {
+            "set -eu; cp -R /input/. /work/; cargo test --locked --offline --all-targets --all-features; cargo tree --locked --offline --depth 2; cp Cargo.lock /results/Cargo.lock"
+        } else {
+            "set -eu; cp -R /input/. /work/; cargo test --locked --offline --all-targets; cargo tree --locked --offline --depth 2; cp Cargo.lock /results/Cargo.lock"
+        }
+    } else if is_syn_test_image {
         if workspace_member_package.is_some() || contract_focused || !all_features {
             return Err(VerifiedRustError::Unsafe(
                 "pinned Syn source verifier requires root-package all-features/all-targets scope"
@@ -2014,6 +2218,74 @@ mod tests {
             fs::read_to_string(target.join("Cargo.toml")).unwrap(),
             before
         );
+
+        // A pinned upstream unit-test module may use a dependency declared
+        // only in [dev-dependencies]. Preserve those tests, but adopt only
+        // the directly imported, versioned development crate. Never accept
+        // unrelated or path/Git dependencies, and verify the locked version.
+        fs::write(
+            capsule.join("source/src/feature.rs"),
+            "use serde::Serialize;\n#[cfg(test)] mod tests { use quickcheck::TestResult; }\n",
+        )
+        .unwrap();
+        fs::write(
+            &source_manifest,
+            "[package]\nname='a'\nversion='0.1.0'\n[dependencies]\nserde='1'\n[dev-dependencies]\nquickcheck='1'\nunused_test={version='99',optional=true}\n",
+        )
+        .unwrap();
+        fs::write(
+            target.join("Cargo.toml"),
+            "[package]\nname='b'\nversion='0.1.0'\n[dependencies]\nserde='1'\n",
+        )
+        .unwrap();
+        let (added, features) =
+            merge_direct_cargo_dependencies(&manifest, &capsule, &target).unwrap();
+        assert_eq!(added, vec!["dev:quickcheck = 1"]);
+        assert!(features.is_empty());
+        let staged: toml::Value =
+            toml::from_str(&fs::read_to_string(target.join("Cargo.toml")).unwrap()).unwrap();
+        let development = staged.get("dev-dependencies").unwrap();
+        assert_eq!(
+            development.get("quickcheck").and_then(toml::Value::as_str),
+            Some("1")
+        );
+        assert!(development.get("unused_test").is_none());
+        fs::write(
+            &lock,
+            "version = 4\n[[package]]\nname='serde'\nversion='1.0.228'\n[[package]]\nname='quickcheck'\nversion='1.0.3'\n",
+        )
+        .unwrap();
+        assert!(
+            verify_locked_source_constraints(
+                &manifest,
+                &capsule,
+                &target.join("Cargo.toml"),
+                &lock
+            )
+            .is_ok()
+        );
+        fs::write(
+            target.join("Cargo.toml"),
+            "[package]\nname='b'\nversion='0.1.0'\n[dependencies]\nserde='1'\n[dev-dependencies]\nquickcheck='2'\n",
+        )
+        .unwrap();
+        assert!(matches!(
+            verify_locked_source_constraints(
+                &manifest,
+                &capsule,
+                &target.join("Cargo.toml"),
+                &lock
+            ),
+            Err(VerifiedRustError::Dependency(_))
+        ));
+        let before_bad_dev = fs::read(target.join("Cargo.toml")).unwrap();
+        fs::write(
+            &source_manifest,
+            "[package]\nname='a'\nversion='0.1.0'\n[dependencies]\nserde='1'\n[dev-dependencies]\nquickcheck={version='1',git='https://example.invalid/unsafe'}\n",
+        )
+        .unwrap();
+        assert!(merge_direct_cargo_dependencies(&manifest, &capsule, &target).is_err());
+        assert_eq!(fs::read(target.join("Cargo.toml")).unwrap(), before_bad_dev);
         fs::remove_dir_all(root).unwrap();
     }
 

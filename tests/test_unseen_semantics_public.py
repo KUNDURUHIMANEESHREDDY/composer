@@ -13,6 +13,7 @@ from pathlib import Path
 import shutil
 import tempfile
 from time import perf_counter
+from unittest.mock import patch
 
 from test_pinned_public_multifile import (
     CACHE, cli, clone_exact, make_capsule, prepare_registry, run,
@@ -23,6 +24,8 @@ STRSIM_SHA = "dacc84c0dc61eff0ee0ff66962bcf2e17018ad26"
 TRIGRAM_REPO = "https://github.com/ijt/trigram.git"
 TRIGRAM_SHA = "45af254dcd7b5c8aac4feb336192204791cd1e2f"
 REPEATS = int(os.environ.get("COMPOSER_UNSEEN_REPEATS", "3"))
+REVERSE_TOOLCHAIN = "nightly-2026-11-25"
+REVERSE_IMAGE = "docker.io/rustlang/rust@sha256:eb59a92b7f3abf22b62141998ad2f2b477425ccd2f796a1dd87e79bc78beccab"
 
 JARO_STUB = "pub fn jaro(a: &str, b: &str) -> f64 { todo!() }\n"
 JARO_TEST = (
@@ -89,7 +92,13 @@ def verify(root: Path, capsule: Path, target: Path, label: str, rule: str,
         assert not output.exists(), f"{label}: published failed verification"
         print(f"REJECTED {label} after {seconds}s: {proc.stderr[-1500:]}", flush=True)
         assert not expect_success, f"{label}: expected verified integration, got rejection"
-        return {"case": label, "status": "rejected", "seconds": seconds,
+        # A failed build, missing cache, timeout, or invalid source is NOT
+        # evidence that independent behavioral tests rejected a wrong-but-
+        # compiling implementation. Demand the compiler-backed test verdict.
+        assert "test result: FAILED" in proc.stderr, (
+            f"{label}: rejection was not proven to be behavioral: {proc.stderr[-1500:]}"
+        )
+        return {"case": label, "status": "behavior_rejected", "seconds": seconds,
                 "reason_tail": proc.stderr[-600:]}
     assert expect_success, f"{label}: unexpected publication"
     evidence = json.loads((output / "composer-build-evidence.json").read_text())
@@ -176,46 +185,39 @@ def main() -> None:
         rows.append(verify(root, jaro_capsule, wrong, "wrong-semantic-target",
                            "jaro=jaro(&str,&str)->f64", expect_success=False))
 
-        # A different public-source dependency graph is tested in the reverse
-        # direction. This is an exploratory boundary; do not count a refusal
-        # as a completed integration.
-        reverse = stage_target(root, strsim, "reverse-trigram-source",
-                               TRIGRAM_STUB, TRIGRAM_TEST)
-        reverse_rule = matching_rule(
-            trigram_capsule, reverse, "similarity",
-            "similarity=similarity(&str,&str)->f64",
-        )
-        output = root / "published-reverse-trigram-source"
-        original = (reverse / "src/lib.rs").read_bytes()
-        proc = cli(
-            "verify-rust", str(trigram_capsule), str(reverse),
-            "--output", str(output), "--license-reviewed",
-            "--registry-cache", str(CACHE),
-            "--reviewed-api-rule", reverse_rule,
-            "--contract-test", "tests/reviewed_contract.rs",
-            require_success=False,
-        )
-        assert (reverse / "src/lib.rs").read_bytes() == original
-        if proc.returncode:
-            assert not output.exists(), "Rejected reverse dependency published output"
-            rows.append({"case": "reverse-dependencies", "status": "rejected",
-                         "reason_tail": proc.stderr[-600:]})
-            print("REJECTED reverse dependency transfer: " + proc.stderr[-1200:],
-                  flush=True)
-        else:
-            evidence = json.loads((output / "composer-build-evidence.json").read_text())
-            assert evidence["tests_passed"] and evidence["network_disabled"]
-            rows.append({"case": "reverse-dependencies", "status": "verified"})
-            print("VERIFIED reverse dependency transfer", flush=True)
+        # strsim's pinned benches use #![feature(test)]. Do not omit benches,
+        # set RUSTC_BOOTSTRAP, or treat a stable compiler error as a semantic
+        # verdict. Use the existing exact-digest nightly verifier for this
+        # target only, leaving the forward stable tests unchanged.
+        run("docker", "image", "inspect", REVERSE_IMAGE)
+        with patch.dict(os.environ, {"COMPOSER_VERIFIER_TOOLCHAIN": REVERSE_TOOLCHAIN}):
+            for index in range(1, REPEATS + 1):
+                label = f"reverse-dependencies-{index}"
+                reverse = stage_target(root, strsim, label, TRIGRAM_STUB, TRIGRAM_TEST)
+                reverse_rule = matching_rule(
+                    trigram_capsule, reverse, "similarity",
+                    "similarity=similarity(&str,&str)->f64",
+                )
+                rows.append(verify(root, trigram_capsule, reverse, label,
+                                   reverse_rule, expect_success=True))
+                evidence = json.loads(
+                    (root / f"published-{label}" / "composer-build-evidence.json").read_text()
+                )
+                assert evidence["image"] == REVERSE_IMAGE, evidence["image"]
 
         correct = sum(x["status"] == "verified" for x in rows if
                       x["case"].startswith("jaro-attempt-"))
+        reverse_correct = sum(x["status"] == "verified" for x in rows if
+                              x["case"].startswith("reverse-dependencies-"))
         print("EVIDENCE_JSON " + json.dumps({
             "schema_version": 1,
             "heldout_source_sha": STRSIM_SHA,
             "heldout_target_sha": TRIGRAM_SHA,
             "successful_heldout_attempts": correct,
             "required_heldout_attempts": REPEATS,
+            "successful_reverse_attempts": reverse_correct,
+            "required_reverse_attempts": REPEATS,
+            "reverse_verifier_image": REVERSE_IMAGE,
             "cases": rows,
             "limitations": (
                 "Reviewed, manually specified APIs and independent contracts; "
@@ -224,6 +226,7 @@ def main() -> None:
             ),
         }, sort_keys=True), flush=True)
         assert correct == REPEATS, f"Held-out public-to-public integration only {correct}/{REPEATS}"
+        assert reverse_correct == REPEATS, f"Reverse transfer only {reverse_correct}/{REPEATS}"
         print("PASS held-out semantics with independent behavioral checks", flush=True)
 
 

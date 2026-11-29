@@ -116,16 +116,19 @@ fn wire_rust_module_internal(
             "only Rust-to-Rust module wiring is supported".into(),
         ));
     }
-    // Inline Rust test modules often use "use super::*", which the
-    // heuristic import resolver cannot prove. Only the isolated
-    // compiler-verified mode may defer these local imports to rustc.
+    // Only the disposable, compiler-verified route may defer toolchain
+    // imports and supported direct Cargo dependencies. Unknown roots fail closed.
+    let admitted_roots = if defer_calls_to_compiler {
+        verified_import_roots(&verified)?
+    } else {
+        std::collections::BTreeSet::new()
+    };
     if verified
         .manifest
         .external_or_unresolved_imports
         .iter()
         .any(|import| {
-            !defer_calls_to_compiler
-                || !(import.contains("-> super::") || import.contains("-> self::"))
+            !defer_calls_to_compiler || !compiler_checkable_import(import, &admitted_roots)
         })
         || (!defer_calls_to_compiler && !verified.manifest.unfollowed_symbol_references.is_empty())
     {
@@ -298,6 +301,57 @@ fn wire_rust_module_internal(
     })
 }
 
+// The existing merge path validates and merges selected versioned dependencies
+// before internal wiring. Never admit arbitrary roots from the target alone.
+fn verified_import_roots(
+    capsule: &crate::VerifiedCapsule,
+) -> Result<std::collections::BTreeSet<String>, RustWiringError> {
+    let mut roots = ["std", "core", "self", "super"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<std::collections::BTreeSet<_>>();
+    if let Some(manifest) = capsule.manifest.files.iter().find(|file| {
+        file.file_kind == "dependency_manifest"
+            && file.source_path.as_deref() == Some(Path::new("Cargo.toml"))
+    }) {
+        let text = fs::read_to_string(capsule.root.join(&manifest.capsule_path))?;
+        let cargo: toml::Value = toml::from_str(&text).map_err(|err| {
+            RustWiringError::Unsupported(format!("invalid source Cargo manifest: {err}"))
+        })?;
+        // Dev-only imports from #[cfg(test)] source modules are compiled by
+        // the independent --all-targets acceptance gate. Admit them only
+        // when the pinned source Cargo.toml declares a plain registry version;
+        // the verified staging path must also merge and lock-check them.
+        for section in ["dependencies", "dev-dependencies"] {
+            if let Some(deps) = cargo.get(section).and_then(toml::Value::as_table) {
+                for (name, value) in deps {
+                    if value.is_str()
+                        || value.as_table().is_some_and(|table| {
+                            table.get("version").is_some_and(toml::Value::is_str)
+                                && table.keys().all(|k| k == "version" || k == "features")
+                        })
+                    {
+                        roots.insert(name.replace('-', "_"));
+                    }
+                }
+            }
+        }
+    }
+    Ok(roots)
+}
+
+fn compiler_checkable_import(finding: &str, roots: &std::collections::BTreeSet<String>) -> bool {
+    let Some((_, path)) = finding.rsplit_once(" -> ") else {
+        return false;
+    };
+    let Some(path) = path.strip_suffix(" (UnresolvedOrExternal)") else {
+        return false;
+    };
+    let path = path.trim_start_matches("::");
+    let root = path.split("::").next().unwrap_or("");
+    roots.contains(root) && path.contains("::")
+}
+
 fn ensure_regular_file(path: &Path) -> Result<(), RustWiringError> {
     let meta = fs::symlink_metadata(path)?;
     if !meta.is_file() || meta.file_type().is_symlink() {
@@ -356,6 +410,41 @@ mod tests {
         )
         .unwrap();
         (workspace, capsule, target)
+    }
+
+    #[test]
+    fn compiler_import_gate_admits_only_known_roots_and_never_ambiguous() {
+        let roots = ["std", "core", "super", "self", "regex"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        for path in [
+            "std::cmp",
+            "core::fmt",
+            "super::*",
+            "self::helper",
+            "regex::Regex",
+        ] {
+            assert!(compiler_checkable_import(
+                &format!("src/lib.rs:1 -> {path} (UnresolvedOrExternal)"),
+                &roots
+            ));
+        }
+        for path in [
+            "std_fake::cmp",
+            "missing::Foo",
+            "crate::other",
+            "regex_fake::Regex",
+        ] {
+            assert!(!compiler_checkable_import(
+                &format!("src/lib.rs:1 -> {path} (UnresolvedOrExternal)"),
+                &roots
+            ));
+        }
+        assert!(!compiler_checkable_import(
+            "src/lib.rs:1 -> std::cmp (Ambiguous)",
+            &roots
+        ));
     }
 
     #[test]

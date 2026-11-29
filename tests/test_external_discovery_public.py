@@ -10,18 +10,11 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from test_pinned_public_multifile import CACHE, clone_exact, run
+from test_pinned_public_multifile import CACHE, cli, clone_exact, run
 
 TARGET_URL = "https://github.com/ijt/trigram.git"
 TARGET_SHA = "45af254dcd7b5c8aac4feb336192204791cd1e2f"
 CONTRACT = "tests/composer_discovered_contract.rs"
-
-
-def cli(*args: str, require_success: bool = True):
-    return run(
-        "cargo", "run", "--quiet", "-p", "composer-cli", "--",
-        *args, require_success=require_success, timeout=300,
-    )
 
 
 def discovery(root: Path, query: str, function: str, owner: str = ""):

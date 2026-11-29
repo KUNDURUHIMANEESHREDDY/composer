@@ -341,6 +341,208 @@ fn scan_public_functions(source: &str, file: &Path, module: &str) -> Vec<ApiFunc
         .collect()
 }
 
+/// Bounded public-module traversal for read-only registry discovery. Reuse
+/// the existing scalar-signature parser rather than guessing from raw text.
+/// Reexports, macro-generated APIs, custom paths and conditional modules
+/// remain unsupported; compiler/contract verification is still mandatory.
+pub(crate) fn discover_public_scalar_paths(crate_root: &Path) -> Vec<String> {
+    discover_public_api_paths(crate_root, "scalar")
+}
+
+pub(crate) fn discover_public_api_paths(crate_root: &Path, kind: &str) -> Vec<String> {
+    if !matches!(kind, "scalar" | "generic" | "macro") {
+        return Vec::new();
+    }
+    const MAX_FILES: usize = 128;
+    const MAX_DEPTH: usize = 6;
+    struct Scan {
+        root: PathBuf,
+        files: usize,
+        bytes: u64,
+        paths: Vec<String>,
+        kind: String,
+    }
+    impl Scan {
+        fn file(&mut self, file: &Path, directory: &Path, module: &str, depth: usize) {
+            if self.files >= MAX_FILES || depth > MAX_DEPTH {
+                return;
+            }
+            let Ok(meta) = fs::symlink_metadata(file) else {
+                return;
+            };
+            if !meta.is_file()
+                || meta.file_type().is_symlink()
+                || meta.len() > MAX_TARGET_BYTES
+                || self.bytes.saturating_add(meta.len()) > MAX_SOURCE_BYTES
+            {
+                return;
+            }
+            let Ok(canonical) = file.canonicalize() else {
+                return;
+            };
+            if !canonical.starts_with(&self.root) {
+                return;
+            }
+            self.files += 1;
+            self.bytes += meta.len();
+            let Ok(source) = fs::read_to_string(file) else {
+                return;
+            };
+            let Some(tree) = rust_tree(&source) else {
+                return;
+            };
+            self.items(tree.root_node(), &source, file, directory, module, depth);
+        }
+
+        fn items(
+            &mut self,
+            body: Node<'_>,
+            source: &str,
+            file: &Path,
+            directory: &Path,
+            module: &str,
+            depth: usize,
+        ) {
+            if depth > MAX_DEPTH || self.paths.len() >= 1024 {
+                return;
+            }
+            let mut cursor = body.walk();
+            let mut conditional = false;
+            let mut macro_export = false;
+            for node in body.named_children(&mut cursor) {
+                if self.paths.len() >= 1024 {
+                    return;
+                }
+                if node.kind() == "attribute_item" {
+                    let attr = node.utf8_text(source.as_bytes()).unwrap_or("");
+                    // Conservatively reject path-changing or conditional declarations.
+                    conditional |= attr.contains("cfg") || attr.contains("path");
+                    macro_export |= attr
+                        .chars()
+                        .filter(|c| !c.is_whitespace())
+                        .collect::<String>()
+                        == "#[macro_export]";
+                    continue;
+                }
+                if matches!(node.kind(), "line_comment" | "block_comment") {
+                    continue;
+                }
+                let skip = std::mem::take(&mut conditional);
+                let exported = std::mem::take(&mut macro_export);
+                if skip {
+                    continue;
+                }
+                if self.kind == "scalar" {
+                    if let Some(function) = parse_function(node, source, file, module) {
+                        if !function.body_is_unimplemented {
+                            self.paths.push(function.source_path);
+                        }
+                        continue;
+                    }
+                } else if self.kind == "generic" && node.kind() == "function_item" {
+                    if let Some(name) = node.child_by_field_name("name")
+                        && source
+                            .get(node.start_byte()..name.start_byte())
+                            .map(str::trim)
+                            == Some("pub fn")
+                        && node.child_by_field_name("type_parameters").is_some()
+                        && let Some(body) = node.child_by_field_name("body")
+                        && let Ok(name) = name.utf8_text(source.as_bytes())
+                        && identifier(name)
+                    {
+                        let text = body.utf8_text(source.as_bytes()).unwrap_or("");
+                        let compact = text
+                            .chars()
+                            .filter(|c| !c.is_whitespace())
+                            .collect::<String>();
+                        if !matches!(
+                            compact.as_str(),
+                            "{todo!()}"
+                                | "{todo!();}"
+                                | "{unimplemented!()}"
+                                | "{unimplemented!();}"
+                        ) {
+                            self.paths.push(if module.is_empty() {
+                                name.into()
+                            } else {
+                                format!("{module}::{name}")
+                            });
+                        }
+                    }
+                    continue;
+                } else if self.kind == "macro" && node.kind() == "macro_definition" && exported {
+                    if let Some(name) = node.child_by_field_name("name")
+                        && let Ok(name) = name.utf8_text(source.as_bytes())
+                        && identifier(name)
+                    {
+                        // macro_export places macro_rules! in the crate root.
+                        self.paths.push(name.into());
+                    }
+                    continue;
+                }
+                if node.kind() != "mod_item" {
+                    continue;
+                }
+                let Some(name) = node.child_by_field_name("name") else {
+                    continue;
+                };
+                if source
+                    .get(node.start_byte()..name.start_byte())
+                    .map(str::trim)
+                    != Some("pub mod")
+                {
+                    continue;
+                }
+                let Ok(name) = name.utf8_text(source.as_bytes()) else {
+                    continue;
+                };
+                if !identifier(name) {
+                    continue;
+                }
+                let path = if module.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{module}::{name}")
+                };
+                let child_dir = directory.join(name);
+                if let Some(inline) = node.child_by_field_name("body") {
+                    self.items(inline, source, file, &child_dir, &path, depth + 1);
+                    continue;
+                }
+                let flat = directory.join(format!("{name}.rs"));
+                let nested = child_dir.join("mod.rs");
+                // Both forms together are ambiguous. Never guess a custom module path.
+                match (flat.is_file(), nested.is_file()) {
+                    (true, false) => self.file(&flat, &child_dir, &path, depth + 1),
+                    (false, true) => self.file(&nested, &child_dir, &path, depth + 1),
+                    _ => {}
+                }
+            }
+        }
+    }
+    let src = crate_root.join("src");
+    let Ok(meta) = fs::symlink_metadata(&src) else {
+        return Vec::new();
+    };
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return Vec::new();
+    }
+    let Ok(root) = src.canonicalize() else {
+        return Vec::new();
+    };
+    let mut scan = Scan {
+        root,
+        files: 0,
+        bytes: 0,
+        paths: Vec::new(),
+        kind: kind.to_owned(),
+    };
+    scan.file(&src.join("lib.rs"), &src, "", 0);
+    scan.paths.sort();
+    scan.paths.dedup();
+    scan.paths
+}
+
 fn parse_function(node: Node<'_>, source: &str, file: &Path, module: &str) -> Option<ApiFunction> {
     if node.kind() != "function_item" {
         return None;

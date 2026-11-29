@@ -1,0 +1,454 @@
+//! Discover, rank, and test reviewed APIs without a capability alias catalog.
+//! Source inventory is an explicit trust boundary, not a capability router.
+//! Live registry discovery never grants execution permission.
+use crate::{
+    ExternalDiscoveryOptions, ExternalDiscoveryResult, UpstreamRecoveryCandidate,
+    UpstreamRecoveryOptions, UpstreamRecoveryResult, VerifiedRustError, discover_external_rust,
+    recover_upstream_crate,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewedApiInventory {
+    pub schema_version: u32,
+    pub approved_sources: Vec<UpstreamRecoveryCandidate>,
+    pub archive_sha256: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub git_tree_pins: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ContractDrivenOptions {
+    pub query: String,
+    pub inventory: PathBuf,
+    pub target: PathBuf,
+    pub output: PathBuf,
+    pub target_alias: String,
+    pub target_signature: Option<String>,
+    pub contract_test: PathBuf,
+    pub registry_cache: PathBuf,
+    pub excluded_owners: Vec<String>,
+    pub api_kind: String,
+    pub disable_default_features: bool,
+    pub license_reviewed: bool,
+    pub strict_closure: bool,
+    pub compiler_pool: bool,
+    pub target_member: Option<String>,
+    pub strict_git_cache: Option<PathBuf>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ContractDrivenResult {
+    pub discovery: ExternalDiscoveryResult,
+    pub reviewed_candidates: Vec<UpstreamRecoveryCandidate>,
+    pub unreviewed_discovery_count: usize,
+    pub cached_reviewed_candidates: Vec<UpstreamRecoveryCandidate>,
+    pub integration: Option<UpstreamRecoveryResult>,
+    pub completed: bool,
+    pub limitation: String,
+}
+
+fn identity(c: &UpstreamRecoveryCandidate) -> (&str, &str, &str, &str) {
+    (
+        &c.package,
+        &c.version_requirement,
+        &c.public_symbol,
+        &c.upstream_repository,
+    )
+}
+fn package_identity(c: &UpstreamRecoveryCandidate) -> (&str, &str, &str) {
+    (&c.package, &c.version_requirement, &c.upstream_repository)
+}
+fn validate_inventory(inventory: &ReviewedApiInventory) -> Result<(), VerifiedRustError> {
+    if inventory.schema_version != 2 || !(1..=32).contains(&inventory.approved_sources.len()) {
+        return Err(VerifiedRustError::Unsafe(
+            "inventory requires schema 2 and 1-32 reviewed APIs with exact archive pins".into(),
+        ));
+    }
+    if inventory.archive_sha256.len() > 128
+        || inventory
+            .archive_sha256
+            .values()
+            .any(|d| !crate::registry_provenance::valid_digest(d))
+    {
+        return Err(VerifiedRustError::Unsafe(
+            "invalid reviewed archive pins".into(),
+        ));
+    }
+    if inventory.git_tree_pins.len() > 16
+        || inventory.git_tree_pins.iter().any(|(source, tree)| {
+            source.len() > 512
+                || tree.len() != 40
+                || !tree
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+    {
+        return Err(VerifiedRustError::Unsafe("invalid strict Git pins".into()));
+    }
+    let mut seen = BTreeSet::new();
+    for c in &inventory.approved_sources {
+        if c.package.is_empty()
+            || c.package.len() > 64
+            || !c.package.as_bytes()[0].is_ascii_lowercase()
+            || !c
+                .package
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+            || semver::Version::parse(&c.version_requirement)
+                .ok()
+                .is_none_or(|v| v.to_string() != c.version_requirement || !v.pre.is_empty())
+            || c.public_symbol.len() > 320
+            || c.public_symbol.split("::").count() > 4
+            || !c.public_symbol.split("::").all(|s| {
+                !s.is_empty()
+                    && s != "_"
+                    && s.as_bytes()[0].is_ascii_alphabetic()
+                    && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            })
+            || c.upstream_commit.len() != 40
+            || !c.upstream_commit.bytes().all(|b| b.is_ascii_hexdigit())
+            || composer_repository::GitHubRepository::parse(&c.upstream_repository)
+                .ok()
+                .is_none_or(|repo| repo.clone_url.trim_end_matches(".git") != c.upstream_repository)
+            || !inventory
+                .archive_sha256
+                .contains_key(&format!("{}@{}", c.package, c.version_requirement))
+            || !seen.insert(identity(c))
+        {
+            return Err(VerifiedRustError::Unsafe(
+                "inventory contains invalid, duplicate or non-exact reviewed API".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+fn rank_reviewed(
+    discovered: &[UpstreamRecoveryCandidate],
+    inventory: &[UpstreamRecoveryCandidate],
+    excluded: &[String],
+) -> Vec<UpstreamRecoveryCandidate> {
+    let allowed = |c: &&UpstreamRecoveryCandidate| {
+        composer_repository::GitHubRepository::parse(&c.upstream_repository)
+            .ok()
+            .is_some_and(|repo| {
+                !excluded
+                    .iter()
+                    .any(|owner| owner.eq_ignore_ascii_case(&repo.owner))
+            })
+    };
+    let mut result = Vec::new();
+    // Exact identity matches first, in live discovery order. Never substitute
+    // discovery HEAD for the independently reviewed release commit.
+    for d in discovered {
+        if let Some(c) = inventory
+            .iter()
+            .filter(allowed)
+            .find(|c| identity(c) == identity(d))
+        {
+            result.push(c.clone());
+        }
+    }
+    // A discovered, reviewed package may expose other reviewed APIs.
+    // Their behavior must be checked against the same immutable target tests.
+    // No candidate from a package absent from discovery is eligible.
+    for d in discovered {
+        let mut alternatives = inventory
+            .iter()
+            .filter(allowed)
+            .filter(|c| package_identity(c) == package_identity(d))
+            .filter(|c| !result.iter().any(|r| identity(r) == identity(c)))
+            .cloned()
+            .collect::<Vec<_>>();
+        alternatives.sort_by(|a, b| a.public_symbol.cmp(&b.public_symbol));
+        result.extend(alternatives);
+    }
+    let mut seen = BTreeSet::new();
+    result.retain(|c| {
+        seen.insert((
+            c.package.clone(),
+            c.version_requirement.clone(),
+            c.public_symbol.clone(),
+            c.upstream_repository.clone(),
+        ))
+    });
+    result.truncate(5);
+    result
+}
+
+fn expand_reviewed_candidates(
+    query: &str,
+    kind: &str,
+    registry: &Path,
+    live: &[UpstreamRecoveryCandidate],
+    inventory: &[UpstreamRecoveryCandidate],
+    excluded: &[String],
+) -> (
+    Vec<UpstreamRecoveryCandidate>,
+    Vec<UpstreamRecoveryCandidate>,
+) {
+    use crate::external_discovery::{cached_reviewed_api, query_api_score};
+    let mut ranked = rank_reviewed(live, inventory, excluded);
+    let mut supplement = inventory
+        .iter()
+        .filter(|c| {
+            !ranked.iter().any(|r| identity(r) == identity(c))
+                && query_api_score(query, &c.public_symbol).is_some()
+                && composer_repository::GitHubRepository::parse(&c.upstream_repository)
+                    .ok()
+                    .is_some_and(|repo| {
+                        !excluded.iter().any(|o| o.eq_ignore_ascii_case(&repo.owner))
+                    })
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    supplement.sort_by_key(|c| {
+        let (overlap, extra) = query_api_score(query, &c.public_symbol).unwrap_or_default();
+        (
+            std::cmp::Reverse(overlap),
+            extra,
+            c.package.clone(),
+            c.public_symbol.clone(),
+        )
+    });
+    // Fixed bound on extra metadata requests; do not scan arbitrary cached code.
+    let supplemental = supplement
+        .into_iter()
+        .take(8)
+        .filter(|c| cached_reviewed_api(registry, c, kind))
+        .collect::<Vec<_>>();
+    ranked.extend(supplemental.iter().cloned());
+    // Stable sort: favor query overlap, keep existing live ordering on ties.
+    ranked.sort_by_key(|c| {
+        let (overlap, extra) = query_api_score(query, &c.public_symbol).unwrap_or((0, usize::MAX));
+        (std::cmp::Reverse(overlap), extra)
+    });
+    // Reserve the initial attempt for the best ranked candidate, then give
+    // independent repositories a chance before retrying sibling APIs.
+    let mut seen = BTreeSet::new();
+    let (mut independent, siblings): (Vec<_>, Vec<_>) = ranked
+        .into_iter()
+        .partition(|c| seen.insert(c.upstream_repository.clone()));
+    independent.extend(siblings);
+    independent.truncate(5);
+    (independent, supplemental)
+}
+
+fn load_inventory(path: &Path) -> Result<ReviewedApiInventory, VerifiedRustError> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > 64 * 1024 {
+        return Err(VerifiedRustError::Unsafe(
+            "reviewed inventory must be a regular JSON file under 64 KiB".into(),
+        ));
+    }
+    let data = serde_json::from_slice(&fs::read(path)?)?;
+    validate_inventory(&data)?;
+    Ok(data)
+}
+
+pub fn compose_contract_driven(
+    options: &ContractDrivenOptions,
+) -> Result<ContractDrivenResult, VerifiedRustError> {
+    if !options.license_reviewed {
+        return Err(VerifiedRustError::ReviewRequired);
+    }
+    let inventory = load_inventory(&options.inventory)?;
+    if options.output.exists() {
+        return Err(VerifiedRustError::OutputExists(options.output.clone()));
+    }
+    if options.api_kind == "macro" && options.target_signature.is_some() {
+        return Err(VerifiedRustError::Unsafe(
+            "macro cannot use a function adapter".into(),
+        ));
+    }
+    let layout = crate::strict_workspace::StrictWorkspace::load(
+        &options.target,
+        options.target_member.as_deref(),
+    )?;
+    crate::reviewed::validate_contract_test_kind(
+        &layout.target_dir,
+        &options.contract_test,
+        &options.target_alias,
+        options.api_kind == "macro",
+    )?;
+    let discovery = discover_external_rust(&ExternalDiscoveryOptions {
+        query: options.query.clone(),
+        function_name: None,
+        api_kind: options.api_kind.clone(),
+        exclude_owners: options.excluded_owners.clone(),
+        registry_cache: options.registry_cache.clone(),
+        max_candidates: 5,
+    })?;
+    let (mut candidates, cached_reviewed_candidates) = expand_reviewed_candidates(
+        &options.query,
+        &options.api_kind,
+        &options.registry_cache,
+        &discovery.candidates,
+        &inventory.approved_sources,
+        &options.excluded_owners,
+    );
+    // Typed contracts may consider reviewed public functions even when their
+    // names share no query words. Actual Rust compilation and independent
+    // tests, not a name match, decide acceptance. Bound this pool to five.
+    if options.compiler_pool && options.target_signature.is_some() && options.api_kind != "macro" {
+        for candidate in &inventory.approved_sources {
+            if candidates.len() >= 5 {
+                break;
+            }
+            if candidates
+                .iter()
+                .any(|c| identity(c) == identity(candidate))
+            {
+                continue;
+            }
+            if composer_repository::GitHubRepository::parse(&candidate.upstream_repository)
+                .ok()
+                .is_some_and(|repo| {
+                    options
+                        .excluded_owners
+                        .iter()
+                        .any(|o| o.eq_ignore_ascii_case(&repo.owner))
+                })
+            {
+                continue;
+            }
+            if crate::external_discovery::cached_reviewed_api(
+                &options.registry_cache,
+                candidate,
+                &options.api_kind,
+            ) {
+                candidates.push(candidate.clone());
+            }
+        }
+    }
+    let unreviewed_discovery_count = discovery
+        .candidates
+        .iter()
+        .filter(|d| {
+            !inventory
+                .approved_sources
+                .iter()
+                .any(|c| identity(c) == identity(d))
+        })
+        .count();
+    let integration = if candidates.is_empty() {
+        None
+    } else {
+        Some(recover_upstream_crate(&UpstreamRecoveryOptions {
+            target_root: options.target.clone(),
+            output_root: options.output.clone(),
+            target_alias: options.target_alias.clone(),
+            target_signature: options.target_signature.clone(),
+            contract_test: options.contract_test.clone(),
+            registry_cache: options.registry_cache.clone(),
+            candidates: candidates.clone(),
+            reviewed_archive_pins: Some(inventory.archive_sha256.clone()),
+            strict_closure: options.strict_closure,
+            target_member: options.target_member.clone(),
+            strict_git_cache: options.strict_git_cache.clone(),
+            strict_git_pins: inventory.git_tree_pins.clone(),
+            license_reviewed: true,
+            disable_default_features: options.disable_default_features,
+            macro_contract: options.api_kind == "macro",
+        })?)
+    };
+    let completed = integration.as_ref().is_some_and(|r| r.completed);
+    Ok(ContractDrivenResult {
+        discovery, reviewed_candidates: candidates, unreviewed_discovery_count, cached_reviewed_candidates, integration, completed,
+        limitation: "Bounded live registry discovery plus exact reviewed cached API search; compiler and target tests select compatible APIs. Registry-to-Git provenance is not authenticated, and tests do not establish universal semantic equivalence.".into(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn candidate(pkg: &str, sym: &str, sha: char) -> UpstreamRecoveryCandidate {
+        UpstreamRecoveryCandidate {
+            package: pkg.into(),
+            version_requirement: "1.2.3".into(),
+            public_symbol: sym.into(),
+            upstream_repository: format!("https://github.com/example/{pkg}"),
+            upstream_commit: sha.to_string().repeat(40),
+        }
+    }
+    #[test]
+    fn discovery_prioritizes_exact_matches_without_authorizing_unknown_apis() {
+        let discovered = [
+            candidate("first", "foo", 'a'),
+            candidate("unknown", "foo", 'a'),
+            candidate("second", "foo", 'a'),
+        ];
+        let inventory = [
+            candidate("first", "bar", 'b'),
+            candidate("second", "foo", 'b'),
+            candidate("first", "foo", 'b'),
+            candidate("absent", "foo", 'b'),
+        ];
+        let ranked = rank_reviewed(&discovered, &inventory, &[]);
+        assert_eq!(
+            ranked
+                .iter()
+                .map(|c| (c.package.as_str(), c.public_symbol.as_str()))
+                .collect::<Vec<_>>(),
+            [("first", "foo"), ("second", "foo"), ("first", "bar")]
+        );
+        assert!(ranked.iter().all(|c| c.upstream_commit == "b".repeat(40)));
+        assert!(rank_reviewed(&discovered, &inventory, &["EXAMPLE".into()]).is_empty());
+        let mut wrong = inventory[0].clone();
+        wrong.version_requirement = "1.2.4".into();
+        assert!(rank_reviewed(&discovered, &[wrong], &[]).is_empty());
+    }
+    #[test]
+    fn independent_repositories_get_a_chance_before_sibling_apis() {
+        let inventory = [
+            candidate("first", "jaro_winkler", 'b'),
+            candidate("first", "jaro", 'b'),
+            candidate("second", "jaro", 'b'),
+        ];
+        let live = [
+            candidate("first", "jaro_winkler", 'a'),
+            candidate("second", "jaro", 'a'),
+        ];
+        let (ranked, extra) = expand_reviewed_candidates(
+            "jaro winkler",
+            "scalar",
+            Path::new("unused-cache"),
+            &live,
+            &inventory,
+            &[],
+        );
+        assert!(extra.is_empty());
+        assert_eq!(
+            ranked
+                .iter()
+                .map(|c| (c.package.as_str(), c.public_symbol.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("first", "jaro_winkler"),
+                ("second", "jaro"),
+                ("first", "jaro")
+            ]
+        );
+    }
+    #[test]
+    fn inventory_rejects_semver_ranges_and_duplicate_identities() {
+        let mut inv = ReviewedApiInventory {
+            schema_version: 2,
+            approved_sources: vec![candidate("first", "foo", 'a')],
+            archive_sha256: [("first@1.2.3".into(), "a".repeat(64))].into(),
+            git_tree_pins: Default::default(),
+        };
+        assert!(validate_inventory(&inv).is_ok());
+        inv.approved_sources.push(candidate("first", "foo", 'b'));
+        assert!(validate_inventory(&inv).is_err());
+        inv.approved_sources.pop();
+        inv.approved_sources[0].version_requirement = "^1.2".into();
+        assert!(validate_inventory(&inv).is_err());
+    }
+}

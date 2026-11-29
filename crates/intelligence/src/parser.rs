@@ -13,6 +13,7 @@ pub(crate) struct RawImport {
     pub target: String,
     pub kind: String,
     pub line: usize,
+    pub inline_modules: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -86,6 +87,11 @@ fn walk(
                     target,
                     kind: node.kind().to_owned(),
                     line: node.start_position().row + 1,
+                    inline_modules: if language == SourceLanguage::Rust {
+                        rust_inline_modules(node, source_bytes)
+                    } else {
+                        Vec::new()
+                    },
                 });
             }
         }
@@ -112,6 +118,25 @@ fn walk(
             parsed,
         );
     }
+}
+
+// Tree-sitter supplies actual lexical ancestors. A use inside an inline
+// test module resolves super relative to that module, not to its host file.
+fn rust_inline_modules(node: Node<'_>, source: &[u8]) -> Vec<String> {
+    let mut modules = Vec::new();
+    let mut parent = node.parent();
+    while let Some(ancestor) = parent {
+        if ancestor.kind() == "mod_item"
+            && ancestor.child_by_field_name("body").is_some()
+            && let Some(name) = ancestor.child_by_field_name("name")
+            && let Some(text) = source_text(name, source)
+        {
+            modules.push(text.to_owned());
+        }
+        parent = ancestor.parent();
+    }
+    modules.reverse();
+    modules
 }
 
 fn symbol_for_node(

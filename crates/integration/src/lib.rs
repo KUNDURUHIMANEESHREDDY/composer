@@ -7,11 +7,16 @@ mod api_signature;
 mod apply;
 mod batch;
 mod compatibility;
+mod contract_batch;
+mod contract_driven;
 mod dependencies;
 mod external_discovery;
 mod multifile;
+mod registry_provenance;
 mod reviewed;
 mod reviewed_upstream_adapter;
+mod strict_git;
+mod strict_workspace;
 mod upstream_crate;
 mod upstream_git;
 mod upstream_recovery;
@@ -32,6 +37,8 @@ pub use compatibility::{
     CompatibilityPlan, IntegrationStrategy, SymbolCollision, TargetProfile, TestEvidence,
     plan_integration,
 };
+pub use contract_batch::{ContractBatchOptions, compose_contract_batch};
+pub use contract_driven::{ContractDrivenOptions, ContractDrivenResult, compose_contract_driven};
 pub use dependencies::{
     DependencyEcosystem, DependencyInventory, DependencyKind, DependencyRequirement,
     LicenseDeclaration, RequirementStatus,
