@@ -75,7 +75,7 @@ fn validate_inventory(inventory: &ReviewedApiInventory) -> Result<(), VerifiedRu
             "inventory requires schema 2 and 1-32 reviewed APIs with exact archive pins".into(),
         ));
     }
-    if inventory.archive_sha256.len() > 512
+    if inventory.archive_sha256.len() > 2048
         || inventory
             .archive_sha256
             .values()
@@ -246,9 +246,9 @@ fn expand_reviewed_candidates(
 
 fn load_inventory(path: &Path) -> Result<ReviewedApiInventory, VerifiedRustError> {
     let meta = fs::symlink_metadata(path)?;
-    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > 64 * 1024 {
+    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > 512 * 1024 {
         return Err(VerifiedRustError::Unsafe(
-            "reviewed inventory must be a regular JSON file under 64 KiB".into(),
+            "reviewed inventory must be a regular JSON file under 512 KiB".into(),
         ));
     }
     let data = serde_json::from_slice(&fs::read(path)?)?;

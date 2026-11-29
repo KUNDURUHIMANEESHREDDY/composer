@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 const MAX_WORKSPACE_MEMBERS: usize = 128;
-const MAX_METADATA_PACKAGES: usize = 512;
+const MAX_METADATA_PACKAGES: usize = 2048;
 #[derive(Debug, Clone)]
 pub(crate) struct StrictWorkspace {
     pub target_dir: PathBuf,
@@ -237,8 +237,42 @@ fn discover_members(root: &Path, cargo: &toml::Value) -> Result<Vec<PathBuf>, Ve
     Ok(members.into_iter().collect())
 }
 
-// Local crates.io overrides are permitted only for already discovered members
-// of the target. Exact Cargo metadata and lock closure remain mandatory.
+// Local crates.io overrides are permitted only for already discovered members.
+// A GitHub Git override may be admitted syntactically here, but it is not
+// trusted here: strict lock-closure verification must later bind Cargo.lock's
+// full commit to an independently reviewed Git tree before any build executes.
+fn valid_git_patch(fields: &toml::map::Map<String, toml::Value>) -> bool {
+    let Some(url) = fields.get("git").and_then(toml::Value::as_str) else {
+        return false;
+    };
+    if composer_repository::GitHubRepository::parse(url).is_err() {
+        return false;
+    }
+    let branch = fields.get("branch").and_then(toml::Value::as_str);
+    let rev = fields.get("rev").and_then(toml::Value::as_str);
+    match (branch, rev) {
+        (Some(branch), None) => {
+            fields.len() == 2
+                && !branch.is_empty()
+                && branch.len() <= 100
+                && !branch.starts_with('.')
+                && !branch.starts_with('/')
+                && !branch.ends_with('/')
+                && !branch.contains("..")
+                && branch
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'-' | b'_'))
+        }
+        (None, Some(rev)) => {
+            fields.len() == 2
+                && rev.len() == 40
+                && rev
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        }
+        _ => false,
+    }
+}
 fn verify_local_overrides(
     root: &Path,
     cargo: &toml::Value,
@@ -263,26 +297,32 @@ fn verify_local_overrides(
         for (name, value) in entries {
             let fields = value
                 .as_table()
-                .ok_or_else(|| reject("patch must be an in-workspace path"))?;
-            if fields.len() != 1 {
-                return Err(reject("only exact local path overrides are supported"));
-            }
-            let path = fields
-                .get("path")
-                .and_then(toml::Value::as_str)
-                .ok_or_else(|| reject("external Cargo patch refused"))?;
-            let dir = local_dependency_dir(Path::new(""), path)?;
-            if !members.contains(&dir) {
-                return Err(reject("patch path is not a discovered workspace member"));
-            }
-            let manifest = safe_member_manifest(root, &dir)?;
-            if manifest
-                .get("package")
-                .and_then(|p| p.get("name"))
-                .and_then(toml::Value::as_str)
-                != Some(name)
-            {
-                return Err(reject("local patch name differs from package identity"));
+                .ok_or_else(|| reject("invalid Cargo patch entry"))?;
+            if let Some(path) = fields.get("path").and_then(toml::Value::as_str) {
+                if fields.len() != 1 {
+                    return Err(reject("local patch may contain only path"));
+                }
+                let dir = local_dependency_dir(Path::new(""), path)?;
+                if !members.contains(&dir) {
+                    return Err(reject("patch path is not a discovered workspace member"));
+                }
+                let manifest = safe_member_manifest(root, &dir)?;
+                if manifest
+                    .get("package")
+                    .and_then(|p| p.get("name"))
+                    .and_then(toml::Value::as_str)
+                    != Some(name)
+                {
+                    return Err(reject("local patch name differs from package identity"));
+                }
+            } else if fields.contains_key("git") {
+                if !valid_git_patch(fields) {
+                    return Err(reject(
+                        "Git patch requires canonical GitHub URL and branch or exact 40-hex rev",
+                    ));
+                }
+            } else {
+                return Err(reject("unsupported Cargo patch source"));
             }
         }
     }
@@ -428,7 +468,22 @@ mod tests {
             ("member={path='member'}", true),
             ("wrong={path='member'}", false),
             ("member={path='../escape'}", false),
-            ("member={git='https://github.com/example/example'}", false),
+            (
+                "remote={git='https://github.com/nushell/reedline',branch='main'}",
+                true,
+            ),
+            (
+                "remote={git='https://github.com/nushell/reedline',rev='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'}",
+                true,
+            ),
+            (
+                "remote={git='https://github.com/nushell/reedline',tag='v1'}",
+                false,
+            ),
+            (
+                "remote={git='http://github.com/nushell/reedline',branch='main'}",
+                false,
+            ),
         ] {
             fs::write(
                 root.join("Cargo.toml"),
@@ -501,16 +556,8 @@ mod tests {
                 } else {
                     None
                 };
-                if name == "nushell" {
-                    // This pinned checkout uses a mutable branch override.
-                    // Topology can be compared, but strict admission must fail.
-                    let err = StrictWorkspace::load(&root, member.as_deref()).unwrap_err();
-                    assert!(err.to_string().contains("only exact local path overrides"));
-                    println!("STRICT ADMISSION REFUSED {name}: unpinned Git patch");
-                } else {
-                    let layout = StrictWorkspace::load(&root, member.as_deref())?;
-                    assert_eq!(layout.local_names.len(), discovered.len());
-                }
+                let layout = StrictWorkspace::load(&root, member.as_deref())?;
+                assert_eq!(layout.local_names.len(), discovered.len());
                 let actual = discovered
                     .into_iter()
                     .map(|p| p.join("Cargo.toml").to_string_lossy().replace('\\', "/"))

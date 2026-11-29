@@ -13,7 +13,7 @@ const MAX_ARCHIVE: u64 = 16 * 1024 * 1024;
 const MAX_FILE: u64 = 4 * 1024 * 1024;
 const MAX_TOTAL: u64 = 32 * 1024 * 1024;
 const MAX_FILES: usize = 2048;
-const MAX_LOCK_PACKAGES: usize = 512;
+const MAX_LOCK_PACKAGES: usize = 2048;
 fn refused(message: &str) -> VerifiedRustError {
     VerifiedRustError::Unsafe(format!("registry provenance: {message}"))
 }
@@ -411,4 +411,86 @@ mod tests {
             serde_json::to_string(&evidence).unwrap()
         );
     }
+    #[test]
+    #[ignore = "requires pinned Nushell checkout and populated Cargo registry/Git caches"]
+    fn pinned_nushell_full_lock_closure() {
+        let lock = PathBuf::from(
+            std::env::var_os("COMPOSER_NUSHELL_LOCK").expect("COMPOSER_NUSHELL_LOCK"),
+        );
+        let registry = PathBuf::from(
+            std::env::var_os("COMPOSER_NUSHELL_REGISTRY").expect("COMPOSER_NUSHELL_REGISTRY"),
+        );
+        let git_cache = PathBuf::from(
+            std::env::var_os("COMPOSER_NUSHELL_GIT_CACHE")
+                .expect("COMPOSER_NUSHELL_GIT_CACHE"),
+        );
+        let pins: BTreeMap<String, String> = serde_json::from_slice(
+            &fs::read(
+                std::env::var_os("COMPOSER_NUSHELL_PINS").expect("COMPOSER_NUSHELL_PINS"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let locals: BTreeSet<String> = serde_json::from_slice::<Vec<String>>(
+            &fs::read(
+                std::env::var_os("COMPOSER_NUSHELL_LOCALS").expect("COMPOSER_NUSHELL_LOCALS"),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+        .into_iter()
+        .collect();
+        let git_pins: BTreeMap<String, String> = serde_json::from_slice(
+            &fs::read(
+                std::env::var_os("COMPOSER_NUSHELL_GIT_PINS")
+                    .expect("COMPOSER_NUSHELL_GIT_PINS"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let metadata: serde_json::Value = serde_json::from_slice(
+            &fs::read(
+                std::env::var_os("COMPOSER_NUSHELL_METADATA")
+                    .expect("COMPOSER_NUSHELL_METADATA"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+        let evidence = verify_lock_closure(
+            &lock,
+            &registry,
+            &locals,
+            &pins,
+            Some((&git_cache, &git_pins, &metadata)),
+        )
+        .unwrap();
+        let registry_packages = evidence["registry_packages"].as_array().unwrap();
+        let git_packages = evidence["git_packages"].as_array().unwrap();
+        assert_eq!(evidence["lock_package_count"].as_u64(), Some(1011));
+        assert_eq!(evidence["local_roots"].as_u64(), Some(46));
+        assert_eq!(registry_packages.len(), 964);
+        assert_eq!(git_packages.len(), 1);
+        assert_eq!(
+            git_packages[0]["commit"].as_str(),
+            Some("5004447cbc728b4de325e89aca298a5e528ec54d")
+        );
+        assert_eq!(
+            git_packages[0]["reviewed_tree"].as_str(),
+            Some("3e2e9362f840fd4ade44c0103e6b5fc493a96925")
+        );
+        assert_eq!(git_packages[0]["matched_files"].as_u64(), Some(125));
+        assert_eq!(
+            git_packages[0]["mutable_manifest_selector"].as_bool(),
+            Some(true)
+        );
+        if let Some(path) = std::env::var_os("COMPOSER_NUSHELL_EVIDENCE") {
+            fs::write(path, serde_json::to_vec_pretty(&evidence).unwrap()).unwrap();
+        }
+        println!(
+            "NUSHELL_PROVENANCE_EVIDENCE {}",
+            serde_json::to_string(&evidence).unwrap()
+        );
+    }
+
 }

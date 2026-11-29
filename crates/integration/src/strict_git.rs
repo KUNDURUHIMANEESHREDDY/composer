@@ -73,6 +73,45 @@ fn actual_files(
     }
     Ok(())
 }
+fn safe_branch(branch: &str) -> bool {
+    !branch.is_empty()
+        && branch.len() <= 100
+        && !branch.starts_with('.')
+        && !branch.starts_with('/')
+        && !branch.ends_with('/')
+        && !branch.contains("..")
+        && branch
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'-' | b'_'))
+}
+fn parse_lock_source(source: &str) -> Result<(&str, &str, bool), VerifiedRustError> {
+    let (urlquery, rev) = source
+        .strip_prefix("git+")
+        .and_then(|s| s.rsplit_once('#'))
+        .ok_or_else(|| reject("invalid Git lock source"))?;
+    if !valid_oid(rev) {
+        return Err(reject("Git lock source requires full 40-hex commit"));
+    }
+    let (url, query) = urlquery
+        .split_once('?')
+        .ok_or_else(|| reject("Git lock source requires an explicit selector"))?;
+    if composer_repository::GitHubRepository::parse(url).is_err() {
+        return Err(reject("Git source must be canonical HTTPS GitHub"));
+    }
+    if let Some(requested) = query.strip_prefix("rev=") {
+        if requested != rev {
+            return Err(reject("Git rev selector differs from locked commit"));
+        }
+        return Ok((url, rev, false));
+    }
+    if let Some(branch) = query.strip_prefix("branch=") {
+        if !safe_branch(branch) {
+            return Err(reject("unsafe Git branch selector"));
+        }
+        return Ok((url, rev, true));
+    }
+    Err(reject("only exact rev or branch Git selectors are supported"))
+}
 pub(crate) fn verify_git_package(
     source: &str,
     name: &str,
@@ -84,21 +123,7 @@ pub(crate) fn verify_git_package(
     if !valid_oid(tree) {
         return Err(reject("invalid reviewed tree pin"));
     }
-    let (urlrev, rev) = source
-        .strip_prefix("git+")
-        .and_then(|s| s.rsplit_once('#'))
-        .ok_or_else(|| reject("invalid Git lock source"))?;
-    let (url, requested) = urlrev
-        .rsplit_once("?rev=")
-        .ok_or_else(|| reject("full rev pin required"))?;
-    if !valid_oid(rev)
-        || requested != rev
-        || composer_repository::GitHubRepository::parse(url).is_err()
-    {
-        return Err(reject(
-            "Git source must be canonical HTTPS GitHub with exact rev",
-        ));
-    }
+    let (_url, rev, mutable_selector) = parse_lock_source(source)?;
     let packages = metadata
         .get("packages")
         .and_then(serde_json::Value::as_array)
@@ -184,7 +209,7 @@ pub(crate) fn verify_git_package(
         return Err(reject("resolved manifest absent from reviewed tree"));
     }
     Ok(
-        serde_json::json!({"package":name,"version":version,"source":source,"commit":rev,"reviewed_tree":tree,"matched_files":expected.len()}),
+        serde_json::json!({"package":name,"version":version,"source":source,"commit":rev,"reviewed_tree":tree,"matched_files":expected.len(),"mutable_manifest_selector":mutable_selector}),
     )
 }
 
@@ -192,27 +217,27 @@ pub(crate) fn verify_git_package(
 mod tests {
     use super::*;
     #[test]
-    fn git_provenance_refuses_non_exact_revs_and_manifest_path_escape() {
+    fn git_lock_source_requires_full_commit_and_safe_selector() {
+        let rev = "a".repeat(40);
+        let exact = format!("git+https://github.com/example/repo.git?rev={rev}#{rev}");
+        let branch = format!("git+https://github.com/example/repo?branch=main#{rev}");
+        assert!(!parse_lock_source(&exact).unwrap().2);
+        assert!(parse_lock_source(&branch).unwrap().2);
+        for source in [
+            format!("git+https://github.com/example/repo?rev=aaaaaaa#{rev}"),
+            "git+https://github.com/example/repo?branch=../main#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
+            format!("git+https://github.com/example/repo?tag=v1#{rev}"),
+            format!("git+file:///tmp/repo?rev={rev}#{rev}"),
+        ] {
+            assert!(parse_lock_source(&source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn git_provenance_refuses_manifest_path_escape() {
         let rev = "a".repeat(40);
         let tree = "b".repeat(40);
         let valid = format!("git+https://github.com/example/repo.git?rev={rev}#{rev}");
-        for source in [
-            format!("git+https://github.com/example/repo.git?branch=main#{rev}"),
-            format!("git+https://github.com/example/repo.git?rev=aaaaaaa#{rev}"),
-            format!("git+file:///tmp/repo?rev={rev}#{rev}"),
-        ] {
-            assert!(
-                verify_git_package(
-                    &source,
-                    "example",
-                    "1.0.0",
-                    &tree,
-                    Path::new("unused"),
-                    &serde_json::json!({})
-                )
-                .is_err()
-            );
-        }
         let metadata = serde_json::json!({"packages":[{"name":"example","version":"1.0.0","source":valid,"manifest_path":"/tmp/cargo/git/checkouts/repo-123/aaaaaaa/../../Cargo.toml"}]});
         let err = verify_git_package(
             &valid,
