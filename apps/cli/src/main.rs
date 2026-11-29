@@ -316,6 +316,12 @@ enum Command {
     ComposeDiscoveredBatch {
         target: PathBuf,
         #[arg(long)]
+        semantic_model: Option<PathBuf>,
+        #[arg(long, requires = "semantic_model")]
+        semantic_reranker: Option<PathBuf>,
+        #[arg(long, requires = "semantic_model")]
+        semantic_source_context: bool,
+        #[arg(long)]
         target_member: Option<String>,
         #[arg(long)]
         git_cache: Option<PathBuf>,
@@ -1080,6 +1086,9 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
         }
         Command::ComposeDiscoveredBatch {
             target,
+            semantic_model,
+            semantic_reranker,
+            semantic_source_context,
             target_member,
             git_cache,
             plan,
@@ -1091,6 +1100,9 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
         } => {
             let report = compose_contract_batch(&ContractBatchOptions {
                 target,
+                semantic_model,
+                semantic_reranker,
+                semantic_source_context,
                 target_member,
                 git_cache,
                 plan,

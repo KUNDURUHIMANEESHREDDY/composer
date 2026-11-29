@@ -34,6 +34,9 @@ pub struct ContractBatchOptions {
     pub license_reviewed: bool,
     pub target_member: Option<String>,
     pub git_cache: Option<PathBuf>,
+    pub semantic_model: Option<PathBuf>,
+    pub semantic_reranker: Option<PathBuf>,
+    pub semantic_source_context: bool,
 }
 fn reject(message: impl Into<String>) -> VerifiedRustError {
     VerifiedRustError::Unsafe(message.into())
@@ -90,6 +93,25 @@ fn compose_batch_worker(
         .map_err(|_| reject("batch verification worker panicked"))?
 }
 
+fn validate_selection_mode(
+    options: &ContractBatchOptions,
+    linked: bool,
+) -> Result<(), VerifiedRustError> {
+    if options.semantic_model.is_none()
+        && (options.semantic_reranker.is_some() || options.semantic_source_context)
+    {
+        return Err(reject(
+            "batch semantic reranking and source context require an encoder",
+        ));
+    }
+    if linked && options.semantic_model.is_some() {
+        return Err(reject(
+            "linked batch cannot replace discovery evidence with independent semantic ranking",
+        ));
+    }
+    Ok(())
+}
+
 fn compose_contract_batch_inner(
     options: &ContractBatchOptions,
     discoveries: Option<&[ExternalDiscoveryResult]>,
@@ -97,6 +119,7 @@ fn compose_contract_batch_inner(
     if !options.license_reviewed {
         return Err(VerifiedRustError::ReviewRequired);
     }
+    validate_selection_mode(options, discoveries.is_some())?;
     let steps = read_plan(&options.plan)?;
     if let Some(results) = discoveries
         && (results.len() != steps.len()
@@ -197,9 +220,9 @@ fn compose_contract_batch_inner(
                 license_reviewed: true,
                 strict_closure: true,
                 compiler_pool: true,
-                semantic_model: None,
-                semantic_reranker: None,
-                semantic_source_context: false,
+                semantic_model: options.semantic_model.clone(),
+                semantic_reranker: options.semantic_reranker.clone(),
+                semantic_source_context: options.semantic_source_context,
                 target_member: options.target_member.clone(),
                 strict_git_cache: options.git_cache.clone(),
             };
@@ -249,5 +272,33 @@ fn compose_contract_batch_inner(
             Ok(proof)
         }
         (result, _) => result,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn semantic_batch_requires_encoder_and_cannot_override_linked_evidence() {
+        let mut options = ContractBatchOptions {
+            target: PathBuf::new(),
+            output: PathBuf::new(),
+            plan: PathBuf::new(),
+            inventory: PathBuf::new(),
+            registry_cache: PathBuf::new(),
+            excluded_owners: vec![],
+            license_reviewed: true,
+            target_member: None,
+            git_cache: None,
+            semantic_model: None,
+            semantic_reranker: None,
+            semantic_source_context: false,
+        };
+        assert!(validate_selection_mode(&options, true).is_ok());
+        options.semantic_source_context = true;
+        assert!(validate_selection_mode(&options, false).is_err());
+        options.semantic_model = Some("local-model".into());
+        assert!(validate_selection_mode(&options, false).is_ok());
+        assert!(validate_selection_mode(&options, true).is_err());
     }
 }

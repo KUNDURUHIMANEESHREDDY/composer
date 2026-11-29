@@ -293,6 +293,12 @@ pub enum DecisionBinding {
         target_member: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         git_cache: Option<PathBuf>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        semantic_model: Option<PathBuf>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        semantic_reranker: Option<PathBuf>,
+        #[serde(default)]
+        semantic_source_context: bool,
     },
     RecoverUpstreamRust {
         target_root: PathBuf,

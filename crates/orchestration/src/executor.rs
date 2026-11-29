@@ -403,6 +403,9 @@ pub(crate) fn execute_binding(
             license_reviewed,
             target_member,
             git_cache,
+            semantic_model,
+            semantic_reranker,
+            semantic_source_context,
         } => {
             let options = ContractBatchOptions {
                 target: target.clone(),
@@ -414,6 +417,9 @@ pub(crate) fn execute_binding(
                 license_reviewed: *license_reviewed,
                 target_member: target_member.clone(),
                 git_cache: git_cache.clone(),
+                semantic_model: semantic_model.clone(),
+                semantic_reranker: semantic_reranker.clone(),
+                semantic_source_context: *semantic_source_context,
             };
             let mut result = if discovery_decision_ids.is_empty() {
                 compose_contract_batch(&options)
