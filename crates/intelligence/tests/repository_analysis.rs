@@ -234,7 +234,7 @@ fn resolves_nested_rust_imports_from_logical_module_directories() {
         let edge = graph
             .imports
             .iter()
-            .find(|i| i.source_file == PathBuf::from(source) && i.target == target)
+            .find(|i| i.source_file == std::path::Path::new(source) && i.target == target)
             .unwrap();
         assert_eq!(edge.resolution, ImportResolution::Local, "{target}");
         assert_eq!(

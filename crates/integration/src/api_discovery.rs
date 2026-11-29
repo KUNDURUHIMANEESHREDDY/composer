@@ -449,25 +449,22 @@ pub(crate) fn semantic_implementation(source: &str, symbol: &str) -> Option<Stri
             if matches!(n.kind(), "line_comment" | "block_comment") {
                 continue;
             }
-            if n.kind() == "call_expression" {
-                if let Some(callee) = n.child_by_field_name("function") {
-                    if callee.kind() == "identifier" {
-                        if let Ok(c) = callee.utf8_text(source.as_bytes()) {
-                            if functions.contains_key(c) {
-                                calls.insert(c.to_owned());
-                            }
-                        }
-                    }
-                }
+            if n.kind() == "call_expression"
+                && let Some(callee) = n.child_by_field_name("function")
+                && callee.kind() == "identifier"
+                && let Ok(c) = callee.utf8_text(source.as_bytes())
+                && functions.contains_key(c)
+            {
+                calls.insert(c.to_owned());
             }
             if n.child_count() == 0 {
-                if let Ok(token) = n.utf8_text(source.as_bytes()) {
-                    if code.len() + token.len() + 1 <= 600 {
-                        if !code.is_empty() {
-                            code.push(' ');
-                        }
-                        code.push_str(token);
+                if let Ok(token) = n.utf8_text(source.as_bytes())
+                    && code.len() + token.len() < 600
+                {
+                    if !code.is_empty() {
+                        code.push(' ');
                     }
+                    code.push_str(token);
                 }
             } else {
                 let mut c = n.walk();
@@ -799,12 +796,12 @@ fn scan_public_api(
                             let mut associated = Vec::new();
                             let mut ac = items.walk();
                             for item in items.named_children(&mut ac) {
-                                if matches!(item.kind(), "associated_type" | "type_item") {
-                                    if let Ok(t) = item.utf8_text(source.as_bytes()) {
-                                        associated.push(t.chars().take(120).collect::<String>());
-                                        if associated.len() >= 4 {
-                                            break;
-                                        }
+                                if matches!(item.kind(), "associated_type" | "type_item")
+                                    && let Ok(t) = item.utf8_text(source.as_bytes())
+                                {
+                                    associated.push(t.chars().take(120).collect::<String>());
+                                    if associated.len() >= 4 {
+                                        break;
                                     }
                                 }
                             }

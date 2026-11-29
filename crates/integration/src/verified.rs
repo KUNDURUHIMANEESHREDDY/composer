@@ -1344,13 +1344,15 @@ pub(crate) fn docker_build(
         None,
         image_id,
         container_user,
-        VerifierTestScope {
-            contract_focused: false,
-            member_package: None,
+        DockerBuildPolicy {
+            scope: VerifierTestScope {
+                contract_focused: false,
+                member_package: None,
+            },
+            resolve_only: false,
+            strict_locked: false,
+            strict_workspace: false,
         },
-        false,
-        false,
-        false,
     )
 }
 
@@ -1378,10 +1380,12 @@ pub(crate) fn docker_build_with_git_cache(
         Some(git_cache),
         image_id,
         container_user,
-        scope,
-        false,
-        false,
-        false,
+        DockerBuildPolicy {
+            scope,
+            resolve_only: false,
+            strict_locked: false,
+            strict_workspace: false,
+        },
     )
 }
 
@@ -1611,13 +1615,15 @@ pub(crate) fn docker_resolve_lock(
         git_cache,
         image_id,
         user,
-        VerifierTestScope {
-            contract_focused: false,
-            member_package: None,
+        DockerBuildPolicy {
+            scope: VerifierTestScope {
+                contract_focused: false,
+                member_package: None,
+            },
+            resolve_only: true,
+            strict_locked: false,
+            strict_workspace: workspace,
         },
-        true,
-        false,
-        workspace,
     )
 }
 
@@ -1637,14 +1643,23 @@ pub(crate) fn docker_build_strict(
         git_cache,
         image_id,
         user,
-        VerifierTestScope {
-            contract_focused: false,
-            member_package: None,
+        DockerBuildPolicy {
+            scope: VerifierTestScope {
+                contract_focused: false,
+                member_package: None,
+            },
+            resolve_only: false,
+            strict_locked: true,
+            strict_workspace: workspace,
         },
-        false,
-        true,
-        workspace,
     )
+}
+
+struct DockerBuildPolicy<'a> {
+    scope: VerifierTestScope<'a>,
+    resolve_only: bool,
+    strict_locked: bool,
+    strict_workspace: bool,
 }
 
 fn docker_build_internal(
@@ -1654,11 +1669,14 @@ fn docker_build_internal(
     git_cache: Option<&Path>,
     image_id: &str,
     container_user: &str,
-    scope: VerifierTestScope<'_>,
-    resolve_only: bool,
-    strict_locked: bool,
-    strict_workspace: bool,
+    policy: DockerBuildPolicy<'_>,
 ) -> Result<String, VerifiedRustError> {
+    let DockerBuildPolicy {
+        scope,
+        resolve_only,
+        strict_locked,
+        strict_workspace,
+    } = policy;
     let contract_focused = scope.contract_focused;
     let workspace_member_package = scope.member_package;
     // A requested gVisor runtime is mandatory, never best-effort.

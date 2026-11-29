@@ -549,19 +549,18 @@ pub fn verify_upstream_crate(
         }
         let locked_checksum =
             locked_registry_checksum(&lockfile, &options.package, &options.version)?;
-        if let Some(expected) = options.expected_archive_sha256.as_deref() {
-            if locked_checksum != expected
+        if let Some(expected) = options.expected_archive_sha256.as_deref()
+            && (locked_checksum != expected
                 || Some(crate::registry_provenance::verify_archive(
                     &options.registry_cache,
                     &options.package,
                     &options.version,
                     expected,
-                )?) != archive_files
-            {
-                return Err(VerifiedRustError::Unsafe(
-                    "reviewed archive / Cargo lock checksum mismatch".into(),
-                ));
-            }
+                )?) != archive_files)
+        {
+            return Err(VerifiedRustError::Unsafe(
+                "reviewed archive / Cargo lock checksum mismatch".into(),
+            ));
         }
         // Cargo's resolved lock graph is preserved as structured evidence,
         // not inferred from source names or a shallow cargo tree listing.

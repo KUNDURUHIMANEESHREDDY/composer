@@ -33,17 +33,26 @@ fn pinned_nightjar_requested(model: &Path) -> bool {
             == Some("onnx")
 }
 
+pub(crate) struct RankingModel<'a> {
+    pub model: &'a Path,
+    pub reranker: Option<&'a Path>,
+    pub source_context: bool,
+}
+
 pub(crate) fn rank(
     query: &str,
     signature: Option<&str>,
     kind: &str,
-    model: &Path,
-    reranker: Option<&Path>,
-    source_context: bool,
+    ranking: RankingModel<'_>,
     registry: &Path,
     inventory: &ReviewedApiInventory,
     excluded: &[String],
 ) -> Result<(Vec<UpstreamRecoveryCandidate>, Vec<SemanticRank>), VerifiedRustError> {
+    let RankingModel {
+        model,
+        reranker,
+        source_context,
+    } = ranking;
     if query.trim().is_empty() || query.chars().count() > 512 || query.chars().any(char::is_control)
     {
         return Err(VerifiedRustError::Unsafe("invalid semantic query".into()));
@@ -125,12 +134,11 @@ pub(crate) fn rank(
             {
                 doc = d;
             }
-            if source_context {
-                if let Some(body) =
+            if source_context
+                && let Some(body) =
                     crate::api_discovery::semantic_implementation(&source, &c.public_symbol)
-                {
-                    context = body;
-                }
+            {
+                context = body;
             }
         }
         let desc = format!(
@@ -317,9 +325,11 @@ mod replay_tests {
                 &case.query,
                 Some(&case.signature),
                 "scalar",
-                &model,
-                None,
-                source_context,
+                RankingModel {
+                    model: &model,
+                    reranker: None,
+                    source_context,
+                },
                 &registry,
                 &inventory,
                 &[],
