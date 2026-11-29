@@ -248,6 +248,35 @@ fn reviewed_owned_string_adapter(
     )))
 }
 
+/// Reuse only an exact, ordinary registry dependency with identical feature policy.
+pub(crate) fn exact_dependency_matches(
+    value: &toml::Value,
+    key: &str,
+    package: &str,
+    version: &str,
+    disable_defaults: bool,
+) -> bool {
+    let pin = format!("={version}");
+    if let Some(text) = value.as_str() {
+        return key == package && text == pin && !disable_defaults;
+    }
+    let Some(table) = value.as_table() else {
+        return false;
+    };
+    table
+        .keys()
+        .all(|k| matches!(k.as_str(), "package" | "version" | "default-features"))
+        && table
+            .get("package")
+            .map_or(key == package, |v| v.as_str() == Some(package))
+        && table.get("version").and_then(toml::Value::as_str) == Some(pin.as_str())
+        && table
+            .get("default-features")
+            .map_or(!disable_defaults, |v| {
+                v.as_bool() == Some(!disable_defaults)
+            })
+}
+
 /// Publish a new target copy ONLY after Cargo's offline sandbox has compiled
 /// the exact released upstream crate and run target-owned behavioral tests.
 /// Caller must independently review licenses and selected upstream capabilities.
@@ -338,6 +367,21 @@ pub fn verify_upstream_crate(
             "upstream crate adoption requires a standalone Cargo package".into(),
         ));
     }
+    let reuse_dependency = options.strict_closure_pins.is_some()
+        && options.expected_archive_sha256.is_some()
+        && cargo
+            .get("dependencies")
+            .and_then(toml::Value::as_table)
+            .and_then(|deps| deps.get(dependency_key))
+            .is_some_and(|v| {
+                exact_dependency_matches(
+                    v,
+                    dependency_key,
+                    &options.package,
+                    &options.version,
+                    options.disable_default_features,
+                )
+            });
     let lib = target_dir.join("src/lib.rs");
     let lib_meta = fs::symlink_metadata(&lib)?;
     if !lib_meta.is_file() || lib_meta.file_type().is_symlink() {
@@ -347,7 +391,9 @@ pub fn verify_upstream_crate(
     }
     let lib_source = fs::read_to_string(&lib)?;
     if lib_source.contains(&format!("pub fn {}", options.target_alias))
-        || lib_source.contains(&format!("pub use {}", dependency_key.replace('-', "_")))
+        || lib_source.contains(&format!(" as {};", options.target_alias))
+        || (!reuse_dependency
+            && lib_source.contains(&format!("pub use {}", dependency_key.replace('-', "_"))))
     {
         return Err(VerifiedRustError::Unsafe(
             "target alias or upstream export may collide".into(),
@@ -355,10 +401,11 @@ pub fn verify_upstream_crate(
     }
     // Prevent silently rewriting or shadowing existing dependency requirements.
     for group in ["dependencies", "build-dependencies", "dev-dependencies"] {
-        if cargo
-            .get(group)
-            .and_then(toml::Value::as_table)
-            .is_some_and(|table| table.contains_key(dependency_key))
+        if !(reuse_dependency && group == "dependencies")
+            && cargo
+                .get(group)
+                .and_then(toml::Value::as_table)
+                .is_some_and(|table| table.contains_key(dependency_key))
         {
             return Err(VerifiedRustError::Dependency(format!(
                 "target already declares {}; resolve the dependency explicitly first",
@@ -399,7 +446,9 @@ pub fn verify_upstream_crate(
     } else {
         toml::Value::String(format!("={}", options.version))
     };
-    dependencies.insert(dependency_key.to_owned(), dependency_value);
+    if !reuse_dependency {
+        dependencies.insert(dependency_key.to_owned(), dependency_value);
+    }
 
     let dest = &options.output_root;
     if dest.exists() {
@@ -440,7 +489,9 @@ pub fn verify_upstream_crate(
         let staged_member = staged.join(&layout.relative_dir);
         let edited = toml::to_string_pretty(&cargo)
             .map_err(|err| VerifiedRustError::Toml(err.to_string()))?;
-        fs::write(staged_member.join("Cargo.toml"), edited)?;
+        if !reuse_dependency {
+            fs::write(staged_member.join("Cargo.toml"), edited)?;
+        }
         let mut updated_lib = lib_source.clone();
         if let Some(adapter) = &string_adapter {
             updated_lib.push_str(adapter);
@@ -603,6 +654,7 @@ pub fn verify_upstream_crate(
             "public_symbol": options.public_symbol,
             "target_alias": options.target_alias,
             "dependency_alias": options.dependency_alias,
+            "existing_dependency_reused": reuse_dependency,
             "default_features_disabled": options.disable_default_features,
             "macro_contract": options.macro_contract,
             "target_signature": options.target_signature,
@@ -766,6 +818,39 @@ mod tests {
         assert!(matches!(
             verify_upstream_crate(&opts),
             Err(VerifiedRustError::ReviewRequired)
+        ));
+    }
+}
+
+#[cfg(test)]
+mod exact_reuse_tests {
+    use super::*;
+    #[test]
+    fn exact_registry_dependency_reuse_requires_same_version_and_policy() {
+        let plain = toml::Value::String("=0.11.1".into());
+        assert!(exact_dependency_matches(
+            &plain, "strsim", "strsim", "0.11.1", false
+        ));
+        assert!(!exact_dependency_matches(
+            &plain, "strsim", "strsim", "0.10.0", false
+        ));
+        assert!(!exact_dependency_matches(
+            &plain, "strsim", "strsim", "0.11.1", true
+        ));
+        let manifest: toml::Value = toml::from_str("[dependencies]\ncomposer_strsim = {package='strsim', version='=0.11.1', default-features=false}\nunsafe_src = {package='strsim', version='=0.11.1', path='../local'}").unwrap();
+        assert!(exact_dependency_matches(
+            &manifest["dependencies"]["composer_strsim"],
+            "composer_strsim",
+            "strsim",
+            "0.11.1",
+            true
+        ));
+        assert!(!exact_dependency_matches(
+            &manifest["dependencies"]["unsafe_src"],
+            "unsafe_src",
+            "strsim",
+            "0.11.1",
+            false
         ));
     }
 }

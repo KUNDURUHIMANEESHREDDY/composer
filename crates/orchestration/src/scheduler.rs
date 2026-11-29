@@ -50,6 +50,8 @@ pub enum OrchestrationError {
     VerifierBindingMustBeExact { index: usize },
     #[error("multiple equally specific binding rules match decision {0}")]
     AmbiguousBinding(String),
+    #[error("invalid linked discovery for decision {0}")]
+    InvalidDiscoveryLink(String),
     #[error("scheduler max_engine_executions must be 1-{MAX_ENGINE_EXECUTIONS}")]
     InvalidExecutionLimit,
     #[error("scheduler engine execution limit exceeded")]
@@ -158,7 +160,28 @@ pub fn execute_architecture(
             }
             engine_executions += 1;
 
-            match execute_binding(binding) {
+            let ids: Vec<&str> = match binding {
+                DecisionBinding::ContractDrivenRust {
+                    discovery_decision_id: Some(id),
+                    ..
+                } => vec![id.as_str()],
+                DecisionBinding::ContractBatchRust {
+                    discovery_decision_ids,
+                    ..
+                } => discovery_decision_ids.iter().map(String::as_str).collect(),
+                _ => vec![],
+            };
+            let discovery: Vec<_> = ids
+                .iter()
+                .filter_map(|id| {
+                    records[*index_by_id.get(*id).expect("validated source link")]
+                        .evidence_sha256
+                        .as_ref()
+                        .and_then(|sha| evidence_by_sha.get(sha))
+                        .filter(|e| e.engine == crate::EngineKind::DiscoverExternalRust)
+                })
+                .collect();
+            match execute_binding(binding, &discovery) {
                 Ok(evidence) => {
                     let status = status_for_evidence(&evidence);
                     cache.insert(fingerprint, evidence.clone());
@@ -310,9 +333,95 @@ fn validate_manifest(
     }
 
     for decision in &plan.decisions {
-        let _ = resolve_binding(decision, manifest)?;
+        if let Some(DecisionBinding::ContractBatchRust {
+            discovery_decision_ids,
+            registry_cache,
+            ..
+        }) = resolve_binding(decision, manifest)?
+        {
+            if !discovery_decision_ids.is_empty() {
+                let mut unique = std::collections::HashSet::new();
+                if !(2..=5).contains(&discovery_decision_ids.len()) {
+                    return Err(OrchestrationError::InvalidDiscoveryLink(
+                        decision.id.clone(),
+                    ));
+                }
+                for id in discovery_decision_ids {
+                    let source = plan.decisions.iter().find(|d| &d.id == id);
+                    let matching = if let Some(source) = source {
+                        matches!(resolve_binding(source, manifest)?, Some(DecisionBinding::DiscoverExternalRust { registry_cache: cache, .. }) if cache == registry_cache)
+                    } else {
+                        false
+                    };
+                    if !unique.insert(id) || !matching || !is_ancestor(plan, decision, id) {
+                        return Err(OrchestrationError::InvalidDiscoveryLink(
+                            decision.id.clone(),
+                        ));
+                    }
+                }
+            }
+        }
+        if let Some(DecisionBinding::ContractDrivenRust {
+            discovery_decision_id: Some(id),
+            query,
+            api_kind,
+            registry_cache,
+            strict_closure,
+            semantic_model,
+            semantic_reranker,
+            semantic_source_context,
+            ..
+        }) = resolve_binding(decision, manifest)?
+        {
+            let source = plan.decisions.iter().find(|d| &d.id == id);
+            let matching = if let Some(source) = source {
+                matches!(resolve_binding(source, manifest)?,
+                    Some(DecisionBinding::DiscoverExternalRust {query: q, api_kind: k, registry_cache: cache, ..})
+                    if q == query && k == api_kind && cache == registry_cache)
+            } else {
+                false
+            };
+            // A linked source can only be a predecessor in the plan, never an
+            // unrelated or future decision. The existing DAG enforces readiness.
+            if !matching
+                || !is_ancestor(plan, decision, id)
+                || !strict_closure
+                || semantic_model.is_some()
+                || semantic_reranker.is_some()
+                || *semantic_source_context
+            {
+                return Err(OrchestrationError::InvalidDiscoveryLink(
+                    decision.id.clone(),
+                ));
+            }
+        }
     }
     Ok(())
+}
+
+fn is_ancestor(plan: &ArchitecturePlan, decision: &ArchitectureDecision, id: &str) -> bool {
+    let by_id = plan
+        .decisions
+        .iter()
+        .map(|d| (d.id.as_str(), d))
+        .collect::<HashMap<_, _>>();
+    let mut pending = decision
+        .dependencies
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let mut visited = std::collections::HashSet::new();
+    while let Some(next) = pending.pop() {
+        if next == id {
+            return true;
+        }
+        if visited.insert(next) {
+            if let Some(parent) = by_id.get(next) {
+                pending.extend(parent.dependencies.iter().map(String::as_str));
+            }
+        }
+    }
+    false
 }
 
 fn resolve_binding<'a>(
@@ -565,6 +674,59 @@ mod tests {
         ] {
             assert_eq!(route_family(category), EngineFamily::Verifier);
         }
+    }
+
+    #[test]
+    fn linked_discovery_requires_a_real_predecessor_and_matching_binding() {
+        let plan = compile_architecture("build a local task app").unwrap();
+        let source = plan
+            .decisions
+            .iter()
+            .find(|d| d.id == "product-contract-boundary")
+            .unwrap();
+        let verifier = plan
+            .decisions
+            .iter()
+            .find(|d| {
+                crate::EngineKind::ContractDrivenRust.supports_category(d.category)
+                    && is_ancestor(&plan, d, &source.id)
+            })
+            .unwrap();
+        let root = std::env::temp_dir();
+        let mut rules = vec![BindingRule {
+            selector: BindingSelector { decision_id: Some(source.id.clone()), subsystem: None, category: None },
+            binding: DecisionBinding::DiscoverExternalRust { query: "jaro".into(), function_name: Some("jaro".into()), api_kind: "scalar".into(), registry_cache: root.clone(), exclude_owners: vec![], max_candidates: 5 },
+        }, BindingRule {
+            selector: BindingSelector { decision_id: Some(verifier.id.clone()), subsystem: None, category: None },
+            binding: serde_json::from_value(serde_json::json!({
+                "engine":"contract_driven_rust","discovery_decision_id":source.id,"query":"jaro",
+                "inventory":root.join("inventory.json"),"target":root,"output":root.join("new-output"),
+                "target_alias":"ported_jaro","contract_test":"tests/contract.rs",
+                "registry_cache":root,"license_reviewed":true,"strict_closure":true
+            })).unwrap(),
+        }];
+        assert!(binding_requests(&plan, &manifest(rules.clone())).is_ok());
+        assert!(matches!(
+            binding_requests(&plan, &manifest(vec![rules[1].clone()])),
+            Err(OrchestrationError::InvalidDiscoveryLink(_))
+        ));
+        if let DecisionBinding::DiscoverExternalRust { query, .. } = &mut rules[0].binding {
+            *query = "crc32".into();
+        }
+        assert!(matches!(
+            binding_requests(&plan, &manifest(rules.clone())),
+            Err(OrchestrationError::InvalidDiscoveryLink(_))
+        ));
+        if let DecisionBinding::DiscoverExternalRust { query, .. } = &mut rules[0].binding {
+            *query = "jaro".into();
+        }
+        if let DecisionBinding::ContractDrivenRust { strict_closure, .. } = &mut rules[1].binding {
+            *strict_closure = false;
+        }
+        assert!(matches!(
+            binding_requests(&plan, &manifest(rules)),
+            Err(OrchestrationError::InvalidDiscoveryLink(_))
+        ));
     }
 
     #[test]

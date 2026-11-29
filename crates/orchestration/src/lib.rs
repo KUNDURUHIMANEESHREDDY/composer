@@ -5,7 +5,10 @@
 //! tests, inventories, credentials, or runtime images. Concrete execution requires
 //! typed bindings supplied in a bounded manifest.
 
+mod assisted;
+mod context;
 mod executor;
+mod glue;
 mod model;
 mod scheduler;
 
@@ -18,3 +21,12 @@ pub use model::{
 pub use scheduler::{
     BindingRequest, OrchestrationError, binding_requests, execute_architecture, route_family,
 };
+
+pub use assisted::{
+    AssistedComposition, BindingCandidate, BindingChoice, CompositionModel, HttpCompositionModel,
+    IntentCapability, IntentProposal, ModelProvider, compose_assisted,
+};
+
+pub use context::{BindingContext, ContractContext, SourceContext, derive_candidates};
+
+pub use glue::compose_glue;

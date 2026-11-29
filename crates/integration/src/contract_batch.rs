@@ -1,7 +1,10 @@
 //! Transactional publication of a bounded batch of reviewed external APIs.
 //! Intermediate outputs are private disposable copies. The final stage runs
 //! all original tests and all accumulated target-owned contracts.
-use crate::{ContractDrivenOptions, VerifiedRustError, compose_contract_driven};
+use crate::{
+    ContractDrivenOptions, ExternalDiscoveryResult, VerifiedRustError, compose_contract_driven,
+    compose_contract_from_discovery,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
@@ -63,22 +66,52 @@ pub fn compose_contract_batch(
     // Windows' default main-thread stack is small. This bounded worker
     // accommodates the existing nested compiler/recovery and JSON paths.
     // It does not increase candidate, dependency, or recursion bounds.
+    compose_batch_worker(options, None)
+}
+
+/// Consume one current-run discovery result per ordered batch stage.
+pub fn compose_contract_batch_linked(
+    options: &ContractBatchOptions,
+    discoveries: Vec<ExternalDiscoveryResult>,
+) -> Result<serde_json::Value, VerifiedRustError> {
+    compose_batch_worker(options, Some(discoveries))
+}
+
+fn compose_batch_worker(
+    options: &ContractBatchOptions,
+    discoveries: Option<Vec<ExternalDiscoveryResult>>,
+) -> Result<serde_json::Value, VerifiedRustError> {
     let owned = options.clone();
     std::thread::Builder::new()
         .name("composer-contract-batch".into())
         .stack_size(8 * 1024 * 1024)
-        .spawn(move || compose_contract_batch_inner(&owned))?
+        .spawn(move || compose_contract_batch_inner(&owned, discoveries.as_deref()))?
         .join()
         .map_err(|_| reject("batch verification worker panicked"))?
 }
 
 fn compose_contract_batch_inner(
     options: &ContractBatchOptions,
+    discoveries: Option<&[ExternalDiscoveryResult]>,
 ) -> Result<serde_json::Value, VerifiedRustError> {
     if !options.license_reviewed {
         return Err(VerifiedRustError::ReviewRequired);
     }
     let steps = read_plan(&options.plan)?;
+    if let Some(results) = discoveries {
+        if results.len() != steps.len()
+            || steps.iter().zip(results).any(|(step, result)| {
+                step.query != result.query
+                    || step.api_kind != result.api_kind
+                    || result.candidates.is_empty()
+                    || result.candidates.len() > 5
+            })
+        {
+            return Err(reject(
+                "batch discovery evidence does not match ordered stages",
+            ));
+        }
+    }
     let source = options.target.canonicalize()?;
     if !matches!(
         options.output.components().next_back(),
@@ -150,7 +183,7 @@ fn compose_contract_batch_inner(
                 &contracts[index],
             )?;
             let next = scratch.join(format!("step-{}", index + 1));
-            let report = compose_contract_driven(&ContractDrivenOptions {
+            let stage_options = ContractDrivenOptions {
                 query: step.query.clone(),
                 inventory: options.inventory.clone(),
                 target: current.clone(),
@@ -170,7 +203,11 @@ fn compose_contract_batch_inner(
                 semantic_source_context: false,
                 target_member: options.target_member.clone(),
                 strict_git_cache: options.git_cache.clone(),
-            })?;
+            };
+            let report = match discoveries {
+                Some(results) => compose_contract_from_discovery(&stage_options, &results[index]),
+                None => compose_contract_driven(&stage_options),
+            }?;
             if !report.completed {
                 return Err(reject(format!(
                     "batch step {} failed; nothing published: {}",

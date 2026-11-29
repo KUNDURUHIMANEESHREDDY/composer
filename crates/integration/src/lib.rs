@@ -12,6 +12,7 @@ mod contract_driven;
 mod dependencies;
 mod external_discovery;
 mod git_discovery;
+mod glue;
 mod multifile;
 mod polyglot;
 mod registry_provenance;
@@ -40,8 +41,13 @@ pub use compatibility::{
     CompatibilityPlan, IntegrationStrategy, SymbolCollision, TargetProfile, TestEvidence,
     plan_integration,
 };
-pub use contract_batch::{ContractBatchOptions, compose_contract_batch};
-pub use contract_driven::{ContractDrivenOptions, ContractDrivenResult, compose_contract_driven};
+pub use contract_batch::{
+    ContractBatchOptions, compose_contract_batch, compose_contract_batch_linked,
+};
+pub use contract_driven::{
+    ContractDrivenOptions, ContractDrivenResult, compose_contract_driven,
+    compose_contract_from_discovery,
+};
 pub use dependencies::{
     DependencyEcosystem, DependencyInventory, DependencyKind, DependencyRequirement,
     LicenseDeclaration, RequirementStatus,
@@ -67,3 +73,5 @@ pub use verified::{
 };
 pub use verify::{CapsuleVerification, VerificationError, VerifiedCapsule, verify_capsule};
 pub use wire::{RustWiringError, RustWiringOptions, RustWiringResult, wire_rust_module};
+
+pub use glue::{GlueApi, GlueContract, GlueExpr, GlueOptions, GlueType, render_glue, verify_glue};

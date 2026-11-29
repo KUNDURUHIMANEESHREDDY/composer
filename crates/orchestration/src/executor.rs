@@ -2,9 +2,10 @@ use composer_core::FailureClass;
 use composer_integration::{
     ContractBatchOptions, ContractDrivenOptions, ExternalDiscoveryOptions, IntegrationOptions,
     RustWiringOptions, UpstreamRecoveryOptions, VerifiedRustOptions, apply_integration,
-    compose_contract_batch, compose_contract_driven, compose_verified_polyglot,
-    compose_verified_rust, discover_external_rust, discover_public_git, plan_integration,
-    recover_upstream_crate, verify_capsule, wire_rust_module,
+    compose_contract_batch, compose_contract_batch_linked, compose_contract_driven,
+    compose_contract_from_discovery, compose_verified_polyglot, compose_verified_rust,
+    discover_external_rust, discover_public_git, plan_integration, recover_upstream_crate,
+    verify_capsule, wire_rust_module,
 };
 use composer_intelligence::{
     CapsuleOptions, analyze_repository, create_feature_capsule, recommend_feature_seeds,
@@ -30,7 +31,11 @@ impl EngineFailure {
     }
 }
 
-pub(crate) fn execute_binding(binding: &DecisionBinding) -> Result<EngineEvidence, EngineFailure> {
+pub(crate) fn execute_binding(
+    binding: &DecisionBinding,
+    discoveries: &[&EngineEvidence],
+) -> Result<EngineEvidence, EngineFailure> {
+    let discovery = discoveries.first().copied();
     let kind = binding.engine_kind();
     let family = binding.family();
     let assurance = binding.assurance();
@@ -83,6 +88,7 @@ pub(crate) fn execute_binding(binding: &DecisionBinding) -> Result<EngineEvidenc
             let graph = analyze_repository(repository)
                 .map_err(|error| EngineFailure::new(FailureClass::Build, error))?;
             let candidates = recommend_feature_seeds(&graph, capability_id, description, *limit);
+            require_candidates(candidates.len(), "feature recommendation")?;
             (
                 format!("ranked {} feature seed candidates", candidates.len()),
                 to_value(candidates, FailureClass::Integration)?,
@@ -138,6 +144,7 @@ pub(crate) fn execute_binding(binding: &DecisionBinding) -> Result<EngineEvidenc
                 max_candidates: *max_candidates,
             })
             .map_err(|error| EngineFailure::new(FailureClass::Dependency, error))?;
+            require_candidates(result.candidates.len(), "external Rust discovery")?;
             (
                 format!(
                     "discovered {} external Rust candidates",
@@ -154,6 +161,7 @@ pub(crate) fn execute_binding(binding: &DecisionBinding) -> Result<EngineEvidenc
         } => {
             let result = discover_public_git(query, *limit, exclude_owners, *registry_absent_only)
                 .map_err(|error| EngineFailure::new(FailureClass::Dependency, error))?;
+            require_candidates(result.candidates.len(), "public Git discovery")?;
             (
                 format!(
                     "discovered {} public Git candidates",
@@ -279,6 +287,7 @@ pub(crate) fn execute_binding(binding: &DecisionBinding) -> Result<EngineEvidenc
             )
         }
         DecisionBinding::ContractDrivenRust {
+            discovery_decision_id,
             query,
             inventory,
             target,
@@ -299,7 +308,7 @@ pub(crate) fn execute_binding(binding: &DecisionBinding) -> Result<EngineEvidenc
             target_member,
             strict_git_cache,
         } => {
-            let result = compose_contract_driven(&ContractDrivenOptions {
+            let options = ContractDrivenOptions {
                 query: query.clone(),
                 inventory: inventory.clone(),
                 target: target.clone(),
@@ -319,20 +328,50 @@ pub(crate) fn execute_binding(binding: &DecisionBinding) -> Result<EngineEvidenc
                 semantic_source_context: *semantic_source_context,
                 target_member: target_member.clone(),
                 strict_git_cache: strict_git_cache.clone(),
-            })
+            };
+            let result = if discovery_decision_id.is_some() {
+                let evidence = discovery.ok_or_else(|| {
+                    EngineFailure::new(
+                        FailureClass::Dependency,
+                        "linked discovery evidence missing",
+                    )
+                })?;
+                let prior = serde_json::from_value(evidence.payload.clone())
+                    .map_err(|error| EngineFailure::new(FailureClass::Dependency, error))?;
+                compose_contract_from_discovery(&options, &prior)
+            } else {
+                compose_contract_driven(&options)
+            }
             .map_err(|error| EngineFailure::new(FailureClass::Contract, error))?;
-            if !result.completed {
+            if !result.completed
+                || !result
+                    .integration
+                    .as_ref()
+                    .is_some_and(|r| r.tests_passed && r.original_target_unchanged)
+            {
                 return Err(EngineFailure::new(
                     FailureClass::Contract,
-                    "no reviewed candidate passed the independent contract",
+                    format!(
+                        "no reviewed candidate passed the independent contract: {}",
+                        result
+                            .integration
+                            .as_ref()
+                            .map(|r| serde_json::to_string(&r.attempts).unwrap_or_default())
+                            .unwrap_or_default()
+                    ),
                 ));
             }
-            (
-                "contract-driven Rust integration completed".into(),
-                to_value(result, FailureClass::Contract)?,
-            )
+            let mut payload = to_value(result, FailureClass::Contract)?;
+            if let (Some(id), Some(source)) = (discovery_decision_id, discovery) {
+                payload["linked_discovery"] = serde_json::json!({
+                    "decision_id": id,
+                    "payload_sha256": source.payload_sha256,
+                });
+            }
+            ("contract-driven Rust integration completed".into(), payload)
         }
         DecisionBinding::ContractBatchRust {
+            discovery_decision_ids,
             target,
             output,
             plan,
@@ -343,7 +382,7 @@ pub(crate) fn execute_binding(binding: &DecisionBinding) -> Result<EngineEvidenc
             target_member,
             git_cache,
         } => {
-            let result = compose_contract_batch(&ContractBatchOptions {
+            let options = ContractBatchOptions {
                 target: target.clone(),
                 output: output.clone(),
                 plan: plan.clone(),
@@ -353,8 +392,36 @@ pub(crate) fn execute_binding(binding: &DecisionBinding) -> Result<EngineEvidenc
                 license_reviewed: *license_reviewed,
                 target_member: target_member.clone(),
                 git_cache: git_cache.clone(),
-            })
+            };
+            let mut result = if discovery_decision_ids.is_empty() {
+                compose_contract_batch(&options)
+            } else {
+                if discovery_decision_ids.len() != discoveries.len() {
+                    return Err(EngineFailure::new(
+                        FailureClass::Dependency,
+                        "missing linked batch discovery evidence",
+                    ));
+                }
+                let prior = discoveries
+                    .iter()
+                    .map(|e| serde_json::from_value(e.payload.clone()))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|error| EngineFailure::new(FailureClass::Dependency, error))?;
+                compose_contract_batch_linked(&options, prior)
+            }
             .map_err(|error| EngineFailure::new(FailureClass::Contract, error))?;
+            if result["completed"] != true
+                || result["integrations_verified"].as_u64().unwrap_or(0) < 2
+            {
+                return Err(EngineFailure::new(
+                    FailureClass::Contract,
+                    "batch missing verification proof",
+                ));
+            }
+            if !discovery_decision_ids.is_empty() {
+                result["linked_discoveries"] = serde_json::json!(discovery_decision_ids.iter().zip(discoveries).map(|(id,e)|
+                    serde_json::json!({"decision_id":id,"payload_sha256":e.payload_sha256})).collect::<Vec<_>>());
+            }
             ("contract batch verified and published".into(), result)
         }
         DecisionBinding::RecoverUpstreamRust {
@@ -441,4 +508,26 @@ fn to_value(
 
 fn bounded_message(value: &str) -> String {
     value.chars().take(MAX_FAILURE_CHARS).collect()
+}
+
+fn require_candidates(count: usize, operation: &str) -> Result<(), EngineFailure> {
+    if count == 0 {
+        return Err(EngineFailure::new(
+            FailureClass::Dependency,
+            format!("{operation} returned zero candidates"),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod candidate_tests {
+    use super::*;
+    #[test]
+    fn empty_discovery_is_a_failure_not_completion() {
+        let err = require_candidates(0, "external Rust discovery").unwrap_err();
+        assert_eq!(err.class, FailureClass::Dependency);
+        assert!(err.message.contains("zero candidates"));
+        assert!(require_candidates(1, "external Rust discovery").is_ok());
+    }
 }

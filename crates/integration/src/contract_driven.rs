@@ -259,6 +259,41 @@ fn load_inventory(path: &Path) -> Result<ReviewedApiInventory, VerifiedRustError
 pub fn compose_contract_driven(
     options: &ContractDrivenOptions,
 ) -> Result<ContractDrivenResult, VerifiedRustError> {
+    compose_contract_driven_inner(options, None)
+}
+
+/// Consume a prior discovery result instead of searching again. Discovery remains
+/// advisory: only independently reviewed pinned inventory entries can execute.
+pub fn compose_contract_from_discovery(
+    options: &ContractDrivenOptions,
+    discovery: &ExternalDiscoveryResult,
+) -> Result<ContractDrivenResult, VerifiedRustError> {
+    validate_linked_discovery(options, discovery)?;
+    compose_contract_driven_inner(options, Some(discovery))
+}
+
+fn validate_linked_discovery(
+    options: &ContractDrivenOptions,
+    discovery: &ExternalDiscoveryResult,
+) -> Result<(), VerifiedRustError> {
+    if discovery.query != options.query
+        || discovery.api_kind != options.api_kind
+        || discovery.candidates.is_empty()
+        || discovery.candidates.len() > 5
+        || options.semantic_model.is_some()
+        || options.semantic_reranker.is_some()
+        || options.semantic_source_context
+        || !options.strict_closure
+    {
+        return Err(VerifiedRustError::Unsafe("linked discovery requires matching nonempty bounded results, strict closure and no independent semantic search".into()));
+    }
+    Ok(())
+}
+
+fn compose_contract_driven_inner(
+    options: &ContractDrivenOptions,
+    prior_discovery: Option<&ExternalDiscoveryResult>,
+) -> Result<ContractDrivenResult, VerifiedRustError> {
     if !options.license_reviewed {
         return Err(VerifiedRustError::ReviewRequired);
     }
@@ -327,7 +362,9 @@ pub fn compose_contract_driven(
     } else {
         None
     };
-    let discovery = if semantic_candidates.is_some() {
+    let discovery = if let Some(previous) = prior_discovery {
+        previous.clone()
+    } else if semantic_candidates.is_some() {
         ExternalDiscoveryResult {
             query: options.query.clone(),
             function_name: None,
@@ -355,6 +392,15 @@ pub fn compose_contract_driven(
     };
     let (mut candidates, cached_reviewed_candidates) = if let Some(pool) = semantic_candidates {
         (pool, Vec::new())
+    } else if prior_discovery.is_some() {
+        (
+            rank_reviewed(
+                &discovery.candidates,
+                &inventory.approved_sources,
+                &options.excluded_owners,
+            ),
+            Vec::new(),
+        )
     } else {
         expand_reviewed_candidates(
             &options.query,
@@ -368,7 +414,8 @@ pub fn compose_contract_driven(
     // Typed contracts may consider reviewed public functions even when their
     // names share no query words. Actual Rust compilation and independent
     // tests, not a name match, decide acceptance. Bound this pool to five.
-    if options.semantic_model.is_none()
+    if prior_discovery.is_none()
+        && options.semantic_model.is_none()
         && options.compiler_pool
         && options.target_signature.is_some()
         && options.api_kind != "macro"
@@ -456,6 +503,73 @@ mod tests {
             upstream_commit: sha.to_string().repeat(40),
         }
     }
+    #[test]
+    fn linked_discovery_fails_closed_without_matching_reviewed_inventory() {
+        let root =
+            std::env::temp_dir().join(format!("composer-linked-discovery-{}", std::process::id()));
+        let target = root.join("target");
+        fs::create_dir_all(target.join("src")).unwrap();
+        fs::create_dir_all(target.join("tests")).unwrap();
+        fs::write(
+            target.join("Cargo.toml"),
+            "[package]\nname = \"linked_fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        fs::write(target.join("src/lib.rs"), "").unwrap();
+        fs::write(target.join("tests/contract.rs"), "use linked_fixture::ported_jaro;\n#[test] fn behavior() { assert_eq!(ported_jaro(\"a\", \"a\"), 1.0); }").unwrap();
+        let inventory = ReviewedApiInventory {
+            schema_version: 2,
+            approved_sources: vec![candidate("unrelated", "jaro", 'b')],
+            archive_sha256: [("unrelated@1.2.3".into(), "b".repeat(64))].into(),
+            git_tree_pins: Default::default(),
+        };
+        let inventory_path = root.join("inventory.json");
+        fs::write(&inventory_path, serde_json::to_vec(&inventory).unwrap()).unwrap();
+        let mut options = ContractDrivenOptions {
+            query: "jaro".into(),
+            inventory: inventory_path,
+            target: target.clone(),
+            output: root.join("verified"),
+            target_alias: "ported_jaro".into(),
+            target_signature: None,
+            contract_test: "tests/contract.rs".into(),
+            registry_cache: root.clone(),
+            excluded_owners: vec![],
+            api_kind: "scalar".into(),
+            disable_default_features: false,
+            license_reviewed: true,
+            strict_closure: true,
+            compiler_pool: true,
+            semantic_model: None,
+            semantic_reranker: None,
+            semantic_source_context: false,
+            target_member: None,
+            strict_git_cache: None,
+        };
+        let discovery = ExternalDiscoveryResult {
+            query: "jaro".into(),
+            function_name: Some("jaro".into()),
+            api_kind: "scalar".into(),
+            selection_mode: "test-fixture".into(),
+            candidates: vec![candidate("discovered", "jaro", 'a')],
+            inspected_packages: 1,
+            rejected_packages: 0,
+            provenance_limit: "test fixture".into(),
+        };
+        let result = compose_contract_from_discovery(&options, &discovery).unwrap();
+        assert!(!result.completed);
+        assert_eq!(result.unreviewed_discovery_count, 1);
+        assert!(result.reviewed_candidates.is_empty());
+        assert!(result.integration.is_none());
+        assert!(!options.output.exists());
+        options.strict_closure = false;
+        assert!(compose_contract_from_discovery(&options, &discovery).is_err());
+        options.strict_closure = true;
+        options.query = "different".into();
+        assert!(compose_contract_from_discovery(&options, &discovery).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn discovery_prioritizes_exact_matches_without_authorizing_unknown_apis() {
         let discovered = [

@@ -235,6 +235,8 @@ pub enum DecisionBinding {
         options: PolyglotOptions,
     },
     ContractDrivenRust {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        discovery_decision_id: Option<String>,
         query: String,
         inventory: PathBuf,
         target: PathBuf,
@@ -267,6 +269,8 @@ pub enum DecisionBinding {
         strict_git_cache: Option<PathBuf>,
     },
     ContractBatchRust {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        discovery_decision_ids: Vec<String>,
         target: PathBuf,
         output: PathBuf,
         plan: PathBuf,

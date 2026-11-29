@@ -346,6 +346,10 @@ pub fn recover_upstream_crate(
     )?;
 
     let existing_keys = existing_dependency_keys(&layout.target_dir)?;
+    let target_manifest: toml::Value =
+        toml::from_str(&fs::read_to_string(layout.target_dir.join("Cargo.toml"))?)
+            .map_err(|e| VerifiedRustError::Toml(e.to_string()))?;
+
     let mut attempts = Vec::new();
     let mut version_plans = vec![Vec::new(); options.candidates.len()];
     for (index, candidate) in options.candidates.iter().enumerate() {
@@ -377,8 +381,33 @@ pub fn recover_upstream_crate(
                     })?,
             ),
         };
-        let alias = isolation_alias(&candidate.package, &existing_keys)?;
-        let conflict = alias.is_some();
+        let reusable = if options.strict_closure && expected_archive_sha256.is_some() {
+            target_manifest
+                .get("dependencies")
+                .and_then(toml::Value::as_table)
+                .and_then(|deps| {
+                    deps.iter()
+                        .find(|(key, value)| {
+                            (*key == &candidate.package || key.starts_with("composer_"))
+                                && crate::upstream_crate::exact_dependency_matches(
+                                    value,
+                                    key,
+                                    &candidate.package,
+                                    &version.to_string(),
+                                    options.disable_default_features,
+                                )
+                        })
+                        .map(|(key, _)| key.clone())
+                })
+        } else {
+            None
+        };
+        let alias = match reusable.as_ref() {
+            Some(key) if key == &candidate.package => None,
+            Some(key) => Some(key.clone()),
+            None => isolation_alias(&candidate.package, &existing_keys)?,
+        };
+        let conflict = reusable.is_none() && alias.is_some();
         let scratch = parent.join(format!(".composer-recovery-{}.tmp", Uuid::new_v4()));
         let result = verify_upstream_crate(&UpstreamCrateOptions {
             target_root: original.clone(),

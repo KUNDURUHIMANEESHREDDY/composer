@@ -42,6 +42,38 @@ enum Command {
         /// Path to a project specification JSON file.
         path: PathBuf,
     },
+    /// Model-assisted intent and typed binding selection using the existing scheduler.
+    ComposeAssisted {
+        requirement: String,
+        /// Explicit model provider; no automatic fallback.
+        #[arg(long, value_parser = ["openai", "anthropic", "gemini", "ollama"])]
+        provider: String,
+        #[arg(long)]
+        model: String,
+        /// Trusted JSON array of candidate bindings (optional for advisory planning).
+        #[arg(long)]
+        catalog: Option<PathBuf>,
+        /// Derive typed candidates from trusted source and contract inputs.
+        #[arg(long, conflicts_with = "catalog")]
+        context: Option<PathBuf>,
+        /// New JSON result file. Existing paths are refused.
+        #[arg(long)]
+        output: PathBuf,
+        /// Dispatch selected trusted bindings through the existing scheduler.
+        #[arg(long)]
+        execute: bool,
+    },
+    /// Generate and verify typed glue over reviewed, pinned Rust APIs.
+    ComposeGlue {
+        requirement: String,
+        #[arg(long, value_parser = ["openai", "anthropic", "gemini", "ollama"])]
+        provider: String,
+        #[arg(long)]
+        model: String,
+        /// Trusted GlueOptions JSON: target, new output, archive pins, contract and API catalog.
+        #[arg(long)]
+        context: PathBuf,
+    },
     /// Expand a high-level application requirement into a dependency-ordered architecture DAG.
     Architect {
         /// High-level application requirement, for example: "build a browser with an autonomous agent".
@@ -577,6 +609,93 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             println!("Project specification is valid: {}", spec.name);
             println!("{}", serde_json::to_string_pretty(&spec)?);
         }
+        Command::ComposeGlue {
+            requirement,
+            provider,
+            model,
+            context,
+        } => {
+            use composer_integration::GlueOptions;
+            use composer_orchestration::{HttpCompositionModel, ModelProvider, compose_glue};
+            let provider = match provider.as_str() {
+                "openai" => ModelProvider::OpenAi,
+                "anthropic" => ModelProvider::Anthropic,
+                "gemini" => ModelProvider::Gemini,
+                "ollama" => ModelProvider::Ollama,
+                _ => return Err("invalid provider".into()),
+            };
+            let options: GlueOptions =
+                serde_json::from_slice(&read_bounded_regular(&context, 1024 * 1024)?)?;
+            let proof = compose_glue(
+                &HttpCompositionModel { provider, model },
+                &requirement,
+                &options,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&proof)?);
+        }
+        Command::ComposeAssisted {
+            requirement,
+            provider,
+            model,
+            catalog,
+            context,
+            output,
+            execute,
+        } => {
+            use composer_orchestration::{
+                BindingCandidate, BindingContext, HttpCompositionModel, ModelProvider,
+                compose_assisted, derive_candidates,
+            };
+            if output.exists() {
+                return Err("assisted output already exists".into());
+            }
+            let provider = match provider.as_str() {
+                "openai" => ModelProvider::OpenAi,
+                "anthropic" => ModelProvider::Anthropic,
+                "gemini" => ModelProvider::Gemini,
+                "ollama" => ModelProvider::Ollama,
+                _ => return Err("invalid provider".into()),
+            };
+            let candidates: Vec<BindingCandidate> = match catalog {
+                Some(path) => {
+                    serde_json::from_slice(&read_bounded_regular(&path, 8 * 1024 * 1024)?)?
+                }
+                None => Vec::new(),
+            };
+            let candidates = if let Some(path) = context {
+                let context: BindingContext =
+                    serde_json::from_slice(&read_bounded_regular(&path, 8 * 1024 * 1024)?)?;
+                derive_candidates(&compile_architecture(&requirement)?, &context)?
+            } else {
+                candidates
+            };
+            let result = compose_assisted(
+                &HttpCompositionModel { provider, model },
+                &requirement,
+                &candidates,
+                execute,
+                &SchedulerOptions::default(),
+            )?;
+            let bytes = serde_json::to_vec_pretty(&result)?;
+            if bytes.len() > 16 * 1024 * 1024 {
+                return Err("assisted result exceeds 16 MiB".into());
+            }
+            write_new_file(&output, &bytes)?;
+            println!(
+                "Assisted result written to {}; unresolved decisions={}; execution requested={}",
+                output.display(),
+                result.unresolved_decisions.len(),
+                execute
+            );
+            if execute
+                && !result
+                    .execution
+                    .as_ref()
+                    .is_some_and(|e| e.summary.dispatch_complete && e.summary.verification_complete)
+            {
+                return Err("assisted composition incomplete; inspect execution ledger".into());
+            }
+        }
         Command::Architect {
             requirement,
             output,
@@ -682,6 +801,9 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
                 outcome.summary.verification_complete,
                 outcome.repair.is_some()
             );
+            if outcome.summary.failed > 0 {
+                return Err("architecture execution failed; inspect execution ledger".into());
+            }
         }
         Command::Inspect {
             repository_url,
@@ -1143,6 +1265,67 @@ mod architecture_cli_tests {
             "composer-cli-{name}-{}-{nonce}.json",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn assisted_command_is_advisory_by_default_and_rejects_unknown_provider() {
+        let cli = Cli::try_parse_from([
+            "composer",
+            "compose-assisted",
+            "build a local task app",
+            "--provider",
+            "ollama",
+            "--model",
+            "qwen3.5:0.8b",
+            "--output",
+            "result.json",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::ComposeAssisted {
+                execute: false,
+                catalog: None,
+                ..
+            }
+        ));
+        assert!(
+            Cli::try_parse_from([
+                "composer",
+                "compose-assisted",
+                "build a local task app",
+                "--provider",
+                "mock",
+                "--model",
+                "x",
+                "--output",
+                "result.json",
+            ])
+            .is_err()
+        );
+        let cli = Cli::try_parse_from([
+            "composer",
+            "compose-assisted",
+            "build a local task app",
+            "--provider",
+            "ollama",
+            "--model",
+            "qwen3.5:0.8b",
+            "--output",
+            "result.json",
+            "--catalog",
+            "catalog.json",
+            "--execute",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::ComposeAssisted {
+                execute: true,
+                catalog: Some(_),
+                ..
+            }
+        ));
     }
 
     #[test]
