@@ -631,8 +631,12 @@ mod tests {
         let metadata_path = PathBuf::from(
             std::env::var_os("COMPOSER_BEVY_METADATA").expect("COMPOSER_BEVY_METADATA"),
         );
-        let metadata: serde_json::Value =
-            serde_json::from_slice(&fs::read(metadata_path).unwrap()).unwrap();
+        let metadata: serde_json::Value = serde_json::from_str(
+            fs::read_to_string(metadata_path)
+                .unwrap()
+                .trim_start_matches('\u{feff}'),
+        )
+        .unwrap();
         let cargo = read_manifest(&root.join("Cargo.toml")).unwrap();
         let discovered = discover_members(&root, &cargo).unwrap();
         assert_eq!(
