@@ -42,6 +42,13 @@ enum Command {
         /// Path to a project specification JSON file.
         path: PathBuf,
     },
+    /// Import a Python Composer Core discovery blueprint as advisory native planning data.
+    ImportCorePlan {
+        #[arg(long)]
+        blueprint: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// Model-assisted intent and typed binding selection using the existing scheduler.
     ComposeAssisted {
         requirement: String,
@@ -650,6 +657,16 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
                 &options,
             )?;
             println!("{}", serde_json::to_string_pretty(&proof)?);
+        }
+        Command::ImportCorePlan { blueprint, output } => {
+            let bytes = read_bounded_regular(&blueprint, 8 * 1024 * 1024)?;
+            let result = composer_orchestration::import_core_plan(&bytes)?;
+            let bytes = serde_json::to_vec_pretty(&result)?;
+            if bytes.len() > 16 * 1024 * 1024 {
+                return Err("imported result exceeds 16 MiB".into());
+            }
+            write_new_file(&output, &bytes)?;
+            println!("Advisory plan imported; execution and verification not performed");
         }
         Command::ComposeAssisted {
             requirement,
