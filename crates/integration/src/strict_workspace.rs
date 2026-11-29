@@ -624,6 +624,87 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    #[ignore = "requires pinned Bevy checkout and Cargo --no-deps metadata"]
+    fn pinned_bevy_workspace_matches_cargo() {
+        let root =
+            PathBuf::from(std::env::var_os("COMPOSER_BEVY_ROOT").expect("COMPOSER_BEVY_ROOT"));
+        let metadata_path = PathBuf::from(
+            std::env::var_os("COMPOSER_BEVY_METADATA").expect("COMPOSER_BEVY_METADATA"),
+        );
+        let metadata: serde_json::Value =
+            serde_json::from_slice(&fs::read(metadata_path).unwrap()).unwrap();
+        let cargo = read_manifest(&root.join("Cargo.toml")).unwrap();
+        let discovered = discover_members(&root, &cargo).unwrap();
+        assert_eq!(
+            discovered.len(),
+            101,
+            "pinned Bevy workspace member count changed"
+        );
+        assert!(
+            discovered.contains(&PathBuf::new()),
+            "root Bevy package missing"
+        );
+        assert!(
+            !discovered.contains(&PathBuf::from("crates/bevy_ecs/fuzz")),
+            "excluded fuzz crate was admitted"
+        );
+        assert!(
+            !discovered.contains(&PathBuf::from("tests-integration")),
+            "excluded integration tests were admitted"
+        );
+
+        let packages = metadata["packages"].as_array().expect("metadata packages");
+        let package_by_id = packages
+            .iter()
+            .map(|package| {
+                (
+                    package["id"].as_str().expect("package id"),
+                    package["manifest_path"].as_str().expect("manifest path"),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let expected = metadata["workspace_members"]
+            .as_array()
+            .expect("workspace members")
+            .iter()
+            .map(|id| {
+                let path = Path::new(package_by_id[id.as_str().expect("workspace member id")]);
+                path.strip_prefix(&root)
+                    .expect("workspace manifest outside pinned Bevy root")
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect::<BTreeSet<_>>();
+        let actual = discovered
+            .iter()
+            .map(|path| path.join("Cargo.toml").to_string_lossy().replace('\\', "/"))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            actual, expected,
+            "Composer topology differs from Cargo metadata"
+        );
+
+        let layout = StrictWorkspace::load(&root, None).unwrap();
+        assert!(layout.is_workspace && !layout.virtual_root);
+        assert_eq!(layout.local_names.len(), 101);
+        for excluded in ["crates/bevy_ecs/fuzz", "tests-integration"] {
+            assert!(StrictWorkspace::load(&root, Some(excluded)).is_err());
+        }
+        println!(
+            "BEVY_TOPOLOGY_EVIDENCE {}",
+            serde_json::json!({
+                "workspace_members": actual.len(),
+                "metadata_agrees": true,
+                "excluded_fuzz_rejected": true,
+                "excluded_integration_tests_rejected": true,
+                "root_package_included": true,
+                "dependency_resolution_claimed": false,
+                "compilation_claimed": false
+            })
+        );
+    }
+
+    #[test]
     fn explicit_virtual_members_required_and_all_members_recorded() {
         let root = std::env::temp_dir().join(format!(
             "composer-workspace-layout-{}",
