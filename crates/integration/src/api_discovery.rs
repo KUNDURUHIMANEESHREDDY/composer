@@ -403,6 +403,16 @@ pub(crate) fn semantic_scalar_document(
 /// Bounded syntax-only implementation context. Resolve only unique same-file
 /// bare calls; method/trait dispatch and dynamic call targets are not inferred.
 pub(crate) fn semantic_implementation(source: &str, symbol: &str) -> Option<String> {
+    semantic_implementation_view(source, symbol, false)
+}
+
+/// Static, bounded documentation and identifier evidence from the same
+/// uniquely resolved helper graph used for implementation retrieval.
+pub(crate) fn semantic_helper_evidence(source: &str, symbol: &str) -> Option<String> {
+    semantic_implementation_view(source, symbol, true)
+}
+
+fn semantic_implementation_view(source: &str, symbol: &str, evidence_only: bool) -> Option<String> {
     use std::collections::{BTreeMap, BTreeSet, VecDeque};
     let tree = rust_tree(source)?;
     let root = tree.root_node();
@@ -458,8 +468,16 @@ pub(crate) fn semantic_implementation(source: &str, symbol: &str) -> Option<Stri
                 calls.insert(c.to_owned());
             }
             if n.child_count() == 0 {
+                if evidence_only
+                    && !matches!(
+                        n.kind(),
+                        "identifier" | "field_identifier" | "type_identifier"
+                    )
+                {
+                    continue;
+                }
                 if let Ok(token) = n.utf8_text(source.as_bytes())
-                    && code.len() + token.len() < 600
+                    && code.len() + token.len() < if evidence_only { 1800 } else { 600 }
                 {
                     if !code.is_empty() {
                         code.push(' ');
@@ -472,17 +490,61 @@ pub(crate) fn semantic_implementation(source: &str, symbol: &str) -> Option<Stri
                 stack.extend(children.into_iter().rev());
             }
         }
-        blocks.push(format!(
-            "{} {}",
-            signature.split_whitespace().collect::<Vec<_>>().join(" "),
-            code
-        ));
+        if evidence_only {
+            let mut docs = Vec::new();
+            let mut previous = node.prev_named_sibling();
+            let mut scanned = 0;
+            while let Some(p) = previous {
+                scanned += 1;
+                if scanned > 32 {
+                    break;
+                }
+                let raw = p.utf8_text(source.as_bytes()).ok()?;
+                if raw.starts_with("///") {
+                    docs.push(raw.trim_start_matches("///").trim());
+                } else if p.kind() != "attribute_item" {
+                    break;
+                }
+                previous = p.prev_named_sibling();
+            }
+            docs.reverse();
+            // Exclude fenced examples; only descriptive prose is evidence.
+            let mut fenced = false;
+            let docs = docs
+                .into_iter()
+                .filter(|line| {
+                    if line.starts_with("```") {
+                        fenced = !fenced;
+                        false
+                    } else {
+                        !fenced
+                    }
+                })
+                .collect::<Vec<_>>();
+            blocks.push(format!(
+                "{} {}",
+                docs.join(" ").chars().take(400).collect::<String>(),
+                code
+            ));
+        } else {
+            blocks.push(format!(
+                "{} {}",
+                signature.split_whitespace().collect::<Vec<_>>().join(" "),
+                code
+            ));
+        }
         queue.extend(calls.into_iter().map(|c| (c, depth + 1)));
     }
     if blocks.is_empty() {
         None
     } else {
-        Some(blocks.join(" ").chars().take(1200).collect())
+        Some(
+            blocks
+                .join(" ")
+                .chars()
+                .take(if evidence_only { 4800 } else { 1200 })
+                .collect(),
+        )
     }
 }
 
@@ -1338,6 +1400,24 @@ fn unrelated(a: u32) -> u32 { a + 99 }
         assert!(!context.contains("ignored_instruction"));
         assert!(semantic_implementation(source, "missing").is_none());
     }
+    #[test]
+    fn helper_evidence_excludes_unrelated_functions_and_example_tokens() {
+        let source = r#"
+pub fn score(a: u32) -> u32 { helper(a) }
+/// Counts substitutions.
+/// ```
+/// let example_token = 2;
+/// ```
+fn helper(a: u32) -> u32 { /* ignore_me */ a + 1 }
+fn unrelated(a: u32) -> u32 { a + 99 }
+"#;
+        let evidence = semantic_helper_evidence(source, "score").unwrap();
+        assert!(evidence.contains("Counts substitutions"));
+        assert!(!evidence.contains("example_token"));
+        assert!(!evidence.contains("unrelated"));
+        assert!(!evidence.contains("ignore_me"));
+    }
+
     #[test]
     fn semantic_document_is_symbol_specific_and_typed() {
         let source = r#"

@@ -216,6 +216,58 @@ fn unique_ngram_evidence(query: &str, documents: &[String]) -> Vec<f64> {
     }
     result
 }
+/// Compare only evidence that distinguishes otherwise type-compatible siblings.
+/// Inflection normalization is generic and no package, symbol or query label is
+/// used. Missing terms are not negative evidence; shared terms add no score.
+fn sibling_evidence_scores(query: &str, documents: &[String]) -> Vec<f64> {
+    fn terms(text: &str) -> BTreeSet<String> {
+        lexical_terms(text)
+            .into_iter()
+            .map(|term| {
+                if term.len() >= 5 && term.ends_with('s') && !term.ends_with("ss") {
+                    term[..term.len() - 1].to_owned()
+                } else {
+                    term
+                }
+            })
+            .collect()
+    }
+    let (positive, negative) = contrast_parts(query);
+    let positive = terms(positive);
+    let negative = terms(negative);
+    let documents = documents.iter().map(|d| terms(d)).collect::<Vec<_>>();
+    let mut scores = vec![0.0_f64; documents.len()];
+    if documents.len() < 2 {
+        return scores;
+    }
+    for (query_terms, sign) in [(&positive, 1.0), (&negative, -1.0)] {
+        for term in query_terms {
+            let hits = documents.iter().filter(|d| d.contains(term)).count();
+            if hits == 0 || hits == documents.len() {
+                continue;
+            }
+            let weight = 0.1 / hits as f64;
+            for (score, doc) in scores.iter_mut().zip(&documents) {
+                if doc.contains(term) {
+                    *score += sign * weight;
+                }
+            }
+        }
+    }
+    scores.iter_mut().for_each(|s| *s = s.clamp(-0.3, 0.3));
+    scores
+}
+
+/// Explicit, unique concept evidence takes precedence over weaker generic
+/// helper-token overlap. Preserve the established concept-only scoring path.
+fn select_sibling_adjustments(concept: &[f64], lexical: &[f64]) -> Vec<f64> {
+    if concept.iter().any(|score| *score > 0.0) {
+        concept.to_vec()
+    } else {
+        lexical.to_vec()
+    }
+}
+
 fn contains_compound_conjunction(text: &str) -> bool {
     let mut token = String::new();
     for ch in text.chars().chain(std::iter::once(' ')) {
@@ -434,6 +486,7 @@ pub(crate) fn rank(
     let mut candidates = Vec::new();
     let mut documents = Vec::new();
     let mut lexical_documents = Vec::new();
+    let mut sibling_documents = Vec::new();
     let mut candidate_roots = Vec::new();
     for c in &inventory.approved_sources {
         let Ok(repo) = composer_repository::GitHubRepository::parse(&c.upstream_repository) else {
@@ -477,6 +530,7 @@ pub(crate) fn rank(
         }
         let mut doc = api.description;
         let mut context = api.implementation;
+        let mut helper = String::new();
         // Preserve the existing root-scalar helper context when available.
         if kind == "scalar" && !c.public_symbol.contains("::") {
             let path = roots[0].join("src/lib.rs");
@@ -485,6 +539,10 @@ pub(crate) fn rank(
                 crate::api_discovery::semantic_scalar_document(&source, &c.public_symbol)
             {
                 doc = d;
+            }
+            if nightjar {
+                helper = crate::api_discovery::semantic_helper_evidence(&source, &c.public_symbol)
+                    .unwrap_or_default();
             }
             if source_context
                 && let Some(body) =
@@ -518,6 +576,7 @@ pub(crate) fn rank(
             desc.chars().take(350).collect::<String>()
         };
         documents.push(document);
+        sibling_documents.push(format!("{} {}", lexical_document, helper));
         lexical_documents.push(lexical_document);
         candidate_roots.push(roots[0].clone());
         candidates.push(c.clone());
@@ -610,6 +669,12 @@ pub(crate) fn rank(
     } else {
         vec![0.0; candidates.len()]
     };
+    let sibling_scores = if nightjar && kind == "scalar" && !cross_package {
+        sibling_evidence_scores(query, &sibling_documents)
+    } else {
+        vec![0.0; candidates.len()]
+    };
+    let sibling_adjustments = select_sibling_adjustments(&concept_scores, &sibling_scores);
     let lexical_scores = if static_rerank {
         let local = lexical_contrast_scores(query, &lexical_documents);
         let spread = local
@@ -648,7 +713,7 @@ pub(crate) fn rank(
                 embedding,
                 logit,
                 lexical_scores[i],
-                concept_scores[i],
+                sibling_adjustments[i],
             )
         })
         .collect();
@@ -658,11 +723,10 @@ pub(crate) fn rank(
             .then(a.0.package.cmp(&b.0.package))
             .then(a.0.public_symbol.cmp(&b.0.public_symbol))
     });
-    if static_rerank || concept_scores.iter().any(|score| *score > 0.0) {
-        // Static evidence may only reorder the model's top-three shortlist.
-        // The shortlist itself remains model-owned, so this cannot push a
-        // candidate into or out of NightJar's top-three recall set.
-        let shortlist = ordered.len().min(3);
+    if static_rerank || sibling_adjustments.iter().any(|score| *score != 0.0) {
+        // Preserve cross-package recall policy; same-package evidence may
+        // reorder within the existing five-candidate verification budget.
+        let shortlist = ordered.len().min(if static_rerank { 3 } else { 5 });
         for item in &mut ordered[..shortlist] {
             item.1 += 0.4 * item.4 + item.5;
         }
@@ -776,6 +840,37 @@ mod replay_tests {
         assert_eq!(
             text_ngram_orders("contiguous three tokens"),
             BTreeSet::from([3])
+        );
+    }
+
+    #[test]
+    fn sibling_evidence_rewards_distinctive_terms_and_penalizes_exclusions() {
+        let docs = vec![
+            "shared compare substitution insertions deletions".into(),
+            "shared compare transpositions range".into(),
+            "shared compare transpositions prefix weighting".into(),
+        ];
+        let edit =
+            sibling_evidence_scores("fewest insertion deletion substitution operations", &docs);
+        assert!(edit[0] > edit[1] && edit[0] > edit[2]);
+        let contrast =
+            sibling_evidence_scores("match transpositions without prefix weighting", &docs);
+        assert!(contrast[1] > contrast[2]);
+        assert_eq!(
+            sibling_evidence_scores("shared compare", &docs),
+            vec![0.0; 3]
+        );
+    }
+
+    #[test]
+    fn weaker_helper_overlap_cannot_override_unique_concept_evidence() {
+        assert_eq!(
+            select_sibling_adjustments(&[0.0, 0.15], &[0.3, 0.0]),
+            vec![0.0, 0.15]
+        );
+        assert_eq!(
+            select_sibling_adjustments(&[0.0, 0.0], &[0.2, -0.1]),
+            vec![0.2, -0.1]
         );
     }
 
