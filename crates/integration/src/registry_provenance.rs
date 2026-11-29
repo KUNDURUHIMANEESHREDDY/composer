@@ -358,15 +358,13 @@ mod tests {
     #[test]
     #[ignore = "requires pinned Tokio checkout, lockfile and populated Cargo registry"]
     fn pinned_tokio_full_lock_closure() {
-        let lock = PathBuf::from(
-            std::env::var_os("COMPOSER_TOKIO_LOCK").expect("COMPOSER_TOKIO_LOCK"),
-        );
+        let lock =
+            PathBuf::from(std::env::var_os("COMPOSER_TOKIO_LOCK").expect("COMPOSER_TOKIO_LOCK"));
         let registry = PathBuf::from(
             std::env::var_os("COMPOSER_TOKIO_REGISTRY").expect("COMPOSER_TOKIO_REGISTRY"),
         );
-        let pins_path = PathBuf::from(
-            std::env::var_os("COMPOSER_TOKIO_PINS").expect("COMPOSER_TOKIO_PINS"),
-        );
+        let pins_path =
+            PathBuf::from(std::env::var_os("COMPOSER_TOKIO_PINS").expect("COMPOSER_TOKIO_PINS"));
         let locals_path = PathBuf::from(
             std::env::var_os("COMPOSER_TOKIO_LOCALS").expect("COMPOSER_TOKIO_LOCALS"),
         );
@@ -383,8 +381,7 @@ mod tests {
                 .into_iter()
                 .collect();
 
-        let evidence =
-            verify_lock_closure(&lock, &registry, &locals, &pins, None).unwrap();
+        let evidence = verify_lock_closure(&lock, &registry, &locals, &pins, None).unwrap();
         let registry_packages = evidence["registry_packages"].as_array().unwrap();
         let git_packages = evidence["git_packages"].as_array().unwrap();
 
@@ -392,10 +389,7 @@ mod tests {
             evidence["lock_package_count"].as_u64(),
             Some(expected as u64)
         );
-        assert_eq!(
-            evidence["local_roots"].as_u64(),
-            Some(locals.len() as u64)
-        );
+        assert_eq!(evidence["local_roots"].as_u64(), Some(locals.len() as u64));
         assert_eq!(
             registry_packages.len() + git_packages.len() + locals.len(),
             expected
@@ -417,5 +411,4 @@ mod tests {
             serde_json::to_string(&evidence).unwrap()
         );
     }
-
 }
