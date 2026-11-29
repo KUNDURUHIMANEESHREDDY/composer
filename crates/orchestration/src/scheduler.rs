@@ -1845,6 +1845,24 @@ process.stdout.write(JSON.stringify(transform(JSON.parse(fs.readFileSync(0,'utf8
                 ],
             }],
         };
+        let requirement = "State value as integer.\nComponent python_a in group first.\nAccept delta as integer.\nResult as integer.\nUpdate value to add(value,delta).\nReturn add(value,delta).\nAdd to row value the value delta.\nEnd.\nComponent node_a in group first.\nAccept delta as integer.\nResult as integer.\nUpdate value to add(value,delta).\nReturn add(value,delta).\nAdd to row value the value delta.\nEnd.\nComponent python_b in group second.\nAccept delta as integer.\nResult as integer.\nUpdate value to add(value,delta).\nReturn add(value,delta).\nAdd to row value the value delta.\nEnd.\nComponent node_b in group second.\nAccept delta as integer.\nResult as integer.\nUpdate value to add(value,delta).\nReturn add(value,delta).\nAdd to row value the value delta.\nEnd.";
+        let evidence = json!({"traces":[{"initial_state":{"value":0},"transitions":[
+            {"component":"python_a","operation":{"delta":2},"expected_state":{"value":2},"expected_result":2},
+            {"component":"node_b","operation":{"delta":3},"expected_state":{"value":5},"expected_result":5},
+            {"component":"node_a","operation":{"delta":1},"expected_state":{"value":6},"expected_result":6},
+            {"component":"python_b","operation":{"delta":3},"expected_state":{"value":9},"expected_result":9},
+            {"component":"python_a","operation":{"delta":-2},"expected_state":{"value":7},"expected_result":7}
+        ],"database":{"python_image_id":std::env::var("COMPOSER_PYTHON_IMAGE_ID").unwrap(),"expected_rows":{"value":7}}}]});
+        let compiled = crate::compile_application_requirement(
+            requirement,
+            &serde_json::to_vec(&evidence).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&compiled.contract.state_traces).unwrap(),
+            serde_json::to_value(&application.state_traces).unwrap()
+        );
+        assert!(!compiled.execution_authorized && !compiled.independently_verified);
         let budget = SchedulerOptions::default();
         let mut invalid = application.clone();
         invalid.state_traces[0].transitions[0].component_index = 99;

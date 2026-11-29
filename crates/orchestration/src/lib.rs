@@ -26,6 +26,8 @@ mod glue;
 mod glue_search;
 mod model;
 mod reference_contract;
+mod requirement_compile;
+pub use requirement_compile::{CompiledRequirement, compile_application_requirement};
 mod scheduler;
 mod spec_extract;
 pub use reference_contract::{

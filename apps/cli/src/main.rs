@@ -156,6 +156,15 @@ enum Command {
         #[arg(long)]
         output: PathBuf,
     },
+    /// Compile controlled written requirements with no calibration or model calls.
+    CompileApplicationRequirement {
+        #[arg(long)]
+        requirement: PathBuf,
+        #[arg(long)]
+        evidence: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// Compile an advisory application trace contract from a caller-owned typed model.
     DeriveApplicationContract {
         #[arg(long)]
@@ -897,6 +906,26 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             println!(
                 "Application model matches caller acceptance; {} effect selections. No execution authorized.",
                 report.model_selections
+            );
+        }
+        Command::CompileApplicationRequirement {
+            requirement,
+            evidence,
+            output,
+        } => {
+            if output.exists() {
+                return Err("compiled requirement output already exists".into());
+            }
+            let requirement = read_bounded_regular(&requirement, 8192)?;
+            let evidence = read_bounded_regular(&evidence, 131072)?;
+            let report = composer_orchestration::compile_application_requirement(
+                std::str::from_utf8(&requirement)?,
+                &evidence,
+            )?;
+            write_new_file(&output, &serde_json::to_vec_pretty(&report)?)?;
+            println!(
+                "Compiled requirement matches {} withheld transitions. No execution authorized.",
+                report.contract.transitions_derived
             );
         }
         Command::DeriveApplicationContract { reference, output } => {

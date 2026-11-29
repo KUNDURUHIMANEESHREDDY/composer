@@ -281,3 +281,30 @@ Set COMPOSER_LAYOUT_CALIBRATED=1 to exercise this mode in the live harnesses.
 Calibrated effect selection now expands from primitive expressions to nested
 two- and three-operation chains only if the smaller catalog has no matching
 expression. Distinct surviving expressions remain a failure, not a guess.
+
+## Controlled written requirement compiler (no calibration or model)
+
+Use compile-application-requirement --requirement requirement.txt --evidence acceptance.json --output report.json.
+The case-sensitive line grammar is State NAME as TYPE., Component NAME.
+(or Component NAME in group GROUP.), zero or more Accept NAME as TYPE.,
+Result as TYPE., Update FIELD to EXPR., Return EXPR., optional Add to row
+NAME the value EXPR., and End. Declarations must be explicit and complete.
+Types are integer, boolean, text and integer list. Expressions use declared
+names, JSON scalar/list literals and the existing typed interpreter's
+operator names in function-call notation, including if(condition,then,else).
+Every expression is limited to 32 nodes and depth eight. Effects read the
+pre-transition snapshot. Components are mapped to explicit named groups in
+declaration order; without a group each has its own group. All clauses
+must be consumed; unknown syntax or types fail closed.
+Acceptance JSON contains traces with named component transitions, operation,
+expected_state, expected_result, and optional database (python_image_id,
+expected_rows). No calibration is supplied. The compiler does not learn
+the layout or expressions from acceptance. It compares the derived contract
+with the independent caller acceptance and refuses disagreement.
+It does not generate source bindings or authorize execution, and it is not
+free-form language inference or universal semantic verification. The report
+includes named route indices. The scheduler's SQLite live fixture compares
+the compiled contract with its unchanged pre-existing oracle; actual
+runtime checks still use the original reviewed components and oracle.
+The independent CLI quota and ranking cases are in
+tests/test_controlled_application_requirement.py.
