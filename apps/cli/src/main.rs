@@ -5,8 +5,8 @@ use std::{error::Error, fs, net::SocketAddr, path::PathBuf};
 
 use clap::{Parser, Subcommand};
 use composer_core::{
-    ArchitectureFailureReport, ArchitecturePlan, ProjectSpec, compile_architecture,
-    repair_architecture,
+    ArchitectureFailureReport, ArchitecturePlan, ArchitectureRepair, ProjectSpec,
+    compile_architecture, repair_architecture,
 };
 use composer_integration::{
     BatchRustOptions, ContractBatchOptions, ContractDrivenOptions, ExternalDiscoveryOptions,
@@ -19,6 +19,9 @@ use composer_integration::{
 };
 use composer_intelligence::{
     CapsuleOptions, analyze_repository, create_feature_capsule, recommend_feature_seeds,
+};
+use composer_orchestration::{
+    BindingManifest, ExecutionOutcome, SchedulerOptions, binding_requests, execute_architecture,
 };
 
 #[derive(Debug, Parser)]
@@ -58,6 +61,36 @@ enum Command {
         /// New JSON repair result. Existing files are never overwritten.
         #[arg(long)]
         output: PathBuf,
+    },
+    /// List architecture decisions that still need typed source/integration/verifier bindings.
+    ExecutionBindings {
+        /// Architecture JSON, repair JSON, or prior execution ledger.
+        #[arg(long)]
+        plan: PathBuf,
+        /// Optional existing binding manifest; omitted means no bindings yet.
+        #[arg(long)]
+        bindings: Option<PathBuf>,
+        /// New JSON request list. Existing files are never overwritten.
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Execute ready architecture decisions through typed Composer engine bindings.
+    ExecuteArchitecture {
+        /// Architecture JSON, repair JSON, or prior execution ledger.
+        #[arg(long)]
+        plan: PathBuf,
+        /// Typed binding manifest. Arbitrary shell commands are not accepted.
+        #[arg(long)]
+        bindings: PathBuf,
+        /// New execution ledger. Existing files are never overwritten.
+        #[arg(long)]
+        output: PathBuf,
+        /// Disable automatic architecture repair generation when an engine fails.
+        #[arg(long)]
+        no_auto_repair: bool,
+        /// Bound the number of real engine invocations in this scheduler run.
+        #[arg(long, default_value_t = 512)]
+        max_engine_executions: usize,
     },
     /// Clone and inspect a public GitHub repository without running its code.
     Inspect {
@@ -515,6 +548,24 @@ fn write_new_file(path: &PathBuf, bytes: &[u8]) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn parse_architecture_plan(bytes: &[u8]) -> Result<ArchitecturePlan, Box<dyn Error>> {
+    if let Ok(plan) = serde_json::from_slice::<ArchitecturePlan>(bytes) {
+        plan.validate()?;
+        return Ok(plan);
+    }
+    if let Ok(repair) = serde_json::from_slice::<ArchitectureRepair>(bytes) {
+        repair.revised_plan.validate()?;
+        return Ok(repair.revised_plan);
+    }
+    let outcome: ExecutionOutcome = serde_json::from_slice(bytes)?;
+    let plan = outcome
+        .repair
+        .map(|repair| repair.revised_plan)
+        .unwrap_or(outcome.executed_plan);
+    plan.validate()?;
+    Ok(plan)
+}
+
 #[tokio::main]
 async fn run_cli() -> Result<(), Box<dyn Error>> {
     match Cli::parse().command {
@@ -549,7 +600,7 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
         } => {
             let plan_bytes = read_bounded_regular(&plan, 8 * 1024 * 1024)?;
             let failure_bytes = read_bounded_regular(&failures, 512 * 1024)?;
-            let plan: ArchitecturePlan = serde_json::from_slice(&plan_bytes)?;
+            let plan = parse_architecture_plan(&plan_bytes)?;
             let report: ArchitectureFailureReport = serde_json::from_slice(&failure_bytes)?;
             let repair = repair_architecture(&plan, &report)?;
             let bytes = serde_json::to_vec_pretty(&repair)?;
@@ -563,6 +614,73 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
                 repair.revision,
                 repair.actions.len(),
                 repair.revised_plan.summary.decision_count
+            );
+        }
+        Command::ExecutionBindings {
+            plan,
+            bindings,
+            output,
+        } => {
+            let plan_bytes = read_bounded_regular(&plan, 12 * 1024 * 1024)?;
+            let plan = parse_architecture_plan(&plan_bytes)?;
+            let manifest = if let Some(bindings) = bindings {
+                let bytes = read_bounded_regular(&bindings, 8 * 1024 * 1024)?;
+                serde_json::from_slice::<BindingManifest>(&bytes)?
+            } else {
+                BindingManifest {
+                    schema_version: 1,
+                    rules: Vec::new(),
+                }
+            };
+            let requests = binding_requests(&plan, &manifest)?;
+            let bytes = serde_json::to_vec_pretty(&requests)?;
+            if bytes.len() > 8 * 1024 * 1024 {
+                return Err("binding request report exceeds 8 MiB".into());
+            }
+            write_new_file(&output, &bytes)?;
+            println!(
+                "Execution binding requests written to {}\nmissing_bindings={}",
+                output.display(),
+                requests.len()
+            );
+        }
+        Command::ExecuteArchitecture {
+            plan,
+            bindings,
+            output,
+            no_auto_repair,
+            max_engine_executions,
+        } => {
+            let plan_bytes = read_bounded_regular(&plan, 12 * 1024 * 1024)?;
+            let binding_bytes = read_bounded_regular(&bindings, 8 * 1024 * 1024)?;
+            let plan = parse_architecture_plan(&plan_bytes)?;
+            let manifest: BindingManifest = serde_json::from_slice(&binding_bytes)?;
+            let outcome = execute_architecture(
+                &plan,
+                &manifest,
+                &SchedulerOptions {
+                    auto_repair: !no_auto_repair,
+                    max_engine_executions,
+                },
+            )?;
+            let bytes = serde_json::to_vec_pretty(&outcome)?;
+            if bytes.len() > 32 * 1024 * 1024 {
+                return Err("execution ledger exceeds 32 MiB".into());
+            }
+            write_new_file(&output, &bytes)?;
+            println!(
+                "Architecture execution ledger written to {}\nexecuted={} verified={} failed={} awaiting_binding={} blocked={} engine_executions={} evidence_reuses={} dispatch_complete={} verification_complete={} auto_repair={}",
+                output.display(),
+                outcome.summary.executed,
+                outcome.summary.verified,
+                outcome.summary.failed,
+                outcome.summary.awaiting_binding,
+                outcome.summary.blocked,
+                outcome.summary.engine_executions,
+                outcome.summary.cached_evidence_reuses,
+                outcome.summary.dispatch_complete,
+                outcome.summary.verification_complete,
+                outcome.repair.is_some()
             );
         }
         Command::Inspect {
@@ -1060,6 +1178,38 @@ mod architecture_cli_tests {
         ])
         .unwrap();
         assert!(matches!(cli.command, Command::RepairArchitecture { .. }));
+
+        let cli = Cli::try_parse_from([
+            "composer",
+            "execution-bindings",
+            "--plan",
+            "architecture.json",
+            "--output",
+            "bindings-needed.json",
+        ])
+        .unwrap();
+        assert!(matches!(cli.command, Command::ExecutionBindings { .. }));
+
+        let cli = Cli::try_parse_from([
+            "composer",
+            "execute-architecture",
+            "--plan",
+            "architecture.json",
+            "--bindings",
+            "bindings.json",
+            "--output",
+            "execution.json",
+            "--max-engine-executions",
+            "32",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::ExecuteArchitecture {
+                max_engine_executions: 32,
+                ..
+            }
+        ));
     }
 
     #[test]

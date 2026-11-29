@@ -232,6 +232,7 @@ dependencies = [
  "composer-core",
  "composer-integration",
  "composer-intelligence",
+ "composer-orchestration",
  "composer-repository",
  "semver",
  "serde_json",
@@ -283,6 +284,20 @@ dependencies = [
  "tree-sitter-typescript",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "composer-orchestration"
+version = "0.1.0"
+dependencies = [
+ "composer-core",
+ "composer-integration",
+ "composer-intelligence",
+ "composer-repository",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
 ]
 
 [[package]]

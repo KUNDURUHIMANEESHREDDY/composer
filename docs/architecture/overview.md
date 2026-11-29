@@ -33,7 +33,8 @@ Choose the least invasive viable strategy:
 - `composer-cli`: local developer interface.
 - `composer-repository`: public GitHub acquisition and bounded repository manifest inventory.
 - `composer-intelligence`: Tree-sitter analysis, repository graph, feature boundaries, and Feature Capsule creation.
-- `composer-integration`: capsule integrity verification, direct dependency inventory, advisory compatibility plans, draft adapter contracts, and safe staging.
+- `composer-integration`: capsule integrity verification, direct dependency inventory, compatibility/integration engines, isolated verification, reviewed recovery, and cross-language process composition.
+- `composer-orchestration`: dependency-aware architecture execution, typed engine binding, evidence reuse, blocking, and automatic failure-to-repair feedback.
 
 Subsystem crates are introduced where they have stable contracts and meaningful independent test boundaries.
 
@@ -67,7 +68,7 @@ Specification
   -> Provenance-backed delivery
 ```
 
-The implementation now includes verified Rust integration/recovery paths, reviewed cross-language JSON process composition, and application-level architecture/repair planning. Those capabilities remain fail-closed and evidence-scoped: an architecture plan is not a built application, cross-language process composition is not arbitrary FFI generation, and only the concrete integration paths that pass their independent verification gates may publish artifacts.
+The implementation now includes verified Rust integration/recovery paths, reviewed cross-language JSON process composition, application-level architecture/repair planning, and a dependency-aware scheduler that dispatches bound decisions into those engines. Those capabilities remain fail-closed and evidence-scoped: unbound decisions stay blocked, unsupported verifier categories stay unverified, an architecture plan is not a built application, and only concrete integration paths that pass their independent verification gates may publish artifacts.
 
 ## Source of truth
 

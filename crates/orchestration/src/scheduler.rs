@@ -1,0 +1,751 @@
+use std::collections::{BTreeMap, HashMap};
+
+use composer_core::{
+    ArchitectureDecision, ArchitectureFailureReport, ArchitecturePlan, DecisionCategory,
+    DecisionStatus, FailureObservation, repair_architecture,
+};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+
+use crate::{
+    BindingManifest, BindingRule, DecisionBinding, DecisionExecutionRecord,
+    DecisionExecutionStatus, EXECUTION_SCHEMA_VERSION, EngineEvidence, EngineFamily,
+    EvidenceAssurance, ExecutionOutcome, ExecutionSummary, MAX_BINDING_RULES,
+    MAX_ENGINE_EXECUTIONS, SchedulerOptions,
+    executor::{EngineFailure, execute_binding},
+};
+
+#[derive(Debug, Error)]
+pub enum OrchestrationError {
+    #[error("architecture plan is invalid: {0}")]
+    Architecture(String),
+    #[error("binding manifest schema_version must be 1")]
+    BindingSchema,
+    #[error("binding manifest exceeds the {MAX_BINDING_RULES}-rule limit")]
+    TooManyBindingRules,
+    #[error("binding selector {index} must specify decision_id, subsystem, or category")]
+    EmptySelector { index: usize },
+    #[error("binding selector {index} matches no architecture decisions")]
+    SelectorMatchesNothing { index: usize },
+    #[error(
+        "binding selector {index} routes {decision_id} to {actual:?}, but the architecture requires {expected:?}"
+    )]
+    WrongEngineFamily {
+        index: usize,
+        decision_id: String,
+        expected: EngineFamily,
+        actual: EngineFamily,
+    },
+    #[error(
+        "binding selector {index} uses {engine:?}, which cannot prove decision category {category:?} for {decision_id}"
+    )]
+    UnsupportedDecisionCategory {
+        index: usize,
+        decision_id: String,
+        engine: crate::EngineKind,
+        category: DecisionCategory,
+    },
+    #[error("verifier binding selector {index} must name one exact decision_id")]
+    VerifierBindingMustBeExact { index: usize },
+    #[error("multiple equally specific binding rules match decision {0}")]
+    AmbiguousBinding(String),
+    #[error("scheduler max_engine_executions must be 1-{MAX_ENGINE_EXECUTIONS}")]
+    InvalidExecutionLimit,
+    #[error("scheduler engine execution limit exceeded")]
+    ExecutionLimitExceeded,
+    #[error("could not serialize scheduler evidence: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("automatic repair failed: {0}")]
+    Repair(String),
+}
+
+pub fn route_family(category: DecisionCategory) -> EngineFamily {
+    match category {
+        DecisionCategory::Boundary | DecisionCategory::State => EngineFamily::Source,
+        DecisionCategory::Interface => EngineFamily::Integration,
+        DecisionCategory::FailureRecovery
+        | DecisionCategory::Security
+        | DecisionCategory::Observability
+        | DecisionCategory::Performance
+        | DecisionCategory::Verification
+        | DecisionCategory::Repair => EngineFamily::Verifier,
+    }
+}
+
+pub fn execute_architecture(
+    plan: &ArchitecturePlan,
+    manifest: &BindingManifest,
+    options: &SchedulerOptions,
+) -> Result<ExecutionOutcome, OrchestrationError> {
+    plan.validate()
+        .map_err(|error| OrchestrationError::Architecture(error.to_string()))?;
+    validate_manifest(plan, manifest)?;
+    if !(1..=MAX_ENGINE_EXECUTIONS).contains(&options.max_engine_executions) {
+        return Err(OrchestrationError::InvalidExecutionLimit);
+    }
+
+    let source_plan_sha256 = digest_json(plan)?;
+    let mut records = initial_records(plan);
+    let index_by_id = plan
+        .decisions
+        .iter()
+        .enumerate()
+        .map(|(index, decision)| (decision.id.clone(), index))
+        .collect::<HashMap<_, _>>();
+    let mut cache = BTreeMap::<String, EngineEvidence>::new();
+    let mut evidence_by_sha = BTreeMap::<String, EngineEvidence>::new();
+    let mut engine_executions = 0usize;
+    let mut cached_evidence_reuses = 0usize;
+    let mut failures = Vec::<FailureObservation>::new();
+
+    loop {
+        let mut progressed = false;
+
+        for decision in &plan.decisions {
+            let index = *index_by_id
+                .get(&decision.id)
+                .expect("validated decision index exists");
+            if !matches!(
+                records[index].status,
+                DecisionExecutionStatus::Pending
+                    | DecisionExecutionStatus::AwaitingBinding
+                    | DecisionExecutionStatus::Blocked
+            ) {
+                continue;
+            }
+
+            let dependency_state = dependency_state(decision, &records, &index_by_id);
+            if dependency_state == DependencyState::Failed {
+                if records[index].status != DecisionExecutionStatus::Blocked {
+                    records[index].status = DecisionExecutionStatus::Blocked;
+                    progressed = true;
+                }
+                continue;
+            }
+            if dependency_state != DependencyState::Satisfied {
+                continue;
+            }
+
+            let Some(binding) = resolve_binding(decision, manifest)? else {
+                if records[index].status != DecisionExecutionStatus::AwaitingBinding {
+                    records[index].status = DecisionExecutionStatus::AwaitingBinding;
+                    progressed = true;
+                }
+                continue;
+            };
+
+            let mut fingerprint = digest_json(binding)?;
+            if binding.family() == EngineFamily::Verifier {
+                fingerprint = digest_json(&(fingerprint, decision.id.as_str()))?;
+            }
+            records[index].engine = Some(binding.engine_kind());
+
+            if let Some(evidence) = cache.get(&fingerprint).cloned() {
+                records[index].status = status_for_evidence(&evidence);
+                records[index].evidence_sha256 = Some(evidence.payload_sha256.clone());
+                evidence_by_sha
+                    .entry(evidence.payload_sha256.clone())
+                    .or_insert(evidence);
+                records[index].reused_evidence = true;
+                cached_evidence_reuses += 1;
+                progressed = true;
+                continue;
+            }
+
+            if engine_executions >= options.max_engine_executions {
+                return Err(OrchestrationError::ExecutionLimitExceeded);
+            }
+            engine_executions += 1;
+
+            match execute_binding(binding) {
+                Ok(evidence) => {
+                    let status = status_for_evidence(&evidence);
+                    cache.insert(fingerprint, evidence.clone());
+                    evidence_by_sha
+                        .entry(evidence.payload_sha256.clone())
+                        .or_insert_with(|| evidence.clone());
+                    records[index].status = status;
+                    records[index].evidence_sha256 = Some(evidence.payload_sha256.clone());
+                    records[index].reused_evidence = false;
+                }
+                Err(EngineFailure { class, message }) => {
+                    records[index].status = DecisionExecutionStatus::Failed;
+                    records[index].failure_class = Some(class);
+                    records[index].failure = Some(message.clone());
+                    failures.push(FailureObservation {
+                        decision_id: decision.id.clone(),
+                        class,
+                        evidence: message,
+                    });
+                }
+            }
+            progressed = true;
+        }
+
+        if !progressed {
+            break;
+        }
+    }
+
+    settle_blocked(plan, &mut records, &index_by_id);
+    let mut executed_plan = plan.clone();
+    apply_execution_statuses(&mut executed_plan, &records);
+
+    let repair = if options.auto_repair && !failures.is_empty() {
+        let report = ArchitectureFailureReport { failures };
+        Some(
+            repair_architecture(&executed_plan, &report)
+                .map_err(|error| OrchestrationError::Repair(error.to_string()))?,
+        )
+    } else {
+        None
+    };
+
+    let summary = summarize(&records, engine_executions, cached_evidence_reuses);
+    Ok(ExecutionOutcome {
+        schema_version: EXECUTION_SCHEMA_VERSION,
+        source_plan_revision: plan.revision,
+        source_plan_sha256,
+        executed_plan,
+        records,
+        evidence: evidence_by_sha.into_values().collect(),
+        summary,
+        repair,
+    })
+}
+
+pub fn binding_requests(
+    plan: &ArchitecturePlan,
+    manifest: &BindingManifest,
+) -> Result<Vec<BindingRequest>, OrchestrationError> {
+    plan.validate()
+        .map_err(|error| OrchestrationError::Architecture(error.to_string()))?;
+    validate_manifest(plan, manifest)?;
+
+    let mut requests = Vec::new();
+    for decision in &plan.decisions {
+        if resolve_binding(decision, manifest)?.is_none()
+            && !matches!(
+                decision.status,
+                DecisionStatus::Failed | DecisionStatus::Superseded
+            )
+        {
+            requests.push(BindingRequest {
+                decision_id: decision.id.clone(),
+                subsystem: decision.subsystem.clone(),
+                category: decision.category,
+                required_family: route_family(decision.category),
+                available_engines: crate::EngineKind::ALL
+                    .into_iter()
+                    .filter(|engine| {
+                        engine.family() == route_family(decision.category)
+                            && engine.supports_category(decision.category)
+                    })
+                    .collect(),
+                acceptance_criteria: decision.acceptance_criteria.clone(),
+            });
+        }
+    }
+    Ok(requests)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BindingRequest {
+    pub decision_id: String,
+    pub subsystem: String,
+    pub category: DecisionCategory,
+    pub required_family: EngineFamily,
+    pub available_engines: Vec<crate::EngineKind>,
+    pub acceptance_criteria: Vec<String>,
+}
+
+fn validate_manifest(
+    plan: &ArchitecturePlan,
+    manifest: &BindingManifest,
+) -> Result<(), OrchestrationError> {
+    if manifest.schema_version != 1 {
+        return Err(OrchestrationError::BindingSchema);
+    }
+    if manifest.rules.len() > MAX_BINDING_RULES {
+        return Err(OrchestrationError::TooManyBindingRules);
+    }
+
+    for (index, rule) in manifest.rules.iter().enumerate() {
+        if rule.selector.specificity() == 0 {
+            return Err(OrchestrationError::EmptySelector { index });
+        }
+        if rule.binding.family() == EngineFamily::Verifier && rule.selector.decision_id.is_none() {
+            return Err(OrchestrationError::VerifierBindingMustBeExact { index });
+        }
+        let matches = plan
+            .decisions
+            .iter()
+            .filter(|decision| selector_matches(rule, decision))
+            .collect::<Vec<_>>();
+        if matches.is_empty() {
+            return Err(OrchestrationError::SelectorMatchesNothing { index });
+        }
+
+        for decision in matches {
+            let expected = route_family(decision.category);
+            let actual = rule.binding.family();
+            if expected != actual {
+                return Err(OrchestrationError::WrongEngineFamily {
+                    index,
+                    decision_id: decision.id.clone(),
+                    expected,
+                    actual,
+                });
+            }
+            if !rule.binding.supports_category(decision.category) {
+                return Err(OrchestrationError::UnsupportedDecisionCategory {
+                    index,
+                    decision_id: decision.id.clone(),
+                    engine: rule.binding.engine_kind(),
+                    category: decision.category,
+                });
+            }
+        }
+    }
+
+    for decision in &plan.decisions {
+        let _ = resolve_binding(decision, manifest)?;
+    }
+    Ok(())
+}
+
+fn resolve_binding<'a>(
+    decision: &ArchitectureDecision,
+    manifest: &'a BindingManifest,
+) -> Result<Option<&'a DecisionBinding>, OrchestrationError> {
+    let mut matches = manifest
+        .rules
+        .iter()
+        .filter(|rule| selector_matches(rule, decision))
+        .map(|rule| (rule.selector.specificity(), &rule.binding))
+        .collect::<Vec<_>>();
+    if matches.is_empty() {
+        return Ok(None);
+    }
+    matches.sort_by_key(|(specificity, _)| std::cmp::Reverse(*specificity));
+    let best = matches[0].0;
+    let top = matches
+        .iter()
+        .filter(|(specificity, _)| *specificity == best)
+        .collect::<Vec<_>>();
+    if top.len() > 1 {
+        return Err(OrchestrationError::AmbiguousBinding(decision.id.clone()));
+    }
+    Ok(Some(top[0].1))
+}
+
+fn selector_matches(rule: &BindingRule, decision: &ArchitectureDecision) -> bool {
+    rule.selector
+        .decision_id
+        .as_ref()
+        .is_none_or(|value| value == &decision.id)
+        && rule
+            .selector
+            .subsystem
+            .as_ref()
+            .is_none_or(|value| value == &decision.subsystem)
+        && rule
+            .selector
+            .category
+            .is_none_or(|value| value == decision.category)
+}
+
+fn initial_records(plan: &ArchitecturePlan) -> Vec<DecisionExecutionRecord> {
+    plan.decisions
+        .iter()
+        .map(|decision| {
+            let status = match decision.status {
+                DecisionStatus::Failed => DecisionExecutionStatus::Failed,
+                DecisionStatus::Superseded => DecisionExecutionStatus::Superseded,
+                DecisionStatus::Planned | DecisionStatus::Blocked | DecisionStatus::Verified => {
+                    DecisionExecutionStatus::Pending
+                }
+            };
+            DecisionExecutionRecord {
+                decision_id: decision.id.clone(),
+                subsystem: decision.subsystem.clone(),
+                category: decision.category,
+                routed_family: route_family(decision.category),
+                engine: None,
+                status,
+                reused_evidence: false,
+                evidence_sha256: None,
+                failure_class: None,
+                failure: None,
+            }
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DependencyState {
+    Waiting,
+    Satisfied,
+    Failed,
+}
+
+fn dependency_state(
+    decision: &ArchitectureDecision,
+    records: &[DecisionExecutionRecord],
+    index_by_id: &HashMap<String, usize>,
+) -> DependencyState {
+    let mut waiting = false;
+    for dependency in &decision.dependencies {
+        let record = &records[*index_by_id
+            .get(dependency)
+            .expect("validated dependency exists")];
+        match record.status {
+            DecisionExecutionStatus::Executed | DecisionExecutionStatus::Verified => {}
+            DecisionExecutionStatus::Failed | DecisionExecutionStatus::Superseded => {
+                return DependencyState::Failed;
+            }
+            DecisionExecutionStatus::Pending
+            | DecisionExecutionStatus::AwaitingBinding
+            | DecisionExecutionStatus::Blocked => waiting = true,
+        }
+    }
+    if waiting {
+        DependencyState::Waiting
+    } else {
+        DependencyState::Satisfied
+    }
+}
+
+fn settle_blocked(
+    plan: &ArchitecturePlan,
+    records: &mut [DecisionExecutionRecord],
+    index_by_id: &HashMap<String, usize>,
+) {
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for decision in &plan.decisions {
+            let index = *index_by_id
+                .get(&decision.id)
+                .expect("validated decision index exists");
+            if records[index].status != DecisionExecutionStatus::Pending {
+                continue;
+            }
+            let state = dependency_state(decision, records, index_by_id);
+            if state != DependencyState::Satisfied {
+                records[index].status = DecisionExecutionStatus::Blocked;
+                changed = true;
+            }
+        }
+    }
+}
+
+fn apply_execution_statuses(plan: &mut ArchitecturePlan, records: &[DecisionExecutionRecord]) {
+    let by_id = records
+        .iter()
+        .map(|record| (record.decision_id.as_str(), record.status))
+        .collect::<HashMap<_, _>>();
+    for decision in &mut plan.decisions {
+        decision.status = match by_id[decision.id.as_str()] {
+            DecisionExecutionStatus::Verified => DecisionStatus::Verified,
+            DecisionExecutionStatus::Failed => DecisionStatus::Failed,
+            DecisionExecutionStatus::Blocked | DecisionExecutionStatus::AwaitingBinding => {
+                DecisionStatus::Blocked
+            }
+            DecisionExecutionStatus::Superseded => DecisionStatus::Superseded,
+            DecisionExecutionStatus::Pending | DecisionExecutionStatus::Executed => {
+                DecisionStatus::Planned
+            }
+        };
+    }
+}
+
+fn status_for_evidence(evidence: &EngineEvidence) -> DecisionExecutionStatus {
+    match evidence.assurance {
+        EvidenceAssurance::Execution => DecisionExecutionStatus::Executed,
+        EvidenceAssurance::IndependentVerification => DecisionExecutionStatus::Verified,
+    }
+}
+
+fn summarize(
+    records: &[DecisionExecutionRecord],
+    engine_executions: usize,
+    cached_evidence_reuses: usize,
+) -> ExecutionSummary {
+    let count = |status| {
+        records
+            .iter()
+            .filter(|record| record.status == status)
+            .count()
+    };
+    let executed = count(DecisionExecutionStatus::Executed);
+    let verified = count(DecisionExecutionStatus::Verified);
+    let failed = count(DecisionExecutionStatus::Failed);
+    let awaiting_binding = count(DecisionExecutionStatus::AwaitingBinding);
+    let blocked = count(DecisionExecutionStatus::Blocked);
+    let superseded = count(DecisionExecutionStatus::Superseded);
+    let pending = count(DecisionExecutionStatus::Pending);
+
+    let dispatch_complete = failed == 0 && awaiting_binding == 0 && blocked == 0 && pending == 0;
+    let verification_complete = dispatch_complete
+        && records.iter().all(|record| {
+            record.routed_family != EngineFamily::Verifier
+                || matches!(
+                    record.status,
+                    DecisionExecutionStatus::Verified | DecisionExecutionStatus::Superseded
+                )
+        });
+
+    ExecutionSummary {
+        decisions_total: records.len(),
+        executed,
+        verified,
+        failed,
+        awaiting_binding,
+        blocked,
+        superseded,
+        engine_executions,
+        cached_evidence_reuses,
+        dispatch_complete,
+        verification_complete,
+    }
+}
+
+fn digest_json(value: &impl Serialize) -> Result<String, serde_json::Error> {
+    let bytes = serde_json::to_vec(value)?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use composer_core::compile_architecture;
+
+    use super::*;
+    use crate::{BindingSelector, DecisionBinding};
+
+    fn manifest(rules: Vec<BindingRule>) -> BindingManifest {
+        BindingManifest {
+            schema_version: 1,
+            rules,
+        }
+    }
+
+    fn analyze_rule(decision_id: &str, repository: std::path::PathBuf) -> BindingRule {
+        BindingRule {
+            selector: BindingSelector {
+                decision_id: Some(decision_id.into()),
+                subsystem: None,
+                category: None,
+            },
+            binding: DecisionBinding::AnalyzeRepository { repository },
+        }
+    }
+
+    #[test]
+    fn routes_categories_into_source_integration_and_verifier_families() {
+        assert_eq!(
+            route_family(DecisionCategory::Boundary),
+            EngineFamily::Source
+        );
+        assert_eq!(route_family(DecisionCategory::State), EngineFamily::Source);
+        assert_eq!(
+            route_family(DecisionCategory::Interface),
+            EngineFamily::Integration
+        );
+        for category in [
+            DecisionCategory::FailureRecovery,
+            DecisionCategory::Security,
+            DecisionCategory::Observability,
+            DecisionCategory::Performance,
+            DecisionCategory::Verification,
+            DecisionCategory::Repair,
+        ] {
+            assert_eq!(route_family(category), EngineFamily::Verifier);
+        }
+    }
+
+    #[test]
+    fn missing_bindings_are_reported_without_fake_success() {
+        let plan = compile_architecture("build a local task app").unwrap();
+        let outcome =
+            execute_architecture(&plan, &manifest(Vec::new()), &SchedulerOptions::default())
+                .unwrap();
+        assert_eq!(outcome.summary.engine_executions, 0);
+        assert!(outcome.summary.awaiting_binding > 0);
+        assert!(outcome.summary.blocked > 0);
+        assert!(!outcome.summary.dispatch_complete);
+        assert!(!outcome.summary.verification_complete);
+        assert_eq!(outcome.summary.failed, 0);
+    }
+
+    #[test]
+    fn rejects_wrong_family_and_ambiguous_bindings() {
+        let plan = compile_architecture("build a local task app").unwrap();
+        let decision = plan
+            .decisions
+            .iter()
+            .find(|decision| decision.category == DecisionCategory::Interface)
+            .unwrap();
+        let wrong = manifest(vec![BindingRule {
+            selector: BindingSelector {
+                decision_id: Some(decision.id.clone()),
+                subsystem: None,
+                category: None,
+            },
+            binding: DecisionBinding::AnalyzeRepository {
+                repository: std::env::temp_dir(),
+            },
+        }]);
+        assert!(matches!(
+            execute_architecture(&plan, &wrong, &SchedulerOptions::default()),
+            Err(OrchestrationError::WrongEngineFamily { .. })
+        ));
+
+        let source = plan
+            .decisions
+            .iter()
+            .find(|decision| decision.category == DecisionCategory::Boundary)
+            .unwrap();
+        let ambiguous = manifest(vec![
+            analyze_rule(&source.id, std::env::temp_dir()),
+            analyze_rule(&source.id, std::env::temp_dir()),
+        ]);
+        assert!(matches!(
+            execute_architecture(&plan, &ambiguous, &SchedulerOptions::default()),
+            Err(OrchestrationError::AmbiguousBinding(_))
+        ));
+
+        let security = plan
+            .decisions
+            .iter()
+            .find(|decision| decision.category == DecisionCategory::Security)
+            .unwrap();
+        let fake_security = manifest(vec![BindingRule {
+            selector: BindingSelector {
+                decision_id: Some(security.id.clone()),
+                subsystem: None,
+                category: None,
+            },
+            binding: DecisionBinding::VerifyCapsule {
+                capsule_root: std::env::temp_dir(),
+            },
+        }]);
+        assert!(matches!(
+            execute_architecture(&plan, &fake_security, &SchedulerOptions::default()),
+            Err(OrchestrationError::UnsupportedDecisionCategory { .. })
+        ));
+
+        let broad_verifier = manifest(vec![BindingRule {
+            selector: BindingSelector {
+                decision_id: None,
+                subsystem: Some("product-contract".into()),
+                category: Some(DecisionCategory::Verification),
+            },
+            binding: DecisionBinding::VerifyCapsule {
+                capsule_root: std::env::temp_dir(),
+            },
+        }]);
+        assert!(matches!(
+            execute_architecture(&plan, &broad_verifier, &SchedulerOptions::default()),
+            Err(OrchestrationError::VerifierBindingMustBeExact { .. })
+        ));
+    }
+
+    #[test]
+    fn a_real_source_engine_executes_and_cached_evidence_is_reused() {
+        let root = std::env::temp_dir().join(format!(
+            "composer-orchestration-source-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("main.py"), "def value():\n    return 1\n").unwrap();
+
+        let plan = compile_architecture("build a local task app").unwrap();
+        let first = plan
+            .decisions
+            .iter()
+            .find(|decision| decision.id == "product-contract-boundary")
+            .unwrap();
+        let second = plan
+            .decisions
+            .iter()
+            .find(|decision| decision.id == "architecture-boundaries-boundary")
+            .unwrap();
+
+        let rules = vec![
+            analyze_rule(&first.id, root.clone()),
+            analyze_rule(&second.id, root.clone()),
+        ];
+        let outcome =
+            execute_architecture(&plan, &manifest(rules), &SchedulerOptions::default()).unwrap();
+
+        assert_eq!(outcome.summary.engine_executions, 1);
+        assert_eq!(outcome.summary.cached_evidence_reuses, 1);
+        let first_record = outcome
+            .records
+            .iter()
+            .find(|record| record.decision_id == first.id)
+            .unwrap();
+        assert_eq!(first_record.status, DecisionExecutionStatus::Executed);
+        let second_record = outcome
+            .records
+            .iter()
+            .find(|record| record.decision_id == second.id)
+            .unwrap();
+        assert_eq!(second_record.status, DecisionExecutionStatus::Executed);
+        assert!(second_record.reused_evidence);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn engine_failure_generates_dependency_aware_repair_without_guessing() {
+        let plan = compile_architecture("build a local task app").unwrap();
+        let rule = analyze_rule(
+            "product-contract-boundary",
+            std::env::temp_dir().join("composer-definitely-missing-source-root"),
+        );
+        let outcome =
+            execute_architecture(&plan, &manifest(vec![rule]), &SchedulerOptions::default())
+                .unwrap();
+
+        assert_eq!(outcome.summary.failed, 1);
+        assert!(outcome.summary.blocked > 0);
+        let repair = outcome.repair.expect("auto repair must be generated");
+        assert_eq!(repair.actions.len(), 1);
+        assert_eq!(
+            repair.actions[0].failed_decision_id,
+            "product-contract-boundary"
+        );
+        assert!(!repair.actions[0].impacted_decision_ids.is_empty());
+    }
+
+    #[test]
+    fn browser_plan_exposes_missing_binding_requests_for_all_unbound_decisions() {
+        let plan = compile_architecture("build a browser with an autonomous agent").unwrap();
+        let requests = binding_requests(&plan, &manifest(Vec::new())).unwrap();
+        assert_eq!(requests.len(), plan.decisions.len());
+        assert!(requests.iter().any(|request| {
+            request.decision_id == "browser-engine-boundary"
+                && request.required_family == EngineFamily::Source
+        }));
+        assert!(requests.iter().any(|request| {
+            request.decision_id == "agent-planner-contract"
+                && request.required_family == EngineFamily::Integration
+        }));
+        assert!(requests.iter().any(|request| {
+            request.decision_id == "agent-acceptance-acceptance"
+                && request.required_family == EngineFamily::Verifier
+                && !request.available_engines.is_empty()
+        }));
+        assert!(requests.iter().any(|request| {
+            request.decision_id == "prompt-injection-defense-security"
+                && request.required_family == EngineFamily::Verifier
+                && request.available_engines.is_empty()
+        }));
+    }
+}

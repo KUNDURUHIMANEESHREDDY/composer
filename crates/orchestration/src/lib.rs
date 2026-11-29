@@ -1,0 +1,20 @@
+//! Dependency-aware execution scheduler for Composer architecture plans.
+//!
+//! The scheduler routes architecture decisions into one of three engine families:
+//! source, integration, and verifier. It never invents repository paths, contract
+//! tests, inventories, credentials, or runtime images. Concrete execution requires
+//! typed bindings supplied in a bounded manifest.
+
+mod executor;
+mod model;
+mod scheduler;
+
+pub use model::{
+    BindingManifest, BindingRule, BindingSelector, DecisionBinding, DecisionExecutionRecord,
+    DecisionExecutionStatus, EXECUTION_SCHEMA_VERSION, EngineEvidence, EngineFamily, EngineKind,
+    EvidenceAssurance, ExecutionOutcome, ExecutionSummary, MAX_BINDING_RULES,
+    MAX_ENGINE_EXECUTIONS, SchedulerOptions,
+};
+pub use scheduler::{
+    BindingRequest, OrchestrationError, binding_requests, execute_architecture, route_family,
+};
