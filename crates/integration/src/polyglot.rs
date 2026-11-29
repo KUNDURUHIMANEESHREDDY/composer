@@ -393,6 +393,20 @@ pub struct ApplicationStateTrace {
 pub struct ApplicationSqliteContract {
     pub python_image_id: String,
     pub expected_rows: std::collections::BTreeMap<String, i64>,
+    /// Optional simultaneous requests after sequential transitions.
+    /// Each receives its own immutable request; no implicit state merge.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub concurrent_calls: Vec<ApplicationConcurrentCall>,
+}
+
+/// A single request to a reviewed component in a concurrent database batch.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApplicationConcurrentCall {
+    pub group_index: usize,
+    pub component_index: usize,
+    pub input: serde_json::Value,
+    pub expected_output: serde_json::Value,
 }
 
 /// Validate bounded trace coverage before starting the transaction.
@@ -426,6 +440,28 @@ pub fn validate_application_state_traces(
                     .any(|k| k.is_empty() || k.len() > 128 || k.chars().any(char::is_control))
             {
                 return Err(invalid("database contract exceeds row or key bounds"));
+            }
+            if !db.concurrent_calls.is_empty() {
+                if db.concurrent_calls.len() != 2 {
+                    return Err(invalid(
+                        "concurrent database batch requires exactly two calls",
+                    ));
+                }
+                let mut distinct = BTreeSet::new();
+                for call in &db.concurrent_calls {
+                    if group_sizes
+                        .get(call.group_index)
+                        .is_none_or(|size| call.component_index >= *size)
+                        || !distinct.insert(call.group_index)
+                        || serde_json::to_vec(&call.input)?.len() > MAX_CONTRACT_BYTES / 4
+                        || serde_json::to_vec(&call.expected_output)?.len() > MAX_CONTRACT_BYTES / 4
+                    {
+                        return Err(invalid(
+                            "concurrent calls require distinct reviewed groups and bounded JSON",
+                        ));
+                    }
+                }
+                transition_count += db.concurrent_calls.len();
             }
         }
         transition_count += trace.transitions.len();
@@ -633,6 +669,8 @@ pub fn verify_staged_application_workflows(
         let mut transitions_passed = 0usize;
         let mut traces_passed = 0usize;
         let mut database_checks = 0usize;
+        let mut concurrent_calls_passed = 0usize;
+        let mut concurrent_batches_passed = 0usize;
         let observer_runtime = scratch.join("database-observer");
         if traces.iter().any(|trace| trace.database.is_some()) {
             fs::create_dir(&observer_runtime)?;
@@ -701,6 +739,64 @@ with sqlite3.connect('file:/state/state.sqlite?mode=ro&immutable=1', uri=True) a
             }
             if let Some(db) = &trace.database {
                 validate_sqlite_storage(&database_root, true)?;
+                if !db.concurrent_calls.is_empty() {
+                    // All workers are joined, including on failure, before the
+                    // storage is inspected or the transaction directory removed.
+                    let results = thread::scope(|scope| {
+                        let handles = db
+                            .concurrent_calls
+                            .iter()
+                            .enumerate()
+                            .map(|(i, call)| {
+                                let index = sizes[..call.group_index].iter().sum::<usize>()
+                                    + call.component_index;
+                                let (id, component, runtime) = &prepared[index];
+                                let case_dir = scratch.join(format!(
+                                    "trace-{}-concurrent-{}",
+                                    trace_index + 1,
+                                    i + 1
+                                ));
+                                let storage = database_root.as_path();
+                                scope.spawn(move || {
+                                    execute_component_with_storage(
+                                        id,
+                                        component,
+                                        runtime,
+                                        &case_dir,
+                                        i + 1,
+                                        &call.input,
+                                        Some((storage, false)),
+                                    )
+                                })
+                            })
+                            .collect::<Vec<_>>();
+                        handles
+                            .into_iter()
+                            .map(|handle| {
+                                handle
+                                    .join()
+                                    .map_err(|_| invalid("concurrent worker panicked"))
+                                    .and_then(|r| r)
+                            })
+                            .collect::<Vec<_>>()
+                    });
+                    validate_sqlite_storage(&database_root, true)?;
+                    for (i, (result, call)) in
+                        results.into_iter().zip(&db.concurrent_calls).enumerate()
+                    {
+                        if result? != call.expected_output {
+                            return Err(PolyglotError::OutputMismatch {
+                                capability_id: "application-concurrent-database".into(),
+                                case_index: i + 1,
+                                reason:
+                                    "concurrent request output differs from independent contract"
+                                        .into(),
+                            });
+                        }
+                        concurrent_calls_passed += 1;
+                    }
+                    concurrent_batches_passed += 1;
+                }
                 let observer = PolyglotComponent {
                     capsule_root: observer_runtime.clone(),
                     language: SourceLanguage::Python,
@@ -731,7 +827,7 @@ with sqlite3.connect('file:/state/state.sqlite?mode=ro&immutable=1', uri=True) a
         Ok(
             serde_json::json!({"schema_version":1,"scope":"cross-group staged JSON process pipeline and explicit state transitions",
             "cases_passed":cases.len(),"contracts_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(cases)?)),
-            "state_traces_passed":traces_passed,"state_transitions_passed":transitions_passed,"database_checks_passed":database_checks,
+            "state_traces_passed":traces_passed,"state_transitions_passed":transitions_passed,"database_checks_passed":database_checks,"concurrent_calls_passed":concurrent_calls_passed,"concurrent_batches_passed":concurrent_batches_passed,
             "state_contracts_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(traces)?)),
             "state_isolation":"fresh initial JSON and disposable database per trace; isolated process per transition; database observer uses read-only mount",
             "steps":identity,"network":"none","runtime_bytes_verified":true}),

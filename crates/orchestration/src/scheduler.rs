@@ -1829,6 +1829,7 @@ process.stdout.write(JSON.stringify(transform(JSON.parse(fs.readFileSync(0,'utf8
                 database: Some(composer_integration::ApplicationSqliteContract {
                     python_image_id: std::env::var("COMPOSER_PYTHON_IMAGE_ID").unwrap(),
                     expected_rows: std::collections::BTreeMap::from([("value".to_owned(), 7)]),
+                    concurrent_calls: vec![],
                 }),
                 initial_state: json!({"value":0}),
                 transitions: vec![
@@ -1899,6 +1900,319 @@ process.stdout.write(JSON.stringify(transform(JSON.parse(fs.readFileSync(0,'utf8
         assert_eq!(proof["state_traces_passed"], 1);
         assert_eq!(proof["state_transitions_passed"], 5);
         assert_eq!(proof["database_checks_passed"], 1);
+        assert!(!fs::read_dir(&root).unwrap().any(|e| {
+            e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".composer-atomic-")
+        }));
+        assert_eq!(proof["cases_passed"], 1);
+        let ledger: serde_json::Value = serde_json::from_slice(
+            &fs::read(final_root.join("composer-architecture-evidence.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ledger["application_verification"], proof);
+        for i in 0..2 {
+            assert_eq!(
+                fs::read_to_string(root.join(format!("target-{i}/README.md"))).unwrap(),
+                "original"
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires Windows Docker and immutable Python/Node images"]
+    fn live_application_concurrent_sqlite_checks_overlap_and_final_rows() {
+        use composer_core::{DecisionRisk, ExecutionWave};
+        use composer_integration::{
+            ApplicationStateTrace, ApplicationStateTransition, PolyglotComponent,
+            PolyglotContractCase, PolyglotOptions, PolyglotPipelineCase,
+        };
+        use composer_intelligence::{
+            CapsuleOptions, SourceLanguage, analyze_repository, create_feature_capsule,
+        };
+        use std::{fs, path::PathBuf};
+        let root =
+            std::env::temp_dir().join(format!("composer-concurrent-sqlite-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let final_root = root.join("application");
+        let mut plan = composer_core::compile_architecture("build a local task app").unwrap();
+        let ids: Vec<_> = plan
+            .decisions
+            .iter()
+            .take(2)
+            .map(|d| d.id.clone())
+            .collect();
+        plan.decisions.truncate(2);
+        plan.risk_register.clear();
+        for (i, d) in plan.decisions.iter_mut().enumerate() {
+            d.category = DecisionCategory::Verification;
+            d.dependencies = if i == 0 { vec![] } else { vec![ids[0].clone()] };
+            d.acceptance_criteria = vec!["Reviewed state transition contracts pass.".into()];
+        }
+        plan.execution_waves = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| ExecutionWave {
+                index: i,
+                decision_ids: vec![id.clone()],
+            })
+            .collect();
+        plan.summary.decision_count = 2;
+        plan.summary.execution_wave_count = 2;
+        plan.summary.high_or_critical_risk_decisions = plan
+            .decisions
+            .iter()
+            .filter(|d| matches!(d.risk, DecisionRisk::High | DecisionRisk::Critical))
+            .count();
+        plan.validate().unwrap();
+        let capsule = |name: &str, file: &str, source: &str| {
+            let src = root.join(format!("{name}-source"));
+            fs::create_dir(&src).unwrap();
+            fs::write(src.join("LICENSE-MIT"), "MIT License\n").unwrap();
+            fs::write(src.join(file), source).unwrap();
+            let graph = analyze_repository(&src).unwrap();
+            let seed = graph
+                .symbols
+                .iter()
+                .find(|s| s.name == "transform")
+                .unwrap();
+            let out = root.join(name);
+            create_feature_capsule(
+                &graph,
+                &CapsuleOptions {
+                    capability_id: name.into(),
+                    description: "Reviewed state transition fixture".into(),
+                    seed_symbol_ids: vec![seed.id.clone()],
+                    output_dir: out.clone(),
+                },
+            )
+            .unwrap();
+            out
+        };
+        let py = |fault: bool| {
+            format!(
+                r#"import json
+import sys
+import sqlite3
+import time
+def transform(request):
+    if 'state' not in request: return request
+    state = request['state']
+    delta = request['operation']['delta']
+    state['value'] += delta
+    with sqlite3.connect('/state/state.sqlite', timeout=10) as db:
+        db.execute('CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value INTEGER NOT NULL)')
+        stored_delta = delta + (1 if {} and request['operation'].get('concurrent') else 0)
+        db.execute("INSERT INTO state VALUES ('value',?) ON CONFLICT(key) DO UPDATE SET value=value+excluded.value",(stored_delta,))
+        if request['operation'].get('concurrent'):
+            db.execute("INSERT INTO state VALUES ('python-ready',1)")
+    if request['operation'].get('concurrent'):
+        deadline=time.monotonic()+15
+        while time.monotonic()<deadline:
+            with sqlite3.connect('/state/state.sqlite',timeout=10) as db:
+                if db.execute("SELECT value FROM state WHERE key='node-ready'").fetchone()==(1,):
+                    return {{'state':state,'result':state['value']}}
+            time.sleep(0.05)
+        raise RuntimeError('concurrent peer never arrived')
+    return {{'state':state,'result':state['value']}}
+if __name__ == '__main__':
+    print(json.dumps(transform(json.load(sys.stdin))))
+"#,
+                if fault { "True" } else { "False" }
+            )
+        };
+        let js = r#"const fs=require('fs');
+const {DatabaseSync}=require('node:sqlite');
+function transform(request){
+  if(!('state' in request))return request;
+  const state=request.state;
+  const delta=request.operation.delta;
+  state.value+=delta;
+  const db=new DatabaseSync('/state/state.sqlite');
+  db.exec('PRAGMA busy_timeout=10000');
+  db.exec('CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value INTEGER NOT NULL)');
+  db.prepare("INSERT INTO state VALUES ('value',?) ON CONFLICT(key) DO UPDATE SET value=value+excluded.value").run(delta);
+  if(request.operation.concurrent){
+    db.exec("INSERT INTO state VALUES ('node-ready',1)");
+    const until=Date.now()+15000;
+    let arrived=false;
+    while(Date.now()<until){
+      if(db.prepare("SELECT value FROM state WHERE key='python-ready'").get()?.value===1){arrived=true;break;}
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,50);
+    }
+    if(!arrived)throw Error('concurrent peer never arrived');
+  }
+  db.close();
+  return {state,result:state.value};
+}
+process.stdout.write(JSON.stringify(transform(JSON.parse(fs.readFileSync(0,'utf8')))));
+"#;
+        let pa = capsule("python-a", "main.py", &py(false));
+        let na = capsule("node-a", "main.js", js);
+        let pb = capsule("python-b", "main.py", &py(true));
+        let fixed = capsule("python-b-fixed", "main.py", &py(false));
+        let nb = capsule("node-b", "main.js", js);
+        let component =
+            |capsule_root: PathBuf, language, entrypoint: &str, image: &str| PolyglotComponent {
+                capsule_root,
+                language,
+                entrypoint: PathBuf::from(entrypoint),
+                runtime_image_id: std::env::var(image).unwrap(),
+                contract_cases: vec![PolyglotContractCase {
+                    input: json!({"value":4}),
+                    expected_output: json!({"value":4}),
+                }],
+            };
+        let mut manifest = BindingManifest {
+            schema_version: 1,
+            rules: vec![],
+        };
+        for (i, (python, node)) in [(pa, na), (pb, nb)].into_iter().enumerate() {
+            let target = root.join(format!("target-{i}"));
+            fs::create_dir(&target).unwrap();
+            fs::write(target.join("README.md"), "original").unwrap();
+            manifest.rules.push(BindingRule {
+                selector: crate::BindingSelector {
+                    decision_id: Some(ids[i].clone()),
+                    subsystem: None,
+                    category: None,
+                },
+                binding: DecisionBinding::VerifyPolyglot {
+                    options: PolyglotOptions {
+                        components: vec![
+                            component(
+                                python,
+                                SourceLanguage::Python,
+                                "main.py",
+                                "COMPOSER_PYTHON_IMAGE_ID",
+                            ),
+                            component(
+                                node,
+                                SourceLanguage::JavaScript,
+                                "main.js",
+                                "COMPOSER_NODE_IMAGE_ID",
+                            ),
+                        ],
+                        pipeline_cases: vec![PolyglotPipelineCase {
+                            input: json!({"value":4}),
+                            expected_output: json!({"value":4}),
+                        }],
+                        target_root: target,
+                        output_root: final_root.join(format!("component-{i}")),
+                        license_reviewed: true,
+                    },
+                },
+            });
+        }
+        let step = |group_index, component_index, delta, expected| ApplicationStateTransition {
+            group_index,
+            component_index,
+            operation: json!({"delta":delta}),
+            expected_state: json!({"value":expected}),
+            expected_result: json!(expected),
+        };
+        let application = ApplicationPipelineContract {
+            group_decision_ids: ids,
+            cases: vec![PolyglotPipelineCase {
+                input: json!({"value":4}),
+                expected_output: json!({"value":4}),
+            }],
+            state_traces: vec![ApplicationStateTrace {
+                database: Some(composer_integration::ApplicationSqliteContract {
+                    python_image_id: std::env::var("COMPOSER_PYTHON_IMAGE_ID").unwrap(),
+                    expected_rows: std::collections::BTreeMap::from([
+                        ("value".to_owned(), 13),
+                        ("python-ready".to_owned(), 1),
+                        ("node-ready".to_owned(), 1),
+                    ]),
+                    concurrent_calls: vec![
+                        composer_integration::ApplicationConcurrentCall {
+                            group_index: 1,
+                            component_index: 0,
+                            input: json!({"state":{"value":0},"operation":{"delta":3,"concurrent":true}}),
+                            expected_output: json!({"state":{"value":3},"result":3}),
+                        },
+                        composer_integration::ApplicationConcurrentCall {
+                            group_index: 0,
+                            component_index: 1,
+                            input: json!({"state":{"value":0},"operation":{"delta":3,"concurrent":true}}),
+                            expected_output: json!({"state":{"value":3},"result":3}),
+                        },
+                    ],
+                }),
+                initial_state: json!({"value":0}),
+                transitions: vec![
+                    step(0, 0, 2, 2),
+                    step(1, 1, 3, 5),
+                    step(0, 1, 1, 6),
+                    step(1, 0, 3, 9),
+                    step(0, 0, -2, 7),
+                ],
+            }],
+        };
+        let budget = SchedulerOptions::default();
+        let mut invalid = application.clone();
+        invalid.state_traces[0].transitions[0].component_index = 99;
+        assert!(
+            execute_atomic_architecture_with_pipeline(
+                &plan,
+                &manifest,
+                &final_root,
+                &budget,
+                Some(&invalid)
+            )
+            .is_err()
+        );
+        let rejected = execute_atomic_architecture_with_pipeline(
+            &plan,
+            &manifest,
+            &final_root,
+            &budget,
+            Some(&application),
+        )
+        .unwrap();
+        assert!(
+            rejected.execution.summary.verification_complete,
+            "{:?}",
+            rejected.execution.records
+        );
+        assert!(!rejected.published);
+        assert!(
+            rejected
+                .application_failure
+                .as_deref()
+                .unwrap()
+                .contains("persisted database rows differ"),
+            "{:?}",
+            rejected.application_failure
+        );
+        assert!(!final_root.exists());
+        assert!(!fs::read_dir(&root).unwrap().any(|e| {
+            e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".composer-atomic-")
+        }));
+        if let DecisionBinding::VerifyPolyglot { options } = &mut manifest.rules[1].binding {
+            options.components[0].capsule_root = fixed;
+        }
+        let passed = execute_atomic_architecture_with_pipeline(
+            &plan,
+            &manifest,
+            &final_root,
+            &budget,
+            Some(&application),
+        )
+        .unwrap();
+        assert!(passed.published, "{:?}", passed.application_failure);
+        let proof = passed.application_verification.unwrap();
+        assert_eq!(proof["state_traces_passed"], 1);
+        assert_eq!(proof["state_transitions_passed"], 5);
+        assert_eq!(proof["database_checks_passed"], 1);
+        assert_eq!(proof["concurrent_calls_passed"], 2);
+        assert_eq!(proof["concurrent_batches_passed"], 1);
         assert!(!fs::read_dir(&root).unwrap().any(|e| {
             e.unwrap()
                 .file_name()
