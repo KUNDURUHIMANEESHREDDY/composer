@@ -1830,6 +1830,7 @@ process.stdout.write(JSON.stringify(transform(JSON.parse(fs.readFileSync(0,'utf8
                     python_image_id: std::env::var("COMPOSER_PYTHON_IMAGE_ID").unwrap(),
                     expected_rows: std::collections::BTreeMap::from([("value".to_owned(), 7)]),
                     concurrent_calls: vec![],
+                    persistent_sessions: vec![],
                 }),
                 initial_state: json!({"value":0}),
                 transitions: vec![
@@ -1924,6 +1925,16 @@ process.stdout.write(JSON.stringify(transform(JSON.parse(fs.readFileSync(0,'utf8
     #[test]
     #[ignore = "requires Windows Docker and immutable Python/Node images"]
     fn live_application_concurrent_sqlite_checks_overlap_and_final_rows() {
+        run_concurrent_sqlite_fixture(false);
+    }
+
+    #[test]
+    #[ignore = "requires Windows Docker and immutable Python/Node images"]
+    fn live_application_persistent_service_sessions() {
+        run_concurrent_sqlite_fixture(true);
+    }
+
+    fn run_concurrent_sqlite_fixture(persistent: bool) {
         use composer_core::{DecisionRisk, ExecutionWave};
         use composer_integration::{
             ApplicationStateTrace, ApplicationStateTransition, PolyglotComponent,
@@ -1933,8 +1944,10 @@ process.stdout.write(JSON.stringify(transform(JSON.parse(fs.readFileSync(0,'utf8
             CapsuleOptions, SourceLanguage, analyze_repository, create_feature_capsule,
         };
         use std::{fs, path::PathBuf};
-        let root =
-            std::env::temp_dir().join(format!("composer-concurrent-sqlite-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "composer-concurrent-sqlite-{}-{persistent}",
+            std::process::id()
+        ));
         fs::create_dir(&root).unwrap();
         let final_root = root.join("application");
         let mut plan = composer_core::compile_architecture("build a local task app").unwrap();
@@ -1997,6 +2010,7 @@ process.stdout.write(JSON.stringify(transform(JSON.parse(fs.readFileSync(0,'utf8
 import sys
 import sqlite3
 import time
+import os
 def transform(request):
     if 'state' not in request: return request
     state = request['state']
@@ -2018,7 +2032,24 @@ def transform(request):
         raise RuntimeError('concurrent peer never arrived')
     return {{'state':state,'result':state['value']}}
 if __name__ == '__main__':
-    print(json.dumps(transform(json.load(sys.stdin))))
+    request=json.load(sys.stdin)
+    if request.get('service_protocol') == 1:
+        count=0
+        for index in range(1,request['request_count']+1):
+            path='/request/request-%d.json'%index
+            until=time.monotonic()+20
+            while not os.path.isfile(path):
+                if time.monotonic()>until: raise RuntimeError('request timeout')
+                time.sleep(0.05)
+            with open(path) as f: answer=transform(json.load(f))
+            count+=1
+            answer['session_count']=count
+            temp='/case/.response-%d.tmp'%index
+            with open(temp,'w') as f: json.dump(answer,f)
+            os.replace(temp,'/case/response-%d.json'%index)
+        print(json.dumps({{'completed':True}}))
+    else:
+        print(json.dumps(transform(request)))
 "#,
                 if fault { "True" } else { "False" }
             )
@@ -2047,7 +2078,26 @@ function transform(request){
   db.close();
   return {state,result:state.value};
 }
-process.stdout.write(JSON.stringify(transform(JSON.parse(fs.readFileSync(0,'utf8')))));
+const request=JSON.parse(fs.readFileSync(0,'utf8'));
+if(request.service_protocol===1){
+  let count=0;
+  for(let index=1;index<=request.request_count;index++){
+    const path='/request/request-'+index+'.json';
+    const until=Date.now()+20000;
+    while(!fs.existsSync(path)){
+      if(Date.now()>until)throw Error('request timeout');
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,50);
+    }
+    const answer=transform(JSON.parse(fs.readFileSync(path,'utf8')));
+    answer.session_count=++count;
+    const tmp='/case/.response-'+index+'.tmp';
+    fs.writeFileSync(tmp,JSON.stringify(answer));
+    fs.renameSync(tmp,'/case/response-'+index+'.json');
+  }
+  process.stdout.write(JSON.stringify({completed:true}));
+}else{
+  process.stdout.write(JSON.stringify(transform(request)));
+}
 "#;
         let pa = capsule("python-a", "main.py", &py(false));
         let na = capsule("node-a", "main.js", js);
@@ -2123,24 +2173,41 @@ process.stdout.write(JSON.stringify(transform(JSON.parse(fs.readFileSync(0,'utf8
                 database: Some(composer_integration::ApplicationSqliteContract {
                     python_image_id: std::env::var("COMPOSER_PYTHON_IMAGE_ID").unwrap(),
                     expected_rows: std::collections::BTreeMap::from([
-                        ("value".to_owned(), 13),
+                        ("value".to_owned(), if persistent { 17 } else { 13 }),
                         ("python-ready".to_owned(), 1),
                         ("node-ready".to_owned(), 1),
                     ]),
-                    concurrent_calls: vec![
-                        composer_integration::ApplicationConcurrentCall {
-                            group_index: 1,
-                            component_index: 0,
-                            input: json!({"state":{"value":0},"operation":{"delta":3,"concurrent":true}}),
-                            expected_output: json!({"state":{"value":3},"result":3}),
-                        },
-                        composer_integration::ApplicationConcurrentCall {
-                            group_index: 0,
-                            component_index: 1,
-                            input: json!({"state":{"value":0},"operation":{"delta":3,"concurrent":true}}),
-                            expected_output: json!({"state":{"value":3},"result":3}),
-                        },
-                    ],
+                    concurrent_calls: if persistent {
+                        vec![]
+                    } else {
+                        vec![
+                            composer_integration::ApplicationConcurrentCall {
+                                group_index: 1,
+                                component_index: 0,
+                                input: json!({"state":{"value":0},"operation":{"delta":3,"concurrent":true}}),
+                                expected_output: json!({"state":{"value":3},"result":3}),
+                            },
+                            composer_integration::ApplicationConcurrentCall {
+                                group_index: 0,
+                                component_index: 1,
+                                input: json!({"state":{"value":0},"operation":{"delta":3,"concurrent":true}}),
+                                expected_output: json!({"state":{"value":3},"result":3}),
+                            },
+                        ]
+                    },
+                    persistent_sessions: if persistent {
+                        [(1,0),(0,1)].into_iter().map(|(group_index,component_index)|
+                            composer_integration::ApplicationServiceSession {
+                                group_index,component_index,requests:vec![
+                                    PolyglotContractCase{input:json!({"state":{"value":0},"operation":{"delta":3,"concurrent":true}}),
+                                        expected_output:json!({"state":{"value":3},"result":3,"session_count":1})},
+                                    PolyglotContractCase{input:json!({"state":{"value":3},"operation":{"delta":2}}),
+                                        expected_output:json!({"state":{"value":5},"result":5,"session_count":2})},
+                                ]
+                            }).collect()
+                    } else {
+                        vec![]
+                    },
                 }),
                 initial_state: json!({"value":0}),
                 transitions: vec![
@@ -2211,8 +2278,22 @@ process.stdout.write(JSON.stringify(transform(JSON.parse(fs.readFileSync(0,'utf8
         assert_eq!(proof["state_traces_passed"], 1);
         assert_eq!(proof["state_transitions_passed"], 5);
         assert_eq!(proof["database_checks_passed"], 1);
-        assert_eq!(proof["concurrent_calls_passed"], 2);
-        assert_eq!(proof["concurrent_batches_passed"], 1);
+        assert_eq!(
+            proof["concurrent_calls_passed"],
+            if persistent { 0 } else { 2 }
+        );
+        assert_eq!(
+            proof["concurrent_batches_passed"],
+            if persistent { 0 } else { 1 }
+        );
+        assert_eq!(
+            proof["persistent_sessions_passed"],
+            if persistent { 2 } else { 0 }
+        );
+        assert_eq!(
+            proof["persistent_requests_passed"],
+            if persistent { 4 } else { 0 }
+        );
         assert!(!fs::read_dir(&root).unwrap().any(|e| {
             e.unwrap()
                 .file_name()

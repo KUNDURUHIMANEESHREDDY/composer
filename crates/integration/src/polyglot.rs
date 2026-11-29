@@ -397,6 +397,9 @@ pub struct ApplicationSqliteContract {
     /// Each receives its own immutable request; no implicit state merge.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub concurrent_calls: Vec<ApplicationConcurrentCall>,
+    /// Two reviewed processes, each serving multiple separately dispatched requests.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub persistent_sessions: Vec<ApplicationServiceSession>,
 }
 
 /// A single request to a reviewed component in a concurrent database batch.
@@ -407,6 +410,15 @@ pub struct ApplicationConcurrentCall {
     pub component_index: usize,
     pub input: serde_json::Value,
     pub expected_output: serde_json::Value,
+}
+
+/// A bounded, network-disabled request/response session with one process.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApplicationServiceSession {
+    pub group_index: usize,
+    pub component_index: usize,
+    pub requests: Vec<PolyglotContractCase>,
 }
 
 /// Validate bounded trace coverage before starting the transaction.
@@ -462,6 +474,35 @@ pub fn validate_application_state_traces(
                     }
                 }
                 transition_count += db.concurrent_calls.len();
+            }
+            if !db.persistent_sessions.is_empty() {
+                if !db.concurrent_calls.is_empty() || db.persistent_sessions.len() != 2 {
+                    return Err(invalid(
+                        "persistent service mode requires exactly two sessions and no concurrent one-shot batch",
+                    ));
+                }
+                let mut distinct = BTreeSet::new();
+                for session in &db.persistent_sessions {
+                    if group_sizes
+                        .get(session.group_index)
+                        .is_none_or(|n| session.component_index >= *n)
+                        || !distinct.insert(session.group_index)
+                        || !(2..=4).contains(&session.requests.len())
+                    {
+                        return Err(invalid(
+                            "service session requires a distinct reviewed group and 2-4 requests",
+                        ));
+                    }
+                    for request in &session.requests {
+                        if serde_json::to_vec(&request.input)?.len() > MAX_CONTRACT_BYTES / 4
+                            || serde_json::to_vec(&request.expected_output)?.len()
+                                > MAX_CONTRACT_BYTES / 4
+                        {
+                            return Err(invalid("service request or response exceeds JSON limit"));
+                        }
+                    }
+                    transition_count += session.requests.len();
+                }
             }
         }
         transition_count += trace.transitions.len();
@@ -671,6 +712,8 @@ pub fn verify_staged_application_workflows(
         let mut database_checks = 0usize;
         let mut concurrent_calls_passed = 0usize;
         let mut concurrent_batches_passed = 0usize;
+        let mut persistent_sessions_passed = 0usize;
+        let mut persistent_requests_passed = 0usize;
         let observer_runtime = scratch.join("database-observer");
         if traces.iter().any(|trace| trace.database.is_some()) {
             fs::create_dir(&observer_runtime)?;
@@ -797,6 +840,43 @@ with sqlite3.connect('file:/state/state.sqlite?mode=ro&immutable=1', uri=True) a
                     }
                     concurrent_batches_passed += 1;
                 }
+                if !db.persistent_sessions.is_empty() {
+                    let results = thread::scope(|scope| {
+                        let handles=db.persistent_sessions.iter().enumerate().map(|(i,session)| {
+                            let index=sizes[..session.group_index].iter().sum::<usize>()+session.component_index;
+                            let (id,component,runtime)=&prepared[index];
+                            let case_dir=scratch.join(format!("trace-{}-session-{}",trace_index+1,i+1));
+                            let storage=database_root.as_path();
+                            scope.spawn(move || execute_component_in_mode(
+                                id,component,runtime,&case_dir,i+1,
+                                &serde_json::json!({"service_protocol":1,"request_count":session.requests.len()}),
+                                ComponentMode::Session{root:storage,requests:&session.requests}))
+                        }).collect::<Vec<_>>();
+                        handles
+                            .into_iter()
+                            .map(|h| {
+                                h.join()
+                                    .map_err(|_| invalid("persistent service worker panicked"))
+                                    .and_then(|r| r)
+                            })
+                            .collect::<Vec<_>>()
+                    });
+                    validate_sqlite_storage(&database_root, true)?;
+                    for (i, (result, session)) in
+                        results.into_iter().zip(&db.persistent_sessions).enumerate()
+                    {
+                        if result? != serde_json::json!({"completed":true}) {
+                            return Err(PolyglotError::OutputMismatch {
+                                capability_id: "application-service-session".into(),
+                                case_index: i + 1,
+                                reason: "persistent service did not acknowledge session completion"
+                                    .into(),
+                            });
+                        }
+                        persistent_sessions_passed += 1;
+                        persistent_requests_passed += session.requests.len();
+                    }
+                }
                 let observer = PolyglotComponent {
                     capsule_root: observer_runtime.clone(),
                     language: SourceLanguage::Python,
@@ -827,9 +907,9 @@ with sqlite3.connect('file:/state/state.sqlite?mode=ro&immutable=1', uri=True) a
         Ok(
             serde_json::json!({"schema_version":1,"scope":"cross-group staged JSON process pipeline and explicit state transitions",
             "cases_passed":cases.len(),"contracts_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(cases)?)),
-            "state_traces_passed":traces_passed,"state_transitions_passed":transitions_passed,"database_checks_passed":database_checks,"concurrent_calls_passed":concurrent_calls_passed,"concurrent_batches_passed":concurrent_batches_passed,
+            "state_traces_passed":traces_passed,"state_transitions_passed":transitions_passed,"database_checks_passed":database_checks,"concurrent_calls_passed":concurrent_calls_passed,"concurrent_batches_passed":concurrent_batches_passed,"persistent_sessions_passed":persistent_sessions_passed,"persistent_requests_passed":persistent_requests_passed,
             "state_contracts_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(traces)?)),
-            "state_isolation":"fresh initial JSON and disposable database per trace; isolated process per transition; database observer uses read-only mount",
+            "state_isolation":"fresh initial JSON and disposable database per trace; isolated processes or bounded persistent sessions; database observer uses read-only mount",
             "steps":identity,"network":"none","runtime_bytes_verified":true}),
         )
     })();
@@ -1145,6 +1225,47 @@ fn execute_component_with_storage(
     input: &serde_json::Value,
     storage: Option<(&Path, bool)>,
 ) -> Result<serde_json::Value, PolyglotError> {
+    let mode = match storage {
+        Some((root, readonly)) => ComponentMode::Storage { root, readonly },
+        None => ComponentMode::Stateless,
+    };
+    execute_component_in_mode(
+        capability_id,
+        component,
+        runtime_root,
+        case_dir,
+        case_index,
+        input,
+        mode,
+    )
+}
+
+enum ComponentMode<'a> {
+    Stateless,
+    Storage {
+        root: &'a Path,
+        readonly: bool,
+    },
+    Session {
+        root: &'a Path,
+        requests: &'a [PolyglotContractCase],
+    },
+}
+
+fn execute_component_in_mode(
+    capability_id: &str,
+    component: &PolyglotComponent,
+    runtime_root: &Path,
+    case_dir: &Path,
+    case_index: usize,
+    input: &serde_json::Value,
+    mode: ComponentMode<'_>,
+) -> Result<serde_json::Value, PolyglotError> {
+    let (storage, session) = match mode {
+        ComponentMode::Stateless => (None, None),
+        ComponentMode::Storage { root, readonly } => (Some((root, readonly)), None),
+        ComponentMode::Session { root, requests } => (Some((root, false)), Some(requests)),
+    };
     fs::create_dir(case_dir)?;
     let case_name = case_dir
         .file_name()
@@ -1209,12 +1330,23 @@ fn execute_component_with_storage(
         .spawn()
         .map_err(|error| PolyglotError::Docker(format!("could not launch Docker: {error}")))?;
     let started = Instant::now();
+    if let Some(requests) = session {
+        let result =
+            dispatch_service_requests(&mut child, &request_dir, case_dir, requests, started);
+        if let Err(error) = result {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = Command::new("docker").args(["rm", "-f", &name]).output();
+            return Err(error);
+        }
+    }
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
         }
         if started.elapsed() > CONTRACT_TIMEOUT {
             let _ = child.kill();
+            let _ = child.wait();
             let _ = Command::new("docker").args(["rm", "-f", &name]).output();
             return Err(PolyglotError::ContractFailed {
                 capability_id: capability_id.to_owned(),
@@ -1272,6 +1404,84 @@ fn execute_component_with_storage(
             reason: format!("component output was not one strict JSON value: {error}"),
         }
     })
+}
+
+/// Release each request only after checking the preceding actual response.
+/// The application publishes response-N.json via atomic rename. The request
+/// mount is read-only, and no expected outputs are provided to the worker.
+fn dispatch_service_requests(
+    child: &mut std::process::Child,
+    request_dir: &Path,
+    case_dir: &Path,
+    requests: &[PolyglotContractCase],
+    started: Instant,
+) -> Result<(), PolyglotError> {
+    let invalid = |i: usize, reason: &str| PolyglotError::ContractFailed {
+        capability_id: "persistent-service-session".into(),
+        case_index: i,
+        reason: reason.into(),
+    };
+    for (i, request) in requests.iter().enumerate() {
+        let index = i + 1;
+        let response = case_dir.join(format!("response-{index}.json"));
+        match fs::symlink_metadata(&response) {
+            Ok(_) => return Err(invalid(index, "service responded before request dispatch")),
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        if child.try_wait()?.is_some() {
+            return Err(invalid(index, "service exited before request"));
+        }
+        let temp = request_dir.join(format!(".request-{index}.tmp"));
+        fs::write(&temp, serde_json::to_vec(&request.input)?)?;
+        fs::rename(&temp, request_dir.join(format!("request-{index}.json")))?;
+        loop {
+            // Inspect exit status before checking the response, so a worker
+            // that has just exited after publishing its final response can
+            // still have that response admitted.
+            let exited = child.try_wait()?.is_some();
+            if started.elapsed() > CONTRACT_TIMEOUT {
+                return Err(invalid(
+                    index,
+                    "persistent service exceeded session deadline",
+                ));
+            }
+            match fs::symlink_metadata(&response) {
+                Ok(meta) => {
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::fs::MetadataExt;
+                        if meta.file_attributes() & 0x400 != 0 {
+                            return Err(invalid(index, "unsafe response reparse point"));
+                        }
+                    }
+                    if !meta.is_file()
+                        || meta.file_type().is_symlink()
+                        || meta.len() > (MAX_CONTRACT_BYTES / 4) as u64
+                    {
+                        return Err(invalid(index, "unsafe or oversized service response"));
+                    }
+                    let actual: serde_json::Value = serde_json::from_slice(&fs::read(&response)?)?;
+                    if actual != request.expected_output {
+                        return Err(PolyglotError::OutputMismatch {
+                            capability_id: "persistent-service-session".into(),
+                            case_index: index,
+                            reason: "persistent service response differs from independent contract"
+                                .into(),
+                        });
+                    }
+                    break;
+                }
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+            if exited {
+                return Err(invalid(index, "service exited before responding"));
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+    Ok(())
 }
 
 fn runtime_script(language: SourceLanguage) -> &'static str {
