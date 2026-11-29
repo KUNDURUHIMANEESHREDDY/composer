@@ -221,13 +221,36 @@ fn unique_ngram_evidence(query: &str, documents: &[String]) -> Vec<f64> {
 /// used. Missing terms are not negative evidence; shared terms add no score.
 fn sibling_evidence_scores(query: &str, documents: &[String]) -> Vec<f64> {
     fn terms(text: &str) -> BTreeSet<String> {
-        lexical_terms(text)
+        let words = text
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_ascii_lowercase)
+            .collect::<Vec<_>>();
+        let mut terms = lexical_terms(text);
+        // "After the first" refers to a subsequent position, not the initial one.
+        let after_initial = words.windows(2).any(|w| w == ["after", "first"])
+            || words.windows(3).any(|w| w == ["after", "the", "first"]);
+        if after_initial {
+            terms.remove("first");
+            terms.remove("after");
+            terms.insert("subsequent".into());
+        }
+        terms
             .into_iter()
             .map(|term| {
-                if term.len() >= 5 && term.ends_with('s') && !term.ends_with("ss") {
-                    term[..term.len() - 1].to_owned()
+                // General positional and comparative language, never API names.
+                let canonical = match term.as_str() {
+                    "start" | "starting" | "begin" | "beginning" | "initial" | "first"
+                    | "leading" | "prefix" => "initial",
+                    "continue" | "continuation" | "subsequent" | "remaining" | "tail"
+                    | "suffix" => "subsequent",
+                    "boost" | "bonus" | "increase" | "increment" | "raise" => "increase",
+                    _ => &term,
+                };
+                if canonical.len() >= 5 && canonical.ends_with('s') && !canonical.ends_with("ss") {
+                    canonical[..canonical.len() - 1].to_owned()
                 } else {
-                    term
+                    canonical.to_owned()
                 }
             })
             .collect()
@@ -246,7 +269,7 @@ fn sibling_evidence_scores(query: &str, documents: &[String]) -> Vec<f64> {
             if hits == 0 || hits == documents.len() {
                 continue;
             }
-            let weight = 0.1 / hits as f64;
+            let weight = 0.12 / hits as f64;
             for (score, doc) in scores.iter_mut().zip(&documents) {
                 if doc.contains(term) {
                     *score += sign * weight;
@@ -266,6 +289,65 @@ fn select_sibling_adjustments(concept: &[f64], lexical: &[f64]) -> Vec<f64> {
     } else {
         lexical.to_vec()
     }
+}
+
+/// Recognize query expansions of source-documented abbreviations. Only
+/// uppercase runs in candidate evidence are eligible; ambiguous expansions
+/// or negated/quoted queries receive no extra score.
+fn unique_abbreviation_evidence(query: &str, documents: &[String]) -> Vec<f64> {
+    let mut result = vec![0.0; documents.len()];
+    let lower = format!(" {} ", query.to_ascii_lowercase());
+    if query.contains(['"', '\'', '`'])
+        || [
+            " not ",
+            " without ",
+            " rather than ",
+            " instead of ",
+            " no ",
+        ]
+        .iter()
+        .any(|x| lower.contains(x))
+    {
+        return result;
+    }
+    let words = query
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>();
+    let mut expansions = BTreeSet::new();
+    for n in 3..=5 {
+        for window in words.windows(n) {
+            if window
+                .iter()
+                .all(|w| w.len() >= 3 && w.as_bytes()[0].is_ascii_alphabetic())
+            {
+                expansions.insert(
+                    window
+                        .iter()
+                        .map(|w| (w.as_bytes()[0] as char).to_ascii_uppercase())
+                        .collect::<String>(),
+                );
+            }
+        }
+    }
+    let mut supported = BTreeSet::new();
+    for (i, document) in documents.iter().enumerate() {
+        let mut token = String::new();
+        for ch in document.chars().chain(std::iter::once(' ')) {
+            if ch.is_ascii_uppercase() {
+                token.push(ch);
+            } else {
+                if expansions.contains(&token) {
+                    supported.insert(i);
+                }
+                token.clear();
+            }
+        }
+    }
+    if supported.len() == 1 {
+        result[*supported.iter().next().unwrap()] = 0.15;
+    }
+    result
 }
 
 fn contains_compound_conjunction(text: &str) -> bool {
@@ -674,7 +756,11 @@ pub(crate) fn rank(
     } else {
         vec![0.0; candidates.len()]
     };
-    let sibling_adjustments = select_sibling_adjustments(&concept_scores, &sibling_scores);
+    let sibling_adjustments = if static_rerank {
+        unique_abbreviation_evidence(query, &lexical_documents)
+    } else {
+        select_sibling_adjustments(&concept_scores, &sibling_scores)
+    };
     let lexical_scores = if static_rerank {
         let local = lexical_contrast_scores(query, &lexical_documents);
         let spread = local
@@ -871,6 +957,38 @@ mod replay_tests {
         assert_eq!(
             select_sibling_adjustments(&[0.0, 0.0], &[0.2, -0.1]),
             vec![0.2, -0.1]
+        );
+    }
+
+    #[test]
+    fn position_relations_and_abbreviations_are_candidate_agnostic() {
+        let docs = vec![
+            "validate initial element".into(),
+            "validate continuation element".into(),
+        ];
+        assert!(
+            sibling_evidence_scores("validate element after the first", &docs)[1]
+                > sibling_evidence_scores("validate element after the first", &docs)[0]
+        );
+        assert!(
+            sibling_evidence_scores("validate beginning element", &docs)[0]
+                > sibling_evidence_scores("validate beginning element", &docs)[1]
+        );
+        let docs = vec!["parse JSON".into(), "parse SQL".into()];
+        assert_eq!(
+            unique_abbreviation_evidence("parse structured query language", &docs),
+            vec![0.0, 0.15]
+        );
+        assert_eq!(
+            unique_abbreviation_evidence("parse data without structured query language", &docs),
+            vec![0.0, 0.0]
+        );
+        assert_eq!(
+            unique_abbreviation_evidence(
+                "parse structured query language",
+                &["SQL reader".into(), "SQL writer".into()]
+            ),
+            vec![0.0, 0.0]
         );
     }
 
