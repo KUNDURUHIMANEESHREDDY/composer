@@ -434,11 +434,11 @@ struct RouteCalibration {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CalibrationSample {
-    state: Value,
-    operation: Value,
-    expected_state: Value,
-    expected_result: Value,
-    expected_database_additions: BTreeMap<String, i64>,
+    pub(crate) state: Value,
+    pub(crate) operation: Value,
+    pub(crate) expected_state: Value,
+    pub(crate) expected_result: Value,
+    pub(crate) expected_database_additions: BTreeMap<String, i64>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -684,32 +684,47 @@ pub fn extract_application_model(
          -> Result<Value, String> {
             let mut candidates = typed_catalog(&types, scalar_type(ty_name)?, false, false)?;
             if let Some(samples) = samples {
-                let mut compatible = Vec::new();
-                for candidate in candidates {
-                    let expr: Expr = serde_json::from_value(candidate["expression"].clone())
-                        .map_err(|_| "invalid internal expression")?;
-                    let mut matches = true;
-                    for sample in *samples {
-                        let mut args = read_fields(&sample.state, &request.state_fields)?;
-                        args.extend(read_fields(&sample.operation, &rule.operation_fields)?);
-                        let expected = match kind {
-                            0 => typed_value(&sample.expected_state[field], ty_name)?,
-                            1 => typed_value(&sample.expected_result, ty_name)?,
-                            _ => Scalar::Integer(i128::from(
-                                *sample
-                                    .expected_database_additions
-                                    .get(field)
-                                    .ok_or("missing calibration row delta")?,
-                            )),
-                        };
-                        if evaluate(&expr, &args).ok().as_ref() != Some(&expected) {
-                            matches = false;
-                            break;
+                let filter = |candidates: Vec<Value>| -> Result<Vec<Value>, String> {
+                    let mut compatible = Vec::new();
+                    for candidate in candidates {
+                        let expr: Expr = serde_json::from_value(candidate["expression"].clone())
+                            .map_err(|_| "invalid internal expression")?;
+                        let mut matches = true;
+                        for sample in *samples {
+                            let mut args = read_fields(&sample.state, &request.state_fields)?;
+                            args.extend(read_fields(&sample.operation, &rule.operation_fields)?);
+                            let expected = match kind {
+                                0 => typed_value(&sample.expected_state[field], ty_name)?,
+                                1 => typed_value(&sample.expected_result, ty_name)?,
+                                _ => Scalar::Integer(i128::from(
+                                    *sample
+                                        .expected_database_additions
+                                        .get(field)
+                                        .ok_or("missing calibration row delta")?,
+                                )),
+                            };
+                            if evaluate(&expr, &args).ok().as_ref() != Some(&expected) {
+                                matches = false;
+                                break;
+                            }
+                        }
+                        if matches {
+                            compatible.push(candidate);
                         }
                     }
-                    if matches {
-                        compatible.push(candidate);
-                    }
+                    Ok(compatible)
+                };
+                let mut compatible = filter(candidates)?;
+                if compatible.is_empty() {
+                    compatible =
+                        filter(typed_catalog(&types, scalar_type(ty_name)?, true, false)?)?;
+                }
+                if compatible.is_empty() {
+                    compatible = filter(crate::spec_extract::deep_catalog(
+                        &types,
+                        scalar_type(ty_name)?,
+                        false,
+                    )?)?;
                 }
                 candidates = unique_calibrated_primitive(compatible)?;
             }
@@ -974,6 +989,37 @@ pub(crate) mod tests {
             json!({"id":"b","expression":binary("add",input(1),input(0))}),
         ];
         assert_eq!(unique_calibrated_primitive(equivalent).unwrap().len(), 1);
+    }
+    #[test]
+    fn application_effects_expand_to_nested_catalog_only_when_primitive_fails() {
+        struct Pick;
+        impl crate::CompositionModel for Pick {
+            fn complete(&self, _: &str, input: &Value) -> Result<String, String> {
+                let cs = input["candidates"].as_array().unwrap();
+                assert_eq!(cs.len(), 1);
+                Ok(json!({"choice":cs[0]["id"],"uncertainties":[]}).to_string())
+            }
+        }
+        let sample = |v: Vec<i64>, n: Vec<i64>| json!({"state":{"items":v},"operation":{},"expected_state":{"items":n},"expected_result":n,"expected_database_additions":{}});
+        let rule = |g, desc| json!({"group_index":g,"component_index":0,"operation_fields":[],"updates":{"items":desc},"result_type":"Vec<i64>","result":desc});
+        let req = json!({"requirement":"Sort descending then reverse list through two components","group_sizes":[1,1],"state_fields":[{"name":"items","ty":"Vec<i64>"}],
+            "rules":[rule(0,"sort descending"),rule(1,"reverse order")],
+            "calibration":[{"group_index":0,"component_index":0,"samples":[sample(vec![2,4,1],vec![4,2,1]),sample(vec![-7,5],vec![5,-7]),sample(vec![4,4,8],vec![8,4,4])]},
+                           {"group_index":1,"component_index":0,"samples":[sample(vec![1,4,2],vec![2,4,1]),sample(vec![9,1],vec![1,9]),sample(vec![2,2,-3],vec![-3,2,2])]}],
+            "traces":[{"initial_state":{"items":[3,1,2]},"transitions":[{"group_index":0,"component_index":0,"operation":{}},{"group_index":1,"component_index":0,"operation":{}},{"group_index":0,"component_index":0,"operation":{}}]}],
+            "acceptance":[{"initial_state":{"items":[3,1,2]},"transitions":[{"group_index":0,"component_index":0,"operation":{},"expected_state":{"items":[3,2,1]},"expected_result":[3,2,1]},
+            {"group_index":1,"component_index":0,"operation":{},"expected_state":{"items":[1,2,3]},"expected_result":[1,2,3]},
+            {"group_index":0,"component_index":0,"operation":{},"expected_state":{"items":[3,2,1]},"expected_result":[3,2,1]}]}]});
+        let r = extract_application_model(&Pick, &serde_json::to_vec(&req).unwrap()).unwrap();
+        assert_eq!(
+            r.formal_model["rules"][0]["updates"]["items"]["op"],
+            "reverse"
+        );
+        assert_eq!(
+            r.formal_model["rules"][0]["updates"]["items"]["value"]["op"],
+            "sort"
+        );
+        assert!(r.evidence_matches && !r.execution_authorized);
     }
     #[test]
     fn derives_persisted_rows_and_concurrent_outputs() {

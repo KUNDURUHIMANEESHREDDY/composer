@@ -130,6 +130,11 @@ enum Command {
     },
     /// Infer an advisory logical layout and optionally check named caller evidence.
     InferApplicationLayout {
+        /// Infer schema from separate calibration observations, not acceptance.
+        #[arg(long, requires = "evidence", conflicts_with = "staged")]
+        calibrated_schema: bool,
+        #[arg(long)]
+        staged: bool,
         requirement: String,
         #[arg(long)]
         evidence: Option<PathBuf>,
@@ -822,6 +827,8 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             }
         }
         Command::InferApplicationLayout {
+            calibrated_schema,
+            staged,
             requirement,
             evidence,
             provider,
@@ -830,6 +837,7 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
         } => {
             use composer_orchestration::{
                 HttpCompositionModel, ModelProvider, infer_application_layout,
+                infer_calibrated_application_layout, infer_staged_application_layout,
             };
             if output.exists() {
                 return Err("layout output already exists".into());
@@ -845,11 +853,18 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
                 .as_ref()
                 .map(|p| read_bounded_regular(p, 262144))
                 .transpose()?;
-            let report = infer_application_layout(
-                &HttpCompositionModel { provider, model },
-                &requirement,
-                evidence.as_deref(),
-            )?;
+            let model = HttpCompositionModel { provider, model };
+            let report = if calibrated_schema {
+                infer_calibrated_application_layout(
+                    &model,
+                    &requirement,
+                    evidence.as_deref().ok_or("calibration evidence required")?,
+                )?
+            } else if staged {
+                infer_staged_application_layout(&model, &requirement, evidence.as_deref())?
+            } else {
+                infer_application_layout(&model, &requirement, evidence.as_deref())?
+            };
             write_new_file(&output, &serde_json::to_vec_pretty(&report)?)?;
             if report.unresolved {
                 return Err("layout remains unresolved".into());

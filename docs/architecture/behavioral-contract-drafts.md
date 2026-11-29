@@ -255,3 +255,29 @@ Supported types: i64, bool, String, Vec<i64>. Explicit names in requirements
 are important for matching external named observations. No evidence means
 only a structural draft, never verified semantics. See the frozen live
 layout and fresh text application harnesses in tests/.
+
+For a staged proposal, pass --staged to infer-application-layout. The first
+model call identifies the shared state and named components; a subsequent
+call describes each component against that immutable state schema. State
+updates are indexed by position, with null representing an unchanged field.
+Structural failures may be retried up to three times per stage. Neither
+calibration nor acceptance observations or failures enter these retries.
+Named database evidence can also specify persistent_sessions: each entry
+has a component name and ordered requests (state, operation, expected_state,
+expected_result). These are explicit caller-owned snapshots; the adapter
+does not infer inter-worker dependencies. Session counters are derived
+from request order. This uses the existing two-session compiler boundary.
+Set COMPOSER_LAYOUT_STAGED=1 to replay both fixed live layout benchmarks.
+
+The explicit --calibrated-schema mode requires --evidence. It derives the
+logical field names, supported types and component identities from separate
+calibration observations, not from acceptance and not from the model.
+Every sample must have consistent state/operation/result types and database
+effect keys. The original calibrated effect selector determines expressions,
+and only then is the full disjoint acceptance trace compared. The report
+identifies this path as calibration_grounded; it is not requirement-only
+architecture inference. No raw observations are sent to the model.
+Set COMPOSER_LAYOUT_CALIBRATED=1 to exercise this mode in the live harnesses.
+Calibrated effect selection now expands from primitive expressions to nested
+two- and three-operation chains only if the smaller catalog has no matching
+expression. Distinct surviving expressions remain a failure, not a guess.

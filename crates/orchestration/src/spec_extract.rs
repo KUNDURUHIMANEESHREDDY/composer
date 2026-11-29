@@ -198,7 +198,7 @@ pub(crate) fn typed_catalog(
 /// Three-operation chains extend the two-operation grammar with one more
 /// unary/binary operation or Boolean guard. Calibration is mandatory to
 /// avoid presenting thousands of expressions to a local model.
-fn deep_catalog(
+pub(crate) fn deep_catalog(
     params: &[crate::reference_contract::Type],
     output: crate::reference_contract::Type,
     stateful: bool,

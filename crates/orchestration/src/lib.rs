@@ -6,7 +6,10 @@
 //! typed bindings supplied in a bounded manifest.
 
 mod application_layout;
-pub use application_layout::{InferredApplicationLayout, infer_application_layout};
+pub use application_layout::{
+    InferredApplicationLayout, infer_application_layout, infer_calibrated_application_layout,
+    infer_staged_application_layout,
+};
 mod application_reference;
 mod assisted;
 pub use application_reference::{

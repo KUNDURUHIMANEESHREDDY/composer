@@ -20,12 +20,13 @@ def main():
     with tempfile.TemporaryDirectory(prefix="composer-layout-fresh-") as tmp:
         root=Path(tmp);ev=root/"evidence.json";out=root/"report.json"
         ev.write_text(json.dumps(e),encoding="utf-8");before=ev.read_bytes()
-        p=cli("infer-application-layout",REQUIREMENT,"--evidence",str(ev),"--provider","ollama","--model",os.environ.get("COMPOSER_SPEC_MODEL","lfm3:1.7b"),"--output",str(out),require_success=False,timeout=240)
+        mode=["--calibrated-schema"] if os.environ.get("COMPOSER_LAYOUT_CALIBRATED")=="1" else (["--staged"] if os.environ.get("COMPOSER_LAYOUT_STAGED")=="1" else [])
+        p=cli("infer-application-layout",*mode,REQUIREMENT,"--evidence",str(ev),"--provider","ollama","--model",os.environ.get("COMPOSER_SPEC_MODEL","lfm3:1.7b"),"--output",str(out),require_success=False,timeout=240)
         row={"exit":p.returncode,"passed":False}
         if out.exists():
             r=json.loads(out.read_text(encoding="utf-8"));x=r.get("extracted")
-            row.update(layout=r["layout"],checks=x["contract"]["transitions_derived"] if x else 0)
-            row["passed"]=bool(p.returncode==0 and x and x["evidence_matches"] and row["checks"]==3 and not r["execution_authorized"] and not r["independently_verified"] and before==ev.read_bytes())
+            row.update(inference_mode=r["inference_mode"],layout=r["layout"],checks=x["contract"]["transitions_derived"] if x else 0)
+            row["passed"]=bool(p.returncode==0 and x and x["evidence_matches"] and row["checks"]==3 and not r["execution_authorized"] and not r["independently_verified"] and before==ev.read_bytes() and (os.environ.get("COMPOSER_LAYOUT_CALIBRATED")!="1" or r["inference_mode"]=="calibration_grounded"))
         else:row["error"]=p.stderr[-1500:]
         print("FRESH_LAYOUT_CASE "+json.dumps(row),flush=True)
         assert row["passed"]

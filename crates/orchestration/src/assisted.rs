@@ -89,6 +89,10 @@ fn structured_schema(system: &str) -> Value {
                     "additional_prerequisites":{"type":"array","maxItems":8,"items":string}}
             }}
         }})
+    } else if system == crate::application_layout::HEADER_SYSTEM {
+        crate::application_layout::header_schema()
+    } else if system == crate::application_layout::COMPONENT_SYSTEM {
+        crate::application_layout::component_schema()
     } else if system == crate::application_layout::SYSTEM {
         crate::application_layout::schema()
     } else if system == crate::spec_extract::CATALOG_SYSTEM {
@@ -152,11 +156,18 @@ impl CompositionModel for HttpCompositionModel {
         // before the subsequent Docker verification phase.
         let mut body = body;
         if matches!(self.provider, ModelProvider::Ollama)
+            && system == crate::application_layout::COMPONENT_SYSTEM
+        {
+            body["format"] = crate::application_layout::component_schema_for(input);
+        }
+        if matches!(self.provider, ModelProvider::Ollama)
             && (system == REGENERATE
                 || system == crate::contract_draft::SYSTEM
                 || system == crate::spec_extract::SYSTEM
                 || system == crate::spec_extract::CATALOG_SYSTEM
-                || system == crate::application_layout::SYSTEM)
+                || system == crate::application_layout::SYSTEM
+                || system == crate::application_layout::HEADER_SYSTEM
+                || system == crate::application_layout::COMPONENT_SYSTEM)
         {
             body["options"]["num_ctx"] = json!(4096);
             body["options"]["num_predict"] = json!(1024);
