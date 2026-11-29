@@ -10,9 +10,13 @@ use std::{
 };
 
 const MAX_ARCHIVE: u64 = 16 * 1024 * 1024;
-const MAX_FILE: u64 = 4 * 1024 * 1024;
-const MAX_TOTAL: u64 = 32 * 1024 * 1024;
-const MAX_FILES: usize = 2048;
+// Bounds remain intentionally finite. The pinned Nushell 0.117.1 closure
+// contains legitimate crates up to ~215 MiB unpacked, ~9.1 MiB per file and
+// >2,000 files, so these limits admit that measured real-world case without
+// removing archive-size, path, symlink or checksum protections.
+const MAX_FILE: u64 = 16 * 1024 * 1024;
+const MAX_TOTAL: u64 = 256 * 1024 * 1024;
+const MAX_FILES: usize = 4096;
 const MAX_LOCK_PACKAGES: usize = 2048;
 fn refused(message: &str) -> VerifiedRustError {
     VerifiedRustError::Unsafe(format!("registry provenance: {message}"))
