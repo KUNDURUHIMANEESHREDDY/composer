@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use composer_core::{ArchitecturePlan, ArchitectureRepair, DecisionCategory, FailureClass};
-use composer_integration::{PolyglotOptions, UpstreamRecoveryCandidate};
+use composer_integration::{GlueOptions, PolyglotOptions, UpstreamRecoveryCandidate};
 use serde::{Deserialize, Serialize};
 
 pub const EXECUTION_SCHEMA_VERSION: u32 = 1;
@@ -31,13 +31,14 @@ pub enum EngineKind {
     WireRust,
     VerifyRust,
     VerifyPolyglot,
+    ComposeGlueSearch,
     ContractDrivenRust,
     ContractBatchRust,
     RecoverUpstreamRust,
 }
 
 impl EngineKind {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::InspectRepository,
         Self::AnalyzeRepository,
         Self::RecommendFeature,
@@ -50,6 +51,7 @@ impl EngineKind {
         Self::WireRust,
         Self::VerifyRust,
         Self::VerifyPolyglot,
+        Self::ComposeGlueSearch,
         Self::ContractDrivenRust,
         Self::ContractBatchRust,
         Self::RecoverUpstreamRust,
@@ -69,6 +71,7 @@ impl EngineKind {
             Self::VerifyCapsule
             | Self::VerifyRust
             | Self::VerifyPolyglot
+            | Self::ComposeGlueSearch
             | Self::ContractDrivenRust
             | Self::ContractBatchRust
             | Self::RecoverUpstreamRust => EngineFamily::Verifier,
@@ -94,6 +97,7 @@ impl EngineKind {
             Self::VerifyCapsule => category == DecisionCategory::Verification,
             Self::VerifyRust
             | Self::VerifyPolyglot
+            | Self::ComposeGlueSearch
             | Self::ContractDrivenRust
             | Self::RecoverUpstreamRust => matches!(
                 category,
@@ -234,6 +238,10 @@ pub enum DecisionBinding {
     VerifyPolyglot {
         options: PolyglotOptions,
     },
+    ComposeGlueSearch {
+        options: GlueOptions,
+        max_attempts: usize,
+    },
     ContractDrivenRust {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         discovery_decision_id: Option<String>,
@@ -326,6 +334,7 @@ impl DecisionBinding {
             Self::WireRust { .. } => EngineKind::WireRust,
             Self::VerifyRust { .. } => EngineKind::VerifyRust,
             Self::VerifyPolyglot { .. } => EngineKind::VerifyPolyglot,
+            Self::ComposeGlueSearch { .. } => EngineKind::ComposeGlueSearch,
             Self::ContractDrivenRust { .. } => EngineKind::ContractDrivenRust,
             Self::ContractBatchRust { .. } => EngineKind::ContractBatchRust,
             Self::RecoverUpstreamRust { .. } => EngineKind::RecoverUpstreamRust,

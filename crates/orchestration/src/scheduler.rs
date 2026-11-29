@@ -729,6 +729,74 @@ mod tests {
     }
 
     #[test]
+    fn scheduled_glue_failure_is_not_verification_and_blocks_dependents() {
+        // Isolate a root decision in an otherwise real architecture graph.
+        let mut plan = compile_architecture("build a local task app").unwrap();
+        let root = plan
+            .decisions
+            .iter_mut()
+            .find(|d| d.id == "product-contract-boundary")
+            .unwrap();
+        assert!(root.dependencies.is_empty());
+        root.category = DecisionCategory::Verification;
+        let id = root.id.clone();
+        let output =
+            std::env::temp_dir().join(format!("composer-unpublished-glue-{}", std::process::id()));
+        assert!(!output.exists());
+        let binding: DecisionBinding = serde_json::from_value(serde_json::json!({
+            "engine": "compose_glue_search",
+            "max_attempts": 1,
+            "options": {
+                "target": std::env::temp_dir(),
+                "output": output,
+                "registry_cache": std::env::temp_dir(),
+                "contract_test": "tests/contract.rs",
+                "archive_pins": {},
+                "license_reviewed": false,
+                "contract": {
+                    "function": "combined", "args": ["u64"], "returns": "u64",
+                    "apis": [{"name":"identity","args":["u64"],"returns":"u64"}]
+                }
+            }
+        }))
+        .unwrap();
+        assert_eq!(binding.engine_kind(), crate::EngineKind::ComposeGlueSearch);
+        let roundtrip: DecisionBinding =
+            serde_json::from_str(&serde_json::to_string(&binding).unwrap()).unwrap();
+        let rules = vec![BindingRule {
+            selector: BindingSelector {
+                decision_id: Some(id.clone()),
+                subsystem: None,
+                category: None,
+            },
+            binding: roundtrip,
+        }];
+        let outcome =
+            execute_architecture(&plan, &manifest(rules), &SchedulerOptions::default()).unwrap();
+        let record = outcome
+            .records
+            .iter()
+            .find(|r| r.decision_id == id)
+            .unwrap();
+        assert_eq!(record.engine, Some(crate::EngineKind::ComposeGlueSearch));
+        assert_eq!(record.status, DecisionExecutionStatus::Failed);
+        assert!(
+            record
+                .failure
+                .as_ref()
+                .unwrap()
+                .contains("missing license review")
+        );
+        assert_eq!(outcome.summary.engine_executions, 1);
+        assert_eq!(outcome.summary.verified, 0);
+        assert!(outcome.summary.blocked > 0);
+        assert!(!outcome.summary.verification_complete);
+        assert!(outcome.evidence.is_empty());
+        assert!(outcome.repair.is_some());
+        assert!(!output.exists());
+    }
+
+    #[test]
     fn missing_bindings_are_reported_without_fake_success() {
         let plan = compile_architecture("build a local task app").unwrap();
         let outcome =

@@ -401,6 +401,9 @@ fn admit_assisted_binding(binding: &DecisionBinding) -> Result<(), String> {
         DecisionBinding::RecoverUpstreamRust { strict_closure, license_reviewed, .. }
             if !strict_closure || !license_reviewed =>
             Err("model-assisted integration requires strict dependency provenance and license review".into()),
+        DecisionBinding::ComposeGlueSearch { options, max_attempts }
+            if !options.license_reviewed || !(1..=crate::glue_search::MAX_GLUE_ATTEMPTS).contains(max_attempts) =>
+            Err("typed glue search requires reviewed inputs and a bounded attempt budget".into()),
         DecisionBinding::ContractBatchRust { license_reviewed: false, .. } =>
             Err("model-assisted batch integration requires license review".into()),
         _ => Ok(()),

@@ -268,6 +268,23 @@ pub(crate) fn execute_binding(
                 to_value(result, FailureClass::Test)?,
             )
         }
+        DecisionBinding::ComposeGlueSearch {
+            options,
+            max_attempts,
+        } => {
+            let result = crate::compose_glue_search(options, *max_attempts)
+                .map_err(|error| EngineFailure::new(FailureClass::Contract, error))?;
+            if result["completed"] != true || result["verification"]["completed"] != true {
+                return Err(EngineFailure::new(
+                    FailureClass::Contract,
+                    "typed glue search returned no independent verification proof",
+                ));
+            }
+            (
+                "verified typed glue with the existing isolated contract engine".into(),
+                result,
+            )
+        }
         DecisionBinding::VerifyPolyglot { options } => {
             let result = compose_verified_polyglot(options)
                 .map_err(|error| EngineFailure::new(FailureClass::Contract, error))?;

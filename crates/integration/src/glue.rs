@@ -67,7 +67,7 @@ pub enum GlueExpr {
         right: Box<GlueExpr>,
     },
 }
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GlueOptions {
     pub target: PathBuf,
