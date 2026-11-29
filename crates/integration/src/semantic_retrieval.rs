@@ -33,6 +33,254 @@ fn pinned_nightjar_requested(model: &Path) -> bool {
             == Some("onnx")
 }
 
+fn lexical_terms(text: &str) -> BTreeSet<String> {
+    const STOPWORDS: &[&str] = &[
+        "a",
+        "an",
+        "the",
+        "and",
+        "or",
+        "but",
+        "for",
+        "to",
+        "of",
+        "in",
+        "on",
+        "with",
+        "by",
+        "from",
+        "as",
+        "at",
+        "is",
+        "are",
+        "be",
+        "this",
+        "that",
+        "it",
+        "its",
+        "while",
+        "not",
+        "without",
+        "rather",
+        "instead",
+        "compute",
+        "calculate",
+        "return",
+        "compare",
+        "check",
+        "decide",
+        "score",
+        "function",
+        "algorithm",
+        "using",
+        "used",
+        "based",
+        "whose",
+    ];
+    let insert = |value: &str, terms: &mut BTreeSet<String>| {
+        if value.len() > 1 && !STOPWORDS.contains(&value) {
+            terms.insert(value.to_owned());
+        }
+    };
+    let mut terms = BTreeSet::new();
+    let mut token = String::new();
+    let flush = |token: &mut String, terms: &mut BTreeSet<String>| {
+        if token.is_empty() {
+            return;
+        }
+        insert(token, terms);
+        let mut segment = String::new();
+        let mut digits = None;
+        for ch in token.chars() {
+            let current = ch.is_ascii_digit();
+            if digits.is_some_and(|previous| previous != current) {
+                insert(&segment, terms);
+                segment.clear();
+            }
+            digits = Some(current);
+            segment.push(ch);
+        }
+        insert(&segment, terms);
+        token.clear();
+    };
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() {
+            token.push(ch.to_ascii_lowercase());
+        } else {
+            flush(&mut token, &mut terms);
+        }
+    }
+    flush(&mut token, &mut terms);
+    terms
+}
+
+fn contains_compound_conjunction(text: &str) -> bool {
+    let mut token = String::new();
+    for ch in text.chars().chain(std::iter::once(' ')) {
+        if ch.is_ascii_alphanumeric() {
+            token.push(ch.to_ascii_lowercase());
+        } else if !token.is_empty() {
+            if matches!(token.as_str(), "and" | "or" | "but") {
+                return true;
+            }
+            token.clear();
+        }
+    }
+    false
+}
+
+fn contrast_parts(query: &str) -> (&str, &str) {
+    if query.contains(['"', '\'', '`']) {
+        return (query, "");
+    }
+    let lower = query.to_ascii_lowercase();
+    let mut found = Vec::new();
+    for marker in [" rather than ", " instead of ", " without ", " not "] {
+        found.extend(
+            lower
+                .match_indices(marker)
+                .map(|(start, value)| (start, start + value.len())),
+        );
+    }
+    if found.len() != 1 {
+        return (query, "");
+    }
+    let (start, end) = found[0];
+    let positive = query[..start].trim();
+    let negative = query[end..].trim().trim_matches([' ', '.', '?', '!']);
+    if lexical_terms(positive).len() < 2
+        || lexical_terms(negative).is_empty()
+        || contains_compound_conjunction(negative)
+    {
+        return (query, "");
+    }
+    (positive, negative)
+}
+
+fn lexical_specificity(
+    query_terms: &BTreeSet<String>,
+    documents: &[BTreeSet<String>],
+    candidate: usize,
+) -> f64 {
+    if query_terms.is_empty() {
+        return 0.0;
+    }
+    let count = documents.len() as f64;
+    let mut total = 0.0;
+    let mut matched = 0.0;
+    for term in query_terms {
+        let frequency = documents.iter().filter(|doc| doc.contains(term)).count() as f64;
+        let weight = ((count + 1.0) / (frequency + 1.0)).ln() + 1.0;
+        total += weight;
+        if documents[candidate].contains(term) {
+            matched += weight;
+        }
+    }
+    if total == 0.0 { 0.0 } else { matched / total }
+}
+
+fn lexical_contrast_scores_from_terms(query: &str, evidence: &[BTreeSet<String>]) -> Vec<f64> {
+    let (positive, negative) = contrast_parts(query);
+    let positive = lexical_terms(positive);
+    let negative = lexical_terms(negative);
+    (0..evidence.len())
+        .map(|candidate| {
+            lexical_specificity(&positive, evidence, candidate)
+                - lexical_specificity(&negative, evidence, candidate)
+        })
+        .collect()
+}
+
+fn lexical_contrast_scores(query: &str, documents: &[String]) -> Vec<f64> {
+    let evidence = documents
+        .iter()
+        .map(|document| lexical_terms(document))
+        .collect::<Vec<_>>();
+    lexical_contrast_scores_from_terms(query, &evidence)
+}
+
+fn bounded_package_terms(root: &Path) -> BTreeSet<String> {
+    use std::io::Read;
+
+    const MAX_FILES: usize = 64;
+    const MAX_DEPTH: usize = 6;
+    const MAX_FILE_BYTES: usize = 64 * 1024;
+    const MAX_TOTAL_BYTES: usize = 512 * 1024;
+    const MAX_TERMS: usize = 8192;
+
+    let Ok(root) = root.canonicalize() else {
+        return BTreeSet::new();
+    };
+    let src = root.join("src");
+    let Ok(meta) = fs::symlink_metadata(&src) else {
+        return BTreeSet::new();
+    };
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return BTreeSet::new();
+    }
+
+    let mut stack = vec![(src, 0usize)];
+    let mut files = 0usize;
+    let mut bytes = 0usize;
+    let mut terms = BTreeSet::new();
+    while let Some((directory, depth)) = stack.pop() {
+        if depth > MAX_DEPTH || files >= MAX_FILES || bytes >= MAX_TOTAL_BYTES {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&directory) else {
+            continue;
+        };
+        let mut entries = entries.filter_map(Result::ok).collect::<Vec<_>>();
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for entry in entries {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            if file_type.is_dir() {
+                if depth < MAX_DEPTH {
+                    stack.push((path, depth + 1));
+                }
+                continue;
+            }
+            if !file_type.is_file()
+                || path.extension().and_then(|ext| ext.to_str()) != Some("rs")
+                || files >= MAX_FILES
+                || bytes >= MAX_TOTAL_BYTES
+            {
+                continue;
+            }
+            let Ok(canonical) = path.canonicalize() else {
+                continue;
+            };
+            if !canonical.starts_with(&root) {
+                continue;
+            }
+            let remaining = MAX_TOTAL_BYTES - bytes;
+            let limit = MAX_FILE_BYTES.min(remaining);
+            let Ok(file) = fs::File::open(&canonical) else {
+                continue;
+            };
+            let mut buffer = Vec::with_capacity(limit);
+            if file.take(limit as u64).read_to_end(&mut buffer).is_err() {
+                continue;
+            }
+            files += 1;
+            bytes += buffer.len();
+            for term in lexical_terms(&String::from_utf8_lossy(&buffer)) {
+                if terms.len() >= MAX_TERMS {
+                    return terms;
+                }
+                terms.insert(term);
+            }
+        }
+    }
+    terms
+}
+
 pub(crate) struct RankingModel<'a> {
     pub model: &'a Path,
     pub reranker: Option<&'a Path>,
@@ -83,6 +331,8 @@ pub(crate) fn rank(
         .transpose()?;
     let mut candidates = Vec::new();
     let mut documents = Vec::new();
+    let mut lexical_documents = Vec::new();
+    let mut candidate_roots = Vec::new();
     for c in &inventory.approved_sources {
         let Ok(repo) = composer_repository::GitHubRepository::parse(&c.upstream_repository) else {
             continue;
@@ -146,6 +396,14 @@ pub(crate) fn rank(
             c.public_symbol.replace("::", " ").replace('_', " "),
             doc
         );
+        // Keep a bounded static-evidence view for NightJar tie-breaking even
+        // when the encoder itself is intentionally docs-only. This is derived
+        // from the same archive-verified API and never executes upstream code.
+        let lexical_document = format!(
+            "{}\n{}",
+            desc.chars().take(350).collect::<String>(),
+            context.chars().take(800).collect::<String>()
+        );
         let document = if source_context || kind != "scalar" {
             // Preserve code separately from prose so model token limits cannot
             // truncate all implementation evidence behind long documentation.
@@ -158,6 +416,8 @@ pub(crate) fn rank(
             desc.chars().take(350).collect::<String>()
         };
         documents.push(document);
+        lexical_documents.push(lexical_document);
+        candidate_roots.push(roots[0].clone());
         candidates.push(c.clone());
     }
     if candidates.is_empty() {
@@ -233,13 +493,52 @@ pub(crate) fn rank(
             "incomplete batched semantic scores".into(),
         ));
     }
+    let cross_package = candidates
+        .iter()
+        .map(|candidate| candidate.package.as_str())
+        .collect::<BTreeSet<_>>()
+        .len()
+        > 1;
+    let static_rerank = nightjar && kind == "scalar" && cross_package;
+    let lexical_scores = if static_rerank {
+        let local = lexical_contrast_scores(query, &lexical_documents);
+        let spread = local
+            .iter()
+            .copied()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), score| {
+                (low.min(score), high.max(score))
+            });
+        if spread.1 - spread.0 <= f64::EPSILON {
+            let mut cache = std::collections::BTreeMap::new();
+            let package_evidence = candidate_roots
+                .iter()
+                .map(|root| {
+                    cache
+                        .entry(root.clone())
+                        .or_insert_with(|| bounded_package_terms(root))
+                        .clone()
+                })
+                .collect::<Vec<_>>();
+            lexical_contrast_scores_from_terms(query, &package_evidence)
+        } else {
+            local
+        }
+    } else {
+        vec![0.0; candidates.len()]
+    };
     let mut ordered: Vec<_> = candidates
         .into_iter()
         .enumerate()
         .map(|(i, c)| {
             let embedding = scores.embedding[i];
             let logit = scores.reranker.as_ref().map(|v| v[i]);
-            (c, logit.unwrap_or(embedding), embedding, logit)
+            (
+                c,
+                logit.unwrap_or(embedding),
+                embedding,
+                logit,
+                lexical_scores[i],
+            )
         })
         .collect();
     ordered.sort_by(|a, b| {
@@ -248,9 +547,24 @@ pub(crate) fn rank(
             .then(a.0.package.cmp(&b.0.package))
             .then(a.0.public_symbol.cmp(&b.0.public_symbol))
     });
+    if static_rerank {
+        // Static evidence may only reorder the model's top-three shortlist.
+        // The shortlist itself remains model-owned, so this cannot push a
+        // candidate into or out of NightJar's top-three recall set.
+        let shortlist = ordered.len().min(3);
+        for item in &mut ordered[..shortlist] {
+            item.1 += 0.4 * item.4;
+        }
+        ordered[..shortlist].sort_by(|a, b| {
+            b.1.total_cmp(&a.1)
+                .then(b.2.total_cmp(&a.2))
+                .then(a.0.package.cmp(&b.0.package))
+                .then(a.0.public_symbol.cmp(&b.0.public_symbol))
+        });
+    }
     let report = ordered
         .iter()
-        .map(|(c, s, e, l)| SemanticRank {
+        .map(|(c, s, e, l, _)| SemanticRank {
             package: c.package.clone(),
             symbol: c.public_symbol.clone(),
             score: *s,
@@ -262,10 +576,14 @@ pub(crate) fn rank(
     let mut seen = BTreeSet::new();
     let (mut primary, rest): (Vec<_>, Vec<_>) = ordered
         .into_iter()
-        .partition(|(c, _, _, _)| seen.insert(c.upstream_repository.clone()));
+        .partition(|(c, _, _, _, _)| seen.insert(c.upstream_repository.clone()));
     primary.extend(rest);
     Ok((
-        primary.into_iter().take(5).map(|(c, _, _, _)| c).collect(),
+        primary
+            .into_iter()
+            .take(5)
+            .map(|(c, _, _, _, _)| c)
+            .collect(),
         report,
     ))
 }
@@ -285,6 +603,41 @@ mod replay_tests {
         expected_symbol: String,
         domain: String,
         split: String,
+    }
+
+    #[test]
+    fn lexical_evidence_distinguishes_checksum_families() {
+        let documents = vec![
+            "hash: Computes the CRC32 hash of a byte slice. Hasher new update finalize".to_owned(),
+            "adler32 slice: Calculates the Adler-32 checksum of a byte slice. Adler32 new write slice checksum".to_owned(),
+        ];
+        let adler = lexical_contrast_scores(
+            "Compute a two-accumulator modular checksum whose empty-buffer value is one",
+            &documents,
+        );
+        assert!(adler[1] > adler[0]);
+
+        let crc = lexical_contrast_scores(
+            "Compute the reflected IEEE 32-bit polynomial checksum rather than an additive checksum",
+            &documents,
+        );
+        assert!(crc[0] >= crc[1]);
+    }
+
+    #[test]
+    fn contrast_split_is_conservative() {
+        assert_eq!(
+            contrast_parts("prefer alpha without beta"),
+            ("prefer alpha", "beta")
+        );
+        assert_eq!(
+            contrast_parts("prefer alpha without beta and gamma"),
+            ("prefer alpha without beta and gamma", "")
+        );
+        assert_eq!(
+            contrast_parts("match the literal \"not\" token"),
+            ("match the literal \"not\" token", "")
+        );
     }
 
     #[test]
