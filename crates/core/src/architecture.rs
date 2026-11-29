@@ -1157,7 +1157,10 @@ pub fn repair_architecture(
         }
     }
 
-    let next_revision = plan.revision.saturating_add(1);
+    let next_revision = plan
+        .revision
+        .checked_add(1)
+        .ok_or_else(|| ArchitectureError::InvalidPlan("architecture revision exhausted".into()))?;
     let mut revised = plan.clone();
     revised.revision = next_revision;
     revised.status = ArchitectureStatus::RepairPlanned;
@@ -1183,15 +1186,17 @@ pub fn repair_architecture(
         let failed_subsystem = failed.subsystem.clone();
         let failed_title = failed.title.clone();
         let failed_risk = failed.risk;
+        let original_acceptance = failed.acceptance_criteria.clone();
 
         for decision in &mut revised.decisions {
             if impacted.contains(&decision.id)
                 && !matches!(
                     decision.status,
-                    DecisionStatus::Verified | DecisionStatus::Failed | DecisionStatus::Superseded
+                    DecisionStatus::Failed | DecisionStatus::Superseded
                 )
             {
                 decision.status = DecisionStatus::Blocked;
+                decision.revision = next_revision;
             }
             for dependency in &mut decision.dependencies {
                 if dependency == &failure.decision_id {
@@ -1243,17 +1248,24 @@ pub fn repair_architecture(
             title: "Verify repaired decision independently".into(),
             rationale: "A repair is not accepted because it builds; the original failure and downstream contract must be independently rechecked.".into(),
             dependencies: vec![correction_id.clone()],
-            acceptance_criteria: vec![
+            acceptance_criteria: original_acceptance.into_iter().chain([
                 "The original failure reproduction now passes.".into(),
                 "At least one negative or recovery case still fails closed.".into(),
                 "Downstream decisions can consume the repaired contract without bypassing verification.".into(),
-            ],
+            ]).collect(),
             risk: failed_risk,
             status: DecisionStatus::Planned,
             revision: next_revision,
             replacement_for: Some(failure.decision_id.clone()),
         };
 
+        for risk in &mut revised.risk_register {
+            for mitigation in &mut risk.mitigation_decision_ids {
+                if mitigation == &failure.decision_id {
+                    *mitigation = verification_id.clone();
+                }
+            }
+        }
         revised.decisions.push(diagnosis);
         revised.decisions.push(correction);
         revised.decisions.push(verification);
@@ -1282,6 +1294,183 @@ pub fn repair_architecture(
         actions,
         revised_plan: revised,
     })
+}
+
+/// Advisory correction design; original acceptance and risk are immutable.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegenerationCorrection {
+    pub failed_decision_id: String,
+    pub title: String,
+    pub rationale: String,
+    pub additional_prerequisites: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegenerationProposal {
+    pub corrections: Vec<RegenerationCorrection>,
+}
+
+/// Construct and revalidate a bounded revised DAG. Proposals cannot supply
+/// executable bindings, weaken contracts, or claim verification.
+pub fn regenerate_architecture(
+    plan: &ArchitecturePlan,
+    report: &ArchitectureFailureReport,
+    proposal: &RegenerationProposal,
+) -> Result<ArchitectureRepair, ArchitectureError> {
+    let mut repair = repair_architecture(plan, report)?;
+    let invalid = |message: &str| ArchitectureError::InvalidPlan(message.into());
+    if proposal.corrections.len() != repair.actions.len() {
+        return Err(invalid(
+            "regeneration requires one correction per recorded failure",
+        ));
+    }
+    let affected: BTreeSet<_> = repair
+        .actions
+        .iter()
+        .flat_map(|a| {
+            std::iter::once(a.failed_decision_id.as_str())
+                .chain(a.impacted_decision_ids.iter().map(String::as_str))
+        })
+        .collect();
+    let mut seen = BTreeSet::new();
+    for change in &proposal.corrections {
+        let action = repair
+            .actions
+            .iter()
+            .find(|a| a.failed_decision_id == change.failed_decision_id)
+            .ok_or_else(|| invalid("regeneration refers to an unrelated decision"))?;
+        if !seen.insert(change.failed_decision_id.as_str())
+            || change.title.trim().is_empty()
+            || change.title.chars().count() > 200
+            || change.rationale.trim().is_empty()
+            || change.rationale.chars().count() > 2000
+            || change.additional_prerequisites.len() > 8
+        {
+            return Err(invalid("invalid or duplicate regeneration correction"));
+        }
+        let mut prerequisites = BTreeSet::new();
+        for id in &change.additional_prerequisites {
+            if !prerequisites.insert(id.as_str())
+                || affected.contains(id.as_str())
+                || !plan.decisions.iter().any(|d| {
+                    d.id == *id
+                        && !matches!(
+                            d.status,
+                            DecisionStatus::Failed | DecisionStatus::Superseded
+                        )
+                })
+            {
+                return Err(invalid(
+                    "regeneration prerequisite is unavailable, affected, or duplicate",
+                ));
+            }
+        }
+        let correction = repair
+            .revised_plan
+            .decisions
+            .iter_mut()
+            .find(|d| d.id == action.correction_decision_id)
+            .expect("native repair correction exists");
+        correction.title = change.title.trim().into();
+        correction.rationale = change.rationale.trim().into();
+        correction
+            .dependencies
+            .extend(change.additional_prerequisites.iter().cloned());
+    }
+    repair.revised_plan.execution_waves = topological_waves(&repair.revised_plan.decisions)?;
+    repair.revised_plan.summary = summarize(
+        &repair.revised_plan.subsystems,
+        &repair.revised_plan.decisions,
+        &repair.revised_plan.execution_waves,
+    );
+    repair.revised_plan.validate()?;
+    Ok(repair)
+}
+
+/// Compile a bounded set of failed verifier decisions into executable
+/// replacement nodes. Diagnosis/correction descriptions are advisory artifacts,
+/// not successful executions. The existing verifier performs each repair.
+pub fn executable_regeneration(
+    plan: &ArchitecturePlan,
+    report: &ArchitectureFailureReport,
+    proposal: &RegenerationProposal,
+) -> Result<(ArchitectureRepair, ArchitecturePlan), ArchitectureError> {
+    let invalid = |s: &str| ArchitectureError::InvalidPlan(s.into());
+    if !(1..=4).contains(&report.failures.len()) {
+        return Err(invalid(
+            "executable regeneration requires one to four failures",
+        ));
+    }
+    let repair = regenerate_architecture(plan, report, proposal)?;
+    let mut executable = repair.revised_plan.clone();
+    let mut advisory_ids = BTreeSet::new();
+    for action in &repair.actions {
+        let original = plan
+            .decisions
+            .iter()
+            .find(|d| d.id == action.failed_decision_id)
+            .ok_or_else(|| invalid("missing original decision"))?;
+        if !matches!(
+            original.category,
+            DecisionCategory::Verification
+                | DecisionCategory::Repair
+                | DecisionCategory::FailureRecovery
+        ) {
+            return Err(invalid(
+                "executable regeneration currently requires verifier decisions",
+            ));
+        }
+        let diagnosis = executable
+            .decisions
+            .iter()
+            .find(|d| d.id == action.diagnosis_decision_id)
+            .expect("native diagnosis")
+            .clone();
+        let correction = executable
+            .decisions
+            .iter()
+            .find(|d| d.id == action.correction_decision_id)
+            .expect("native correction")
+            .clone();
+        let mut dependencies: BTreeSet<_> = diagnosis.dependencies.into_iter().collect();
+        dependencies.extend(
+            correction
+                .dependencies
+                .iter()
+                .filter(|id| *id != &action.diagnosis_decision_id)
+                .cloned(),
+        );
+        let replacement = executable
+            .decisions
+            .iter_mut()
+            .find(|d| d.id == action.verification_decision_id)
+            .expect("native verification");
+        replacement.category = original.category;
+        replacement.title = correction.title;
+        replacement.rationale = correction.rationale;
+        replacement.dependencies = dependencies.into_iter().collect();
+        advisory_ids.insert(action.diagnosis_decision_id.clone());
+        advisory_ids.insert(action.correction_decision_id.clone());
+        executable
+            .decisions
+            .iter_mut()
+            .find(|d| d.id == original.id)
+            .expect("original decision")
+            .status = DecisionStatus::Superseded;
+    }
+    executable
+        .decisions
+        .retain(|d| !advisory_ids.contains(&d.id));
+    executable.execution_waves = topological_waves(&executable.decisions)?;
+    executable.summary = summarize(
+        &executable.subsystems,
+        &executable.decisions,
+        &executable.execution_waves,
+    );
+    executable.validate()?;
+    Ok((repair, executable))
 }
 
 fn validate_requirement(requirement: &str) -> Result<(), ArchitectureError> {
@@ -2013,6 +2202,85 @@ mod tests {
                 .any(|decision| decision.status == DecisionStatus::Blocked)
         );
         repair.revised_plan.validate().unwrap();
+    }
+
+    #[test]
+    fn regeneration_invalidates_verified_dependents_and_preserves_acceptance() {
+        let mut plan = compile_architecture("build a browser with an autonomous agent").unwrap();
+        let failed = "agent-action-execution-contract";
+        let impacted = transitive_dependents(&reverse_dependency_map(&plan.decisions), failed);
+        let original = plan
+            .decisions
+            .iter()
+            .find(|d| d.id == failed)
+            .unwrap()
+            .clone();
+        let prerequisite = plan
+            .decisions
+            .iter()
+            .find(|d| d.id != failed && !impacted.contains(&d.id))
+            .unwrap()
+            .id
+            .clone();
+        for d in &mut plan.decisions {
+            d.status = DecisionStatus::Verified;
+        }
+        let report = ArchitectureFailureReport {
+            failures: vec![FailureObservation {
+                decision_id: failed.into(),
+                class: FailureClass::Contract,
+                evidence: "observed contract failure".into(),
+            }],
+        };
+        let mut proposal = RegenerationProposal {
+            corrections: vec![RegenerationCorrection {
+                failed_decision_id: failed.into(),
+                title: "Rebuild the adapter".into(),
+                rationale: "Separate implementation from verification.".into(),
+                additional_prerequisites: vec![prerequisite.clone()],
+            }],
+        };
+        let repair = regenerate_architecture(&plan, &report, &proposal).unwrap();
+        let revised = &repair.revised_plan;
+        let action = &repair.actions[0];
+        let verify = revised
+            .decisions
+            .iter()
+            .find(|d| d.id == action.verification_decision_id)
+            .unwrap();
+        assert!(
+            verify
+                .acceptance_criteria
+                .starts_with(&original.acceptance_criteria)
+        );
+        assert_eq!(verify.status, DecisionStatus::Planned);
+        let correction = revised
+            .decisions
+            .iter()
+            .find(|d| d.id == action.correction_decision_id)
+            .unwrap();
+        assert!(correction.dependencies.contains(&prerequisite));
+        assert!(
+            revised
+                .decisions
+                .iter()
+                .filter(|d| impacted.contains(&d.id))
+                .all(|d| d.status == DecisionStatus::Blocked && d.revision == repair.revision)
+        );
+        assert_eq!(
+            revised
+                .decisions
+                .iter()
+                .find(|d| d.id == prerequisite)
+                .unwrap()
+                .status,
+            DecisionStatus::Verified
+        );
+        proposal.corrections[0].additional_prerequisites =
+            vec![impacted.iter().next().unwrap().clone()];
+        assert!(regenerate_architecture(&plan, &report, &proposal).is_err());
+        proposal.corrections[0].additional_prerequisites = vec!["unknown-prerequisite".into()];
+        assert!(regenerate_architecture(&plan, &report, &proposal).is_err());
     }
 
     #[test]

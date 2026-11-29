@@ -22,13 +22,15 @@ pub use model::{
     MAX_ENGINE_EXECUTIONS, RepairAttempt, SchedulerOptions,
 };
 pub use scheduler::{
-    BindingRequest, OrchestrationError, binding_requests, execute_architecture,
-    execute_architecture_with_repair, route_family,
+    BindingRequest, OrchestrationError, RegeneratedExecution, binding_requests,
+    execute_architecture, execute_architecture_with_regeneration, execute_architecture_with_repair,
+    route_family,
 };
 
 pub use assisted::{
     AssistedComposition, BindingCandidate, BindingChoice, CompositionModel, HttpCompositionModel,
     IntentCapability, IntentProposal, ModelProvider, compose_assisted, compose_imported_assisted,
+    propose_architecture_regeneration,
 };
 
 pub use context::{BindingContext, ContractContext, SourceContext, derive_candidates};

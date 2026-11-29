@@ -127,6 +127,12 @@ enum Command {
         /// JSON failure report containing failed decision IDs, classes and evidence.
         #[arg(long)]
         failures: PathBuf,
+        /// Optional model provider for bounded advisory architecture regeneration.
+        #[arg(long, requires = "model")]
+        provider: Option<String>,
+        /// Explicit model for regeneration (no automatic fallback).
+        #[arg(long, requires = "provider")]
+        model: Option<String>,
         /// New JSON repair result. Existing files are never overwritten.
         #[arg(long)]
         output: PathBuf,
@@ -157,6 +163,11 @@ enum Command {
         /// Optional reviewed repair alternatives JSON, keyed by decision ID.
         #[arg(long)]
         repair_bindings: Option<PathBuf>,
+        /// Opt in to one model-assisted regeneration after up to four reviewed verifier failures.
+        #[arg(long, requires = "regenerate_model", conflicts_with = "no_auto_repair")]
+        regenerate_provider: Option<String>,
+        #[arg(long, requires = "regenerate_provider")]
+        regenerate_model: Option<String>,
         /// Disable automatic architecture repair generation when an engine fails.
         #[arg(long)]
         no_auto_repair: bool,
@@ -832,13 +843,35 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
         Command::RepairArchitecture {
             plan,
             failures,
+            provider,
+            model,
             output,
         } => {
             let plan_bytes = read_bounded_regular(&plan, 8 * 1024 * 1024)?;
             let failure_bytes = read_bounded_regular(&failures, 512 * 1024)?;
             let plan = parse_architecture_plan(&plan_bytes)?;
             let report: ArchitectureFailureReport = serde_json::from_slice(&failure_bytes)?;
-            let repair = repair_architecture(&plan, &report)?;
+            let repair = match (provider, model) {
+                (Some(provider), Some(model)) => {
+                    use composer_orchestration::{
+                        HttpCompositionModel, ModelProvider, propose_architecture_regeneration,
+                    };
+                    let provider = match provider.as_str() {
+                        "openai" => ModelProvider::OpenAi,
+                        "anthropic" => ModelProvider::Anthropic,
+                        "gemini" => ModelProvider::Gemini,
+                        "ollama" => ModelProvider::Ollama,
+                        _ => return Err("unsupported model provider".into()),
+                    };
+                    propose_architecture_regeneration(
+                        &HttpCompositionModel { provider, model },
+                        &plan,
+                        &report,
+                    )?
+                }
+                (None, None) => repair_architecture(&plan, &report)?,
+                _ => return Err("provider and model must be supplied together".into()),
+            };
             let bytes = serde_json::to_vec_pretty(&repair)?;
             if bytes.len() > 12 * 1024 * 1024 {
                 return Err("generated repair result exceeds 12 MiB".into());
@@ -885,6 +918,8 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             bindings,
             output,
             repair_bindings,
+            regenerate_provider,
+            regenerate_model,
             no_auto_repair,
             max_engine_executions,
         } => {
@@ -901,6 +936,47 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
                 }
                 None => std::collections::BTreeMap::new(),
             };
+            if let (Some(provider), Some(model)) = (regenerate_provider, regenerate_model) {
+                use composer_orchestration::{
+                    HttpCompositionModel, ModelProvider, execute_architecture_with_regeneration,
+                };
+                let provider = match provider.as_str() {
+                    "openai" => ModelProvider::OpenAi,
+                    "anthropic" => ModelProvider::Anthropic,
+                    "gemini" => ModelProvider::Gemini,
+                    "ollama" => ModelProvider::Ollama,
+                    _ => return Err("unsupported model provider".into()),
+                };
+                let result = execute_architecture_with_regeneration(
+                    &HttpCompositionModel { provider, model },
+                    &plan,
+                    &manifest,
+                    &alternatives,
+                    &SchedulerOptions {
+                        auto_repair: true,
+                        max_engine_executions,
+                    },
+                )?;
+                let bytes = serde_json::to_vec_pretty(&result)?;
+                if bytes.len() > 32 * 1024 * 1024 {
+                    return Err("regeneration ledger exceeds 32 MiB".into());
+                }
+                write_new_file(&output, &bytes)?;
+                let final_run = result.replay.as_ref().unwrap_or(&result.initial);
+                println!(
+                    "Regeneration ledger written to {}: failed={} verification_complete={}",
+                    output.display(),
+                    final_run.summary.failed,
+                    final_run.summary.verification_complete
+                );
+                if final_run.summary.failed > 0
+                    || (result.initial.summary.failed > 0
+                        && !final_run.summary.verification_complete)
+                {
+                    return Err("regeneration incomplete; inspect both execution ledgers".into());
+                }
+                return Ok(());
+            }
             let outcome = execute_architecture_with_repair(
                 &plan,
                 &manifest,

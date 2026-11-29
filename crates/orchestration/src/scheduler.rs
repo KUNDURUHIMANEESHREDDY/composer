@@ -280,6 +280,175 @@ pub fn execute_architecture_with_repair(
     })
 }
 
+/// Both ledgers are retained. A planning proposal is never treated as evidence.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegeneratedExecution {
+    pub initial: ExecutionOutcome,
+    pub advisory: Option<composer_core::ArchitectureRepair>,
+    pub replay: Option<ExecutionOutcome>,
+    pub limitation: String,
+}
+
+/// One bounded revision following actual eligible verifier failures.
+/// All bindings originate in the trusted manifest or reviewed alternatives.
+/// Replaying successful write/publication engines is deliberately refused.
+pub fn execute_architecture_with_regeneration(
+    model: &dyn crate::CompositionModel,
+    plan: &ArchitecturePlan,
+    manifest: &BindingManifest,
+    alternatives: &BTreeMap<String, Vec<DecisionBinding>>,
+    options: &SchedulerOptions,
+) -> Result<RegeneratedExecution, OrchestrationError> {
+    let reject = |s: &str| OrchestrationError::Repair(s.into());
+    if !options.auto_repair
+        || !(1..=4).contains(&alternatives.len())
+        || alternatives.values().any(|v| v.len() != 1)
+        || manifest
+            .rules
+            .iter()
+            .any(|r| r.selector.decision_id.is_none() || r.selector.specificity() != 1)
+        || plan.decisions.iter().any(|d| {
+            matches!(
+                d.status,
+                DecisionStatus::Failed | DecisionStatus::Superseded
+            )
+        })
+    {
+        return Err(reject(
+            "regeneration requires a fresh plan, exact bindings and one to four reviewed alternatives",
+        ));
+    }
+    plan.validate()
+        .map_err(|e| OrchestrationError::Architecture(e.to_string()))?;
+    validate_manifest(plan, manifest)?;
+    validate_repair_alternatives(plan, manifest, alternatives)?;
+    for id in alternatives.keys() {
+        let original = plan
+            .decisions
+            .iter()
+            .find(|d| &d.id == id)
+            .ok_or_else(|| reject("unknown repair decision"))?;
+        let primary = resolve_binding(original, manifest)?
+            .ok_or_else(|| reject("missing primary binding"))?;
+        if primary.family() != EngineFamily::Verifier
+            || !matches!(
+                original.category,
+                DecisionCategory::Verification
+                    | DecisionCategory::Repair
+                    | DecisionCategory::FailureRecovery
+            )
+        {
+            return Err(reject(
+                "regeneration currently requires transactional verifier replacements",
+            ));
+        }
+    }
+    let mut budget = options.clone();
+    budget.auto_repair = false;
+    let initial = execute_architecture(plan, manifest, &budget)?;
+    let mut outcome = RegeneratedExecution {
+        initial, advisory: None, replay: None,
+        limitation: "One revision, up to four reviewed verifier replacements; publication is per engine, not application-wide atomic.".into(),
+    };
+    if outcome.initial.summary.failed == 0 {
+        return Ok(outcome);
+    }
+    if outcome.initial.summary.failed > alternatives.len()
+        || outcome.initial.records.iter().any(|r| {
+            matches!(
+                r.status,
+                DecisionExecutionStatus::Executed | DecisionExecutionStatus::Verified
+            ) && !matches!(
+                r.engine,
+                Some(crate::EngineKind::AnalyzeRepository | crate::EngineKind::PlanCompatibility)
+            )
+        })
+    {
+        outcome.limitation =
+            "Replay refused: unreviewed failures or previously successful non-read-only engines."
+                .into();
+        return Ok(outcome);
+    }
+    let mut failures = Vec::new();
+    for failure in outcome
+        .initial
+        .records
+        .iter()
+        .filter(|r| r.status == DecisionExecutionStatus::Failed)
+    {
+        let id = &failure.decision_id;
+        let Some(_) = alternatives.get(id) else {
+            outcome.limitation = "Failure lacks a reviewed alternative.".into();
+            return Ok(outcome);
+        };
+        let original = plan
+            .decisions
+            .iter()
+            .find(|d| &d.id == id)
+            .ok_or_else(|| reject("missing failed decision"))?;
+        let primary = resolve_binding(original, manifest)?
+            .ok_or_else(|| reject("missing primary binding"))?;
+        let observed = EngineFailure {
+            class: failure
+                .failure_class
+                .ok_or_else(|| reject("missing failure class"))?,
+            message: failure
+                .failure
+                .clone()
+                .ok_or_else(|| reject("missing failure evidence"))?,
+        };
+        if !retryable_repair_failure(primary, &observed) {
+            outcome.limitation =
+                "At least one failure is not eligible for a reviewed retry.".into();
+            return Ok(outcome);
+        }
+        failures.push(FailureObservation {
+            decision_id: id.clone(),
+            class: observed.class,
+            evidence: observed.message,
+        });
+    }
+    let remaining = options
+        .max_engine_executions
+        .saturating_sub(outcome.initial.summary.engine_executions);
+    if remaining < failures.len() {
+        outcome.limitation = "Global engine budget exhausted before regeneration.".into();
+        return Ok(outcome);
+    }
+    let report = ArchitectureFailureReport { failures };
+    let proposal = match crate::assisted::request_regeneration_proposal(
+        model,
+        &outcome.initial.executed_plan,
+        &report,
+    ) {
+        Ok(p) => p,
+        Err(e) => {
+            outcome.limitation = format!("Regeneration proposal rejected: {e}");
+            return Ok(outcome);
+        }
+    };
+    let (advisory, revised) =
+        composer_core::executable_regeneration(&outcome.initial.executed_plan, &report, &proposal)
+            .map_err(|e| OrchestrationError::Repair(e.to_string()))?;
+    let mut remapped = manifest.clone();
+    for action in &advisory.actions {
+        let id = &action.failed_decision_id;
+        let rule = remapped
+            .rules
+            .iter_mut()
+            .find(|r| r.selector.decision_id.as_ref() == Some(id))
+            .ok_or_else(|| reject("missing exact replacement rule"))?;
+        rule.selector.decision_id = Some(action.verification_decision_id.clone());
+        rule.binding = alternatives[id][0].clone();
+    }
+    budget.max_engine_executions = remaining;
+    // Fresh scheduler state: no cross-revision proof cache or inherited success.
+    outcome.advisory = Some(advisory);
+    outcome.replay = Some(execute_architecture(&revised, &remapped, &budget)?);
+    Ok(outcome)
+}
+
 fn retryable_repair_failure(binding: &DecisionBinding, failure: &EngineFailure) -> bool {
     // Infrastructure, policy and provenance failures must not become repairs.
     (matches!(binding, DecisionBinding::ComposeGlueSearch { .. })
@@ -856,6 +1025,304 @@ mod rust_repair_tests {
                 .status,
             DecisionExecutionStatus::Executed
         );
+        assert_eq!(fs::read(target.join("Cargo.toml")).unwrap(), manifest_bytes);
+        assert_eq!(
+            fs::read(target.join("tests/contract.rs")).unwrap(),
+            contract
+        );
+        let proof: serde_json::Value = serde_json::from_slice(
+            &fs::read(root.join("output/composer-upstream-crate-evidence.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(!proof["strict_registry_closure"].is_null());
+        assert_eq!(proof["reviewed_archive_verified"], true);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires Docker and pinned strsim archive/source cache"]
+    fn live_regeneration_replaces_multiple_failed_subsystems() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!(
+            "composer-multi-regeneration-{}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
+        let mut plan = composer_core::compile_architecture("build a local task app").unwrap();
+        let parent = "product-contract-boundary".to_owned();
+        let ids: Vec<_> = plan
+            .decisions
+            .iter()
+            .filter(|d| d.dependencies == vec![parent.clone()])
+            .take(2)
+            .map(|d| d.id.clone())
+            .collect();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(
+            plan.decisions
+                .iter()
+                .find(|d| d.id == ids[0])
+                .unwrap()
+                .subsystem,
+            plan.decisions
+                .iter()
+                .find(|d| d.id == ids[1])
+                .unwrap()
+                .subsystem
+        );
+        let rule = |id: String, binding| BindingRule {
+            selector: crate::BindingSelector {
+                decision_id: Some(id),
+                subsystem: None,
+                category: None,
+            },
+            binding,
+        };
+        let mut manifest = BindingManifest {
+            schema_version: 1,
+            rules: vec![rule(
+                parent.clone(),
+                DecisionBinding::AnalyzeRepository {
+                    repository: root.clone(),
+                },
+            )],
+        };
+        let mut alternatives = BTreeMap::new();
+        let contract = b"use repair_fixture::ported_similarity;\n#[test] fn oracle(){assert_eq!(ported_similarity(\"abc\",\"abc\"),1.0);assert!(ported_similarity(\"MARTHA\",\"MARHTA\")>0.96);assert!(ported_similarity(\"MARTHA\",\"MARHTA\")<0.962);}\n";
+        for (i, id) in ids.iter().enumerate() {
+            let sub = root.join(format!("case-{i}"));
+            let target = sub.join("target");
+            fs::create_dir_all(target.join("src")).unwrap();
+            fs::create_dir_all(target.join("tests")).unwrap();
+            fs::write(
+                target.join("Cargo.toml"),
+                b"[package]\nname='repair_fixture'\nversion='0.1.0'\nedition='2024'\n",
+            )
+            .unwrap();
+            fs::write(target.join("src/lib.rs"), "").unwrap();
+            fs::write(target.join("tests/contract.rs"), contract).unwrap();
+            plan.decisions
+                .iter_mut()
+                .find(|d| &d.id == id)
+                .unwrap()
+                .category = DecisionCategory::Verification;
+            manifest
+                .rules
+                .push(rule(id.clone(), upstream(&sub, "jaro")));
+            alternatives.insert(id.clone(), vec![upstream(&sub, "jaro_winkler")]);
+        }
+        struct Model;
+        impl crate::CompositionModel for Model {
+            fn complete(&self, _: &str, input: &serde_json::Value) -> Result<String, String> {
+                let corrections:Vec<_>=input["input"]["failures"].as_array().unwrap().iter().map(|f|
+                    json!({"failed_decision_id":f["decision_id"],"title":"Repair similarity adapter",
+                    "rationale":"Replace the failed implementation while retaining the contract.","additional_prerequisites":[]})
+                ).collect();
+                assert_eq!(corrections.len(), 2);
+                Ok(json!({"corrections":corrections}).to_string())
+            }
+        }
+        let real_model = std::env::var("COMPOSER_REGENERATION_MODEL")
+            .ok()
+            .map(|model| crate::HttpCompositionModel {
+                provider: crate::ModelProvider::Ollama,
+                model,
+            });
+        let model: &dyn crate::CompositionModel = real_model
+            .as_ref()
+            .map(|m| m as &dyn crate::CompositionModel)
+            .unwrap_or(&Model);
+        let result = execute_architecture_with_regeneration(
+            model,
+            &plan,
+            &manifest,
+            &alternatives,
+            &SchedulerOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(result.initial.summary.failed, 2, "{}", result.limitation);
+        assert!(result.advisory.is_some(), "{}", result.limitation);
+        let advisory = result.advisory.unwrap();
+        let replay = result.replay.unwrap();
+        assert_eq!(advisory.actions.len(), 2);
+        assert_eq!(replay.summary.failed, 0);
+        assert_eq!(replay.source_plan_revision, plan.revision + 1);
+        assert_eq!(replay.summary.engine_executions, 3);
+        for (i, id) in ids.iter().enumerate() {
+            let action = advisory
+                .actions
+                .iter()
+                .find(|a| &a.failed_decision_id == id)
+                .unwrap();
+            let old = replay
+                .records
+                .iter()
+                .find(|r| &r.decision_id == id)
+                .unwrap();
+            let new = replay
+                .records
+                .iter()
+                .find(|r| r.decision_id == action.verification_decision_id)
+                .unwrap();
+            assert_eq!(old.status, DecisionExecutionStatus::Superseded);
+            assert_eq!(new.status, DecisionExecutionStatus::Verified);
+            assert!(!new.reused_evidence);
+            assert_eq!(
+                fs::read(root.join(format!("case-{i}/target/tests/contract.rs"))).unwrap(),
+                contract
+            );
+        }
+        assert!(!replay.summary.verification_complete);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires Docker and pinned strsim archive/source cache"]
+    fn live_regenerated_architecture_executes_reviewed_verifier() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!(
+            "composer-regeneration-execution-{}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
+        let target = root.join("target");
+        fs::create_dir_all(target.join("src")).unwrap();
+        fs::create_dir_all(target.join("tests")).unwrap();
+        let manifest_bytes = b"[package]\nname='repair_fixture'\nversion='0.1.0'\nedition='2024'\n";
+        let contract=b"use repair_fixture::ported_similarity;\n#[test] fn oracle() { assert_eq!(ported_similarity(\"abc\",\"xyz\"),0.0); assert_eq!(ported_similarity(\"abc\",\"abc\"),1.0); assert!(ported_similarity(\"MARTHA\",\"MARHTA\") > 0.96); assert!(ported_similarity(\"MARTHA\",\"MARHTA\") < 0.962); }\n";
+        fs::write(target.join("Cargo.toml"), manifest_bytes).unwrap();
+        fs::write(target.join("src/lib.rs"), "").unwrap();
+        fs::write(target.join("tests/contract.rs"), contract).unwrap();
+        let mut plan = composer_core::compile_architecture("build a local task app").unwrap();
+        let id = "product-contract-boundary".to_owned();
+        plan.decisions
+            .iter_mut()
+            .find(|d| d.id == id)
+            .unwrap()
+            .category = DecisionCategory::Verification;
+        let downstream = plan
+            .decisions
+            .iter()
+            .find(|d| {
+                d.dependencies == vec![id.clone()]
+                    && crate::EngineKind::AnalyzeRepository.supports_category(d.category)
+            })
+            .unwrap()
+            .id
+            .clone();
+        let rule = |id: String, binding| BindingRule {
+            selector: crate::BindingSelector {
+                decision_id: Some(id),
+                subsystem: None,
+                category: None,
+            },
+            binding,
+        };
+        let manifest = BindingManifest {
+            schema_version: 1,
+            rules: vec![
+                rule(id.clone(), upstream(&root, "jaro")),
+                rule(
+                    downstream.clone(),
+                    DecisionBinding::AnalyzeRepository {
+                        repository: root.join("output"),
+                    },
+                ),
+            ],
+        };
+        let alternatives = BTreeMap::from([(id.clone(), vec![upstream(&root, "jaro_winkler")])]);
+        // A scripted model is used to test admission and graph execution
+        // deterministically. The actual upstream builds/tests use Docker.
+        struct Model {
+            calls: std::cell::Cell<usize>,
+        }
+        impl crate::CompositionModel for Model {
+            fn complete(&self, _: &str, input: &serde_json::Value) -> Result<String, String> {
+                assert_eq!(
+                    input["input"]["failures"][0]["decision_id"],
+                    "product-contract-boundary"
+                );
+                let attempt = self.calls.get();
+                self.calls.set(attempt + 1);
+                let deps = if attempt == 0 {
+                    vec!["invented-prerequisite"]
+                } else {
+                    vec![]
+                };
+                Ok(json!({"corrections":[{
+                    "failed_decision_id":"product-contract-boundary",
+                    "title":"Replace incompatible similarity implementation",
+                    "rationale":"The observed similarity contract requires the reviewed alternative.",
+                    "additional_prerequisites":deps
+                }]}).to_string())
+            }
+        }
+        let model = Model {
+            calls: std::cell::Cell::new(0),
+        };
+        let result = execute_architecture_with_regeneration(
+            &model,
+            &plan,
+            &manifest,
+            &alternatives,
+            &SchedulerOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(model.calls.get(), 2);
+        assert_eq!(result.initial.summary.failed, 1);
+        assert_eq!(result.initial.summary.engine_executions, 1);
+        assert_eq!(
+            result
+                .initial
+                .records
+                .iter()
+                .find(|r| r.decision_id == id)
+                .unwrap()
+                .status,
+            DecisionExecutionStatus::Failed
+        );
+        let advice = result.advisory.unwrap();
+        let replacement = &advice.actions[0].verification_decision_id;
+        let replay = result.replay.unwrap();
+        assert_eq!(replay.source_plan_revision, plan.revision + 1);
+        assert_eq!(replay.summary.engine_executions, 2);
+        assert_eq!(
+            replay
+                .records
+                .iter()
+                .find(|r| r.decision_id == id)
+                .unwrap()
+                .status,
+            DecisionExecutionStatus::Superseded
+        );
+        let verified = replay
+            .records
+            .iter()
+            .find(|r| &r.decision_id == replacement)
+            .unwrap();
+        assert_eq!(verified.status, DecisionExecutionStatus::Verified);
+        assert!(!verified.reused_evidence);
+        assert!(replay.evidence.iter().any(|e| Some(&e.payload_sha256)
+            == verified.evidence_sha256.as_ref()
+            && e.assurance == EvidenceAssurance::IndependentVerification));
+        assert_eq!(
+            replay
+                .records
+                .iter()
+                .find(|r| r.decision_id == downstream)
+                .unwrap()
+                .status,
+            DecisionExecutionStatus::Executed
+        );
+        let node = replay
+            .executed_plan
+            .decisions
+            .iter()
+            .find(|d| d.id == downstream)
+            .unwrap();
+        assert!(node.dependencies.contains(replacement));
+        assert!(!node.dependencies.contains(&id));
+        assert!(!replay.summary.verification_complete);
         assert_eq!(fs::read(target.join("Cargo.toml")).unwrap(), manifest_bytes);
         assert_eq!(
             fs::read(target.join("tests/contract.rs")).unwrap(),
