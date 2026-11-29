@@ -421,14 +421,11 @@ mod tests {
             std::env::var_os("COMPOSER_NUSHELL_REGISTRY").expect("COMPOSER_NUSHELL_REGISTRY"),
         );
         let git_cache = PathBuf::from(
-            std::env::var_os("COMPOSER_NUSHELL_GIT_CACHE")
-                .expect("COMPOSER_NUSHELL_GIT_CACHE"),
+            std::env::var_os("COMPOSER_NUSHELL_GIT_CACHE").expect("COMPOSER_NUSHELL_GIT_CACHE"),
         );
         let pins: BTreeMap<String, String> = serde_json::from_slice(
-            &fs::read(
-                std::env::var_os("COMPOSER_NUSHELL_PINS").expect("COMPOSER_NUSHELL_PINS"),
-            )
-            .unwrap(),
+            &fs::read(std::env::var_os("COMPOSER_NUSHELL_PINS").expect("COMPOSER_NUSHELL_PINS"))
+                .unwrap(),
         )
         .unwrap();
         let locals: BTreeSet<String> = serde_json::from_slice::<Vec<String>>(
@@ -442,16 +439,14 @@ mod tests {
         .collect();
         let git_pins: BTreeMap<String, String> = serde_json::from_slice(
             &fs::read(
-                std::env::var_os("COMPOSER_NUSHELL_GIT_PINS")
-                    .expect("COMPOSER_NUSHELL_GIT_PINS"),
+                std::env::var_os("COMPOSER_NUSHELL_GIT_PINS").expect("COMPOSER_NUSHELL_GIT_PINS"),
             )
             .unwrap(),
         )
         .unwrap();
         let metadata: serde_json::Value = serde_json::from_slice(
             &fs::read(
-                std::env::var_os("COMPOSER_NUSHELL_METADATA")
-                    .expect("COMPOSER_NUSHELL_METADATA"),
+                std::env::var_os("COMPOSER_NUSHELL_METADATA").expect("COMPOSER_NUSHELL_METADATA"),
             )
             .unwrap(),
         )
@@ -492,5 +487,4 @@ mod tests {
             serde_json::to_string(&evidence).unwrap()
         );
     }
-
 }

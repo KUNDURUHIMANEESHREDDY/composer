@@ -110,7 +110,9 @@ fn parse_lock_source(source: &str) -> Result<(&str, &str, bool), VerifiedRustErr
         }
         return Ok((url, rev, true));
     }
-    Err(reject("only exact rev or branch Git selectors are supported"))
+    Err(reject(
+        "only exact rev or branch Git selectors are supported",
+    ))
 }
 pub(crate) fn verify_git_package(
     source: &str,
