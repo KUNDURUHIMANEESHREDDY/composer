@@ -3,7 +3,9 @@
 //! This module deliberately does not transplant foreign source into the target or
 //! infer an ABI. Reviewed Feature Capsules remain byte-for-byte hash verified,
 //! each component is executed only in a caller-selected immutable local Docker
-//! image with networking disabled, and the assembled output is published only
+//! image with networking disabled by default. Explicitly reviewed service
+//! cohorts may use a disposable isolated internal bridge; no host ports.
+//! The assembled output is published only
 //! after every declared contract case passes.
 
 use std::{
@@ -404,6 +406,10 @@ pub struct ApplicationSqliteContract {
     /// Zero-based indices; each wave waits for all prior responses to verify.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub service_request_waves: Vec<Vec<ServiceRequestRef>>,
+    /// Explicit opt-in to a disposable internal Docker bridge for sessions.
+    /// No arbitrary network IDs, host ports or external networks are accepted.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub private_service_network: bool,
 }
 
 /// A single request to a reviewed component in a concurrent database batch.
@@ -477,8 +483,101 @@ fn validate_service_request_waves(
     Ok(())
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// The verifier creates and owns this network; callers cannot select one.
+/// Docker itself and the local host are trusted infrastructure.
+struct PrivateServiceNetwork {
+    id: String,
+}
+impl PrivateServiceNetwork {
+    fn create() -> Result<Self, PolyglotError> {
+        let name = format!("composer-private-services-{}", Uuid::new_v4().simple());
+        let output = Command::new("docker")
+            .args([
+                "network",
+                "create",
+                "--driver",
+                "bridge",
+                "--internal",
+                "--ipv6=false",
+                "--opt",
+                "com.docker.network.bridge.gateway_mode_ipv4=isolated",
+                "--opt",
+                "com.docker.network.bridge.enable_icc=true",
+                &name,
+            ])
+            .output()?;
+        if !output.status.success() {
+            return Err(PolyglotError::Docker(
+                "could not create isolated internal service bridge".into(),
+            ));
+        }
+        let id = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            // The generated name belongs to this successful create call.
+            let _ = Command::new("docker")
+                .args(["network", "rm", &name])
+                .output();
+            return Err(PolyglotError::Docker(
+                "invalid created network identity".into(),
+            ));
+        }
+        let network = Self { id };
+        let output = Command::new("docker")
+            .args(["network", "inspect", &network.id])
+            .output()?;
+        if !output.status.success() {
+            return Err(PolyglotError::Docker(
+                "private network inspection failed".into(),
+            ));
+        }
+        let inspected: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        let n = &inspected[0];
+        if n["Id"] != network.id
+            || n["Name"] != name
+            || n["Driver"] != "bridge"
+            || n["Scope"] != "local"
+            || n["Internal"] != true
+            || n["EnableIPv6"] != false
+            || n["Options"]["com.docker.network.bridge.gateway_mode_ipv4"] != "isolated"
+            || n["Options"]["com.docker.network.bridge.enable_icc"] != "true"
+            || n["Containers"].as_object().is_none_or(|c| !c.is_empty())
+        {
+            return Err(PolyglotError::Docker(
+                "private network isolation policy not satisfied".into(),
+            ));
+        }
+        Ok(network)
+    }
+    fn remove(mut self) -> Result<(), PolyglotError> {
+        let output = Command::new("docker")
+            .args(["network", "rm", &self.id])
+            .output()?;
+        if !output.status.success() {
+            return Err(PolyglotError::Docker(
+                "owned private network cleanup failed".into(),
+            ));
+        }
+        self.id.clear();
+        Ok(())
+    }
+}
+impl Drop for PrivateServiceNetwork {
+    fn drop(&mut self) {
+        if !self.id.is_empty() {
+            let _ = Command::new("docker")
+                .args(["network", "rm", &self.id])
+                .output();
+        }
+    }
+}
+
 struct ServiceWaveCoordinator<'a> {
     waves: &'a [Vec<ServiceRequestRef>],
+    network_id: Option<&'a str>,
     completed: std::sync::Mutex<std::collections::BTreeSet<ServiceRequestRef>>,
     failed: std::sync::atomic::AtomicBool,
 }
@@ -572,6 +671,13 @@ pub fn validate_application_state_traces(
                 transition_count += db.concurrent_calls.len();
             }
             validate_service_request_waves(&db.persistent_sessions, &db.service_request_waves)?;
+            if db.private_service_network
+                && (db.persistent_sessions.is_empty() || db.service_request_waves.is_empty())
+            {
+                return Err(invalid(
+                    "private service network requires explicit persistent sessions and dependency waves",
+                ));
+            }
             if !db.persistent_sessions.is_empty() {
                 if !db.concurrent_calls.is_empty()
                     || !(2..=4).contains(&db.persistent_sessions.len())
@@ -819,6 +925,7 @@ pub fn verify_staged_application_workflows(
         let mut persistent_sessions_passed = 0usize;
         let mut persistent_requests_passed = 0usize;
         let mut service_waves_passed = 0usize;
+        let mut private_networks_passed = 0usize;
         let observer_runtime = scratch.join("database-observer");
         if traces.iter().any(|trace| trace.database.is_some()) {
             fs::create_dir(&observer_runtime)?;
@@ -946,8 +1053,14 @@ with sqlite3.connect('file:/state/state.sqlite?mode=ro&immutable=1', uri=True) a
                     concurrent_batches_passed += 1;
                 }
                 if !db.persistent_sessions.is_empty() {
+                    let private_network = if db.private_service_network {
+                        Some(PrivateServiceNetwork::create()?)
+                    } else {
+                        None
+                    };
                     let coordinator = ServiceWaveCoordinator {
                         waves: &db.service_request_waves,
+                        network_id: private_network.as_ref().map(|n| n.id.as_str()),
                         completed: std::sync::Mutex::new(std::collections::BTreeSet::new()),
                         failed: std::sync::atomic::AtomicBool::new(false),
                     };
@@ -979,6 +1092,10 @@ with sqlite3.connect('file:/state/state.sqlite?mode=ro&immutable=1', uri=True) a
                             })
                             .collect::<Vec<_>>()
                     });
+                    if let Some(network) = private_network {
+                        network.remove()?;
+                        private_networks_passed += 1;
+                    }
                     validate_sqlite_storage(&database_root, true)?;
                     for (i, (result, session)) in
                         results.into_iter().zip(&db.persistent_sessions).enumerate()
@@ -1026,10 +1143,10 @@ with sqlite3.connect('file:/state/state.sqlite?mode=ro&immutable=1', uri=True) a
         Ok(
             serde_json::json!({"schema_version":1,"scope":"cross-group staged JSON process pipeline and explicit state transitions",
             "cases_passed":cases.len(),"contracts_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(cases)?)),
-            "state_traces_passed":traces_passed,"state_transitions_passed":transitions_passed,"database_checks_passed":database_checks,"concurrent_calls_passed":concurrent_calls_passed,"concurrent_batches_passed":concurrent_batches_passed,"persistent_sessions_passed":persistent_sessions_passed,"persistent_requests_passed":persistent_requests_passed,"service_waves_passed":service_waves_passed,
+            "state_traces_passed":traces_passed,"state_transitions_passed":transitions_passed,"database_checks_passed":database_checks,"concurrent_calls_passed":concurrent_calls_passed,"concurrent_batches_passed":concurrent_batches_passed,"persistent_sessions_passed":persistent_sessions_passed,"persistent_requests_passed":persistent_requests_passed,"service_waves_passed":service_waves_passed,"private_networks_passed":private_networks_passed,
             "state_contracts_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(traces)?)),
             "state_isolation":"fresh initial JSON and disposable database per trace; isolated processes or bounded persistent sessions; database observer uses read-only mount",
-            "steps":identity,"network":"none","runtime_bytes_verified":true}),
+            "steps":identity,"network":if private_networks_passed>0{"isolated-internal-service-bridge"}else{"none"},"runtime_bytes_verified":true}),
         )
     })();
     fs::remove_dir_all(&scratch)?;
@@ -1413,13 +1530,26 @@ fn execute_component_in_mode(
 
     let name = format!("composer-polyglot-{}", Uuid::new_v4().simple());
     let mut command = Command::new("docker");
+    command.args(["run", "--rm", "--pull=never", "--name", &name]);
+    if let Some((_, coordinator, index)) = session {
+        if let Some(network) = coordinator.network_id {
+            command.args([
+                "--network",
+                network,
+                "--network-alias",
+                &format!("worker-{}", index + 1),
+                "--dns",
+                "127.0.0.1",
+                "--env",
+                "COMPOSER_PRIVATE_NETWORK=1",
+            ]);
+        } else {
+            command.arg("--network=none");
+        }
+    } else {
+        command.arg("--network=none");
+    }
     command.args([
-        "run",
-        "--rm",
-        "--pull=never",
-        "--name",
-        &name,
-        "--network=none",
         "--ipc=none",
         "--read-only",
         "--cap-drop=ALL",
@@ -1847,6 +1977,125 @@ fn read_bounded(path: &Path, limit: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires Docker and an exact local Python image ID"]
+    fn live_private_service_bridge_isolates_independent_canaries() {
+        use super::*;
+        let image = std::env::var("COMPOSER_PYTHON_IMAGE_ID").expect("pinned Python image");
+        validate_image_id(&image).unwrap();
+        verify_local_image_id(&image).unwrap();
+        // A separate, controlled network is the negative-control destination.
+        // No real external hosts or other user containers are contacted.
+        let inside = PrivateServiceNetwork::create().unwrap();
+        let outside = PrivateServiceNetwork::create().unwrap();
+        let names = [
+            format!("composer-isolation-canary-{}", Uuid::new_v4().simple()),
+            format!("composer-isolation-canary-{}", Uuid::new_v4().simple()),
+        ];
+        struct Canaries([String; 2]);
+        impl Drop for Canaries {
+            fn drop(&mut self) {
+                for name in &self.0 {
+                    let _ = Command::new("docker").args(["rm", "-f", name]).output();
+                }
+            }
+        }
+        let canaries = Canaries(names);
+        let marker = Uuid::new_v4().simple().to_string();
+        for (i, network) in [&inside, &outside].into_iter().enumerate() {
+            let response=Command::new("docker").args([
+                "run","-d","--rm","--pull=never","--name",&canaries.0[i],
+                "--network",&network.id,"--network-alias","canary",
+                "--dns","127.0.0.1","--read-only","--cap-drop=ALL",
+                "--security-opt=no-new-privileges","--user","65534:65534",
+                "--memory=128m","--cpus=0.5","--pids-limit=32",
+                "--env",&format!("MARKER={marker}-{i}"),"--entrypoint","python3",&image,
+                "-c","import os,socket; s=socket.socket(); s.bind(('0.0.0.0',8080)); s.listen();\nwhile True:\n c,_=s.accept(); c.sendall(os.environ['MARKER'].encode()); c.close()"
+            ]).output().unwrap();
+            assert!(
+                response.status.success(),
+                "{}",
+                String::from_utf8_lossy(&response.stderr)
+            );
+        }
+        let mut addresses = Vec::new();
+        for (i, network) in [&inside, &outside].into_iter().enumerate() {
+            let out = Command::new("docker")
+                .args(["inspect", &canaries.0[i]])
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            let info: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            let networks = info[0]["NetworkSettings"]["Networks"].as_object().unwrap();
+            assert_eq!(networks.len(), 1);
+            let endpoint = networks.values().next().unwrap();
+            assert_eq!(endpoint["NetworkID"], network.id);
+            assert!(
+                info[0]["HostConfig"]["PortBindings"]
+                    .as_object()
+                    .is_none_or(|m| m.is_empty())
+            );
+            let ip = endpoint["IPAddress"].as_str().unwrap();
+            ip.parse::<std::net::Ipv4Addr>().unwrap();
+            addresses.push(ip.to_owned());
+        }
+        // Independent probe, using only the two test-owned canary addresses.
+        let probe = |network: &PrivateServiceNetwork, own: usize, other: usize| {
+            let out=Command::new("docker").args([
+                "run","--rm","--pull=never","--network",&network.id,
+                "--dns","127.0.0.1","--read-only","--cap-drop=ALL",
+                "--security-opt=no-new-privileges","--user","65534:65534",
+                "--memory=128m","--cpus=0.5","--pids-limit=32",
+                "--entrypoint","python3",&image,"-c",
+                r#"import socket,sys,time
+def read(host):
+    with socket.create_connection((host,8080),timeout=1) as s:
+        return s.recv(128).decode()
+for _ in range(30):
+    try:
+        assert read('canary')==sys.argv[3]
+        assert read(sys.argv[1])==sys.argv[3]
+        break
+    except OSError:
+        time.sleep(.1)
+else:
+    raise RuntimeError('positive control unavailable')
+try:
+    read(sys.argv[2])
+except OSError:
+    pass
+else:
+    raise RuntimeError('cross-network canary unexpectedly reachable')
+assert not any(row.split()[1]=='00000000' for row in open('/proc/net/route').read().splitlines()[1:])
+print('same-network positive control passed; cross-network TCP blocked; no IPv4 default route')
+"#,
+                &addresses[own],&addresses[other],&format!("{marker}-{own}")
+            ]).output().unwrap();
+            assert!(
+                out.status.success(),
+                "{} {}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            println!("{}", String::from_utf8_lossy(&out.stdout));
+        };
+        probe(&inside, 0, 1);
+        probe(&outside, 1, 0);
+        drop(canaries);
+        let ids = [inside.id.clone(), outside.id.clone()];
+        inside.remove().unwrap();
+        outside.remove().unwrap();
+        for id in ids {
+            assert!(
+                !Command::new("docker")
+                    .args(["network", "inspect", &id])
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        }
+    }
     use super::*;
 
     fn image() -> String {

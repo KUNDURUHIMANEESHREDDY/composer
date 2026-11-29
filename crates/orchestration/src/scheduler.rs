@@ -1832,6 +1832,7 @@ process.stdout.write(JSON.stringify(transform(JSON.parse(fs.readFileSync(0,'utf8
                     concurrent_calls: vec![],
                     persistent_sessions: vec![],
                     service_request_waves: vec![],
+                    private_service_network: false,
                 }),
                 initial_state: json!({"value":0}),
                 transitions: vec![
@@ -1926,22 +1927,27 @@ process.stdout.write(JSON.stringify(transform(JSON.parse(fs.readFileSync(0,'utf8
     #[test]
     #[ignore = "requires Windows Docker and immutable Python/Node images"]
     fn live_application_concurrent_sqlite_checks_overlap_and_final_rows() {
-        run_concurrent_sqlite_fixture(false, false);
+        run_concurrent_sqlite_fixture(false, false, false);
     }
 
     #[test]
     #[ignore = "requires Windows Docker and immutable Python/Node images"]
     fn live_application_persistent_service_sessions() {
-        run_concurrent_sqlite_fixture(true, false);
+        run_concurrent_sqlite_fixture(true, false, false);
     }
 
     #[test]
     #[ignore = "requires Windows Docker and immutable Python/Node images"]
     fn live_application_three_service_dependency_waves() {
-        run_concurrent_sqlite_fixture(true, true);
+        run_concurrent_sqlite_fixture(true, true, false);
     }
 
-    fn run_concurrent_sqlite_fixture(persistent: bool, waves: bool) {
+    #[test]
+    #[ignore = "requires Windows Docker internal isolated bridge and immutable Python/Node images"]
+    fn live_application_private_service_network() {
+        run_concurrent_sqlite_fixture(true, true, true);
+    }
+    fn run_concurrent_sqlite_fixture(persistent: bool, waves: bool, private_network: bool) {
         use composer_core::{DecisionRisk, ExecutionWave};
         use composer_integration::{
             ApplicationStateTrace, ApplicationStateTransition, PolyglotComponent,
@@ -1952,7 +1958,7 @@ process.stdout.write(JSON.stringify(transform(JSON.parse(fs.readFileSync(0,'utf8
         };
         use std::{fs, path::PathBuf};
         let root = std::env::temp_dir().join(format!(
-            "composer-concurrent-sqlite-{}-{persistent}-{waves}",
+            "composer-concurrent-sqlite-{}-{persistent}-{waves}-{private_network}",
             std::process::id()
         ));
         fs::create_dir(&root).unwrap();
@@ -2018,6 +2024,18 @@ import sys
 import sqlite3
 import time
 import os
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
+class PeerHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        number=int(parse_qs(urlparse(self.path).query)['n'][0])
+        data=json.dumps({{'peer_result':number*7+3}}).encode()
+        self.send_response(200)
+        self.send_header('Content-Type','application/json')
+        self.send_header('Content-Length',str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 def transform(request):
     if 'state' not in request: return request
     state = request['state']
@@ -2041,6 +2059,9 @@ def transform(request):
 if __name__ == '__main__':
     request=json.load(sys.stdin)
     if request.get('service_protocol') == 1:
+        if os.environ.get('COMPOSER_PRIVATE_NETWORK')=='1':
+            server=ThreadingHTTPServer(('0.0.0.0',8080),PeerHandler)
+            threading.Thread(target=server.serve_forever,daemon=True).start()
         count=0
         for index in range(1,request['request_count']+1):
             path='/request/request-%d.json'%index
@@ -2089,6 +2110,7 @@ function transform(request){
   return {state,result:state.value};
 }
 const request=JSON.parse(fs.readFileSync(0,'utf8'));
+async function runSession(){
 if(request.service_protocol===1){
   let count=0;
   for(let index=1;index<=request.request_count;index++){
@@ -2100,6 +2122,15 @@ if(request.service_protocol===1){
     }
     const answer=transform(JSON.parse(fs.readFileSync(path,'utf8')));
     answer.session_count=++count;
+    if(request.service_protocol===1 && process.env.COMPOSER_PRIVATE_NETWORK==='1'){
+      const operation=JSON.parse(fs.readFileSync(path,'utf8')).operation;
+      if(operation.peer_input!==undefined){
+        const response=await fetch('http://worker-1:8080/?n='+encodeURIComponent(operation.peer_input),
+          {signal:AbortSignal.timeout(5000)});
+        if(!response.ok)throw Error('peer returned unsuccessful status');
+        answer.peer_result=(await response.json()).peer_result;
+      }
+    }
     const tmp='/case/.response-'+index+'.tmp';
     fs.writeFileSync(tmp,JSON.stringify(answer));
     fs.renameSync(tmp,'/case/response-'+index+'.json');
@@ -2108,6 +2139,8 @@ if(request.service_protocol===1){
 }else{
   process.stdout.write(JSON.stringify(transform(request)));
 }
+}
+runSession().catch(error=>{console.error(error);process.exitCode=1;});
 "#;
         let pa = capsule("python-a", "main.py", &py(false));
         let na = capsule("node-a", "main.js", js);
@@ -2215,6 +2248,7 @@ if(request.service_protocol===1){
                         ]
                     },
                     service_request_waves: vec![],
+                    private_service_network: false,
                     persistent_sessions: if persistent {
                         [(1,0),(0,1)].into_iter().map(|(group_index,component_index)|
                             composer_integration::ApplicationServiceSession {
@@ -2276,6 +2310,11 @@ if(request.service_protocol===1){
                 vec![r(2, 0)],
                 vec![r(0, 1), r(1, 1), r(2, 1)],
             ];
+            db.private_service_network = private_network;
+            if private_network {
+                db.persistent_sessions[1].requests[0].input["operation"]["peer_input"] = json!(23);
+                db.persistent_sessions[1].requests[0].expected_output["peer_result"] = json!(164);
+            }
             let mut invalid = application.clone();
             invalid.state_traces[0]
                 .database
@@ -2389,6 +2428,18 @@ if(request.service_protocol===1){
         }));
         assert_eq!(proof["cases_passed"], 1);
         assert_eq!(proof["service_waves_passed"], if waves { 3 } else { 0 });
+        assert_eq!(
+            proof["private_networks_passed"],
+            if private_network { 1 } else { 0 }
+        );
+        assert_eq!(
+            proof["network"],
+            if private_network {
+                "isolated-internal-service-bridge"
+            } else {
+                "none"
+            }
+        );
         let ledger: serde_json::Value = serde_json::from_slice(
             &fs::read(final_root.join("composer-architecture-evidence.json")).unwrap(),
         )
