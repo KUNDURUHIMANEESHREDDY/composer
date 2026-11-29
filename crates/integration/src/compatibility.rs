@@ -401,7 +401,7 @@ fn add_compatibility_findings(
         findings.push(CompatibilityFinding {
             code: "CROSS_LANGUAGE_ADAPTER_REQUIRED".to_owned(),
             severity: "warning".to_owned(),
-            message: "No capsule source language matches the target. An explicit bridge or service contract is required; no adapter code is generated automatically.".to_owned(),
+            message: "No capsule source language matches the target. An explicit bridge or service contract is required. Composer can verify reviewed CLI-like components and ordered pipelines through its JSON polyglot process boundary, but arbitrary FFI/ABI mappings are not generated automatically.".to_owned(),
         });
     }
 

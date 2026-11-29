@@ -13,6 +13,7 @@ mod dependencies;
 mod external_discovery;
 mod git_discovery;
 mod multifile;
+mod polyglot;
 mod registry_provenance;
 mod reviewed;
 mod reviewed_upstream_adapter;
@@ -49,6 +50,10 @@ pub use external_discovery::{
     ExternalDiscoveryOptions, ExternalDiscoveryResult, discover_external_rust,
 };
 pub use git_discovery::{GitDiscoveryReport, discover_public_git};
+pub use polyglot::{
+    PolyglotComponent, PolyglotComponentEvidence, PolyglotContractCase, PolyglotError,
+    PolyglotOptions, PolyglotPipelineCase, PolyglotResult, compose_verified_polyglot,
+};
 pub use upstream_crate::{UpstreamCrateOptions, UpstreamCrateResult, verify_upstream_crate};
 pub use upstream_git::{
     UpstreamGitOptions, UpstreamGitResult, verify_upstream_git, verify_upstream_git_candidates,

@@ -1,0 +1,1266 @@
+//! Verified cross-language composition through an explicit JSON process boundary.
+//!
+//! This module deliberately does not transplant foreign source into the target or
+//! infer an ABI. Reviewed Feature Capsules remain byte-for-byte hash verified,
+//! each component is executed only in a caller-selected immutable local Docker
+//! image with networking disabled, and the assembled output is published only
+//! after every declared contract case passes.
+
+use std::{
+    collections::{BTreeSet, HashSet},
+    fs,
+    io::ErrorKind,
+    path::{Component, Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+use composer_intelligence::{SourceLanguage, analyze_repository};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use uuid::Uuid;
+
+use crate::{VerificationError, verify_capsule};
+
+const MAX_COMPONENTS: usize = 5;
+const MAX_CASES_PER_COMPONENT: usize = 32;
+const MAX_PIPELINE_CASES: usize = 32;
+const MAX_CONTRACT_BYTES: usize = 1024 * 1024;
+const CONTRACT_TIMEOUT: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolyglotContractCase {
+    pub input: serde_json::Value,
+    pub expected_output: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolyglotPipelineCase {
+    pub input: serde_json::Value,
+    pub expected_output: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolyglotComponent {
+    pub capsule_root: PathBuf,
+    pub language: SourceLanguage,
+    /// Relative to the capsule's source/ directory. Rust components use
+    /// Cargo.toml; interpreted/Go components use their executable source file.
+    pub entrypoint: PathBuf,
+    /// Exact local Docker image ID, e.g. sha256:<64 lowercase hex chars>.
+    /// Tags are intentionally rejected because they are mutable.
+    pub runtime_image_id: String,
+    pub contract_cases: Vec<PolyglotContractCase>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolyglotOptions {
+    pub components: Vec<PolyglotComponent>,
+    pub pipeline_cases: Vec<PolyglotPipelineCase>,
+    pub target_root: PathBuf,
+    pub output_root: PathBuf,
+    pub license_reviewed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PolyglotComponentEvidence {
+    pub capability_id: String,
+    pub capsule_id: String,
+    pub language: SourceLanguage,
+    pub entrypoint: PathBuf,
+    pub runtime_image_id: String,
+    pub contract_cases_passed: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PolyglotResult {
+    pub output_root: PathBuf,
+    pub languages: Vec<SourceLanguage>,
+    pub components: Vec<PolyglotComponentEvidence>,
+    pub pipeline_cases_passed: usize,
+    pub evidence_path: PathBuf,
+    pub target_regression_tests_executed: bool,
+    pub status: String,
+}
+
+#[derive(Debug, Error)]
+pub enum PolyglotError {
+    #[error("source/license review must be explicitly asserted")]
+    ReviewRequired,
+    #[error("2 to {MAX_COMPONENTS} components are required")]
+    ComponentCount,
+    #[error("at least two distinct runtime language families are required")]
+    DistinctLanguagesRequired,
+    #[error("at least one end-to-end pipeline contract is required")]
+    MissingPipelineContract,
+    #[error("pipeline contract exceeds the {MAX_PIPELINE_CASES}-case limit")]
+    TooManyPipelineCases,
+    #[error("component {0} has no contract cases")]
+    MissingContract(String),
+    #[error("component {component} exceeds the {MAX_CASES_PER_COMPONENT}-case limit")]
+    TooManyCases { component: String },
+    #[error("duplicate capability ID: {0}")]
+    DuplicateCapability(String),
+    #[error("unsafe capability ID in capsule manifest: {0}")]
+    UnsafeCapabilityId(String),
+    #[error("source language is analyzable but not supported by the polyglot runtime: {0:?}")]
+    UnsupportedRuntimeLanguage(SourceLanguage),
+    #[error("unsupported polyglot entrypoint for {language:?}: {path}")]
+    InvalidEntrypoint {
+        language: SourceLanguage,
+        path: PathBuf,
+    },
+    #[error("entrypoint is not included as a hash-verified capsule source file: {0}")]
+    EntrypointNotVerified(PathBuf),
+    #[error("runtime image must be an exact local sha256 image ID")]
+    MutableRuntimeImage,
+    #[error("target directory does not exist: {0}")]
+    MissingTarget(PathBuf),
+    #[error("output already exists: {0}")]
+    OutputExists(PathBuf),
+    #[error("target already contains .composer/polyglot state: {0}")]
+    ExistingPolyglotState(PathBuf),
+    #[error("invalid output path: {0}")]
+    InvalidOutput(String),
+    #[error("target contains an unsupported symlink: {0}")]
+    TargetSymlink(PathBuf),
+    #[error("target copy exceeded safety limits")]
+    TargetCopyLimit,
+    #[error("capsule verification failed: {0}")]
+    Capsule(#[from] VerificationError),
+    #[error("repository analysis failed: {0}")]
+    Analysis(#[from] composer_intelligence::AnalysisError),
+    #[error("Docker verification failed: {0}")]
+    Docker(String),
+    #[error("contract case {case_index} failed for {capability_id}: {reason}")]
+    ContractFailed {
+        capability_id: String,
+        case_index: usize,
+        reason: String,
+    },
+    #[error("filesystem operation failed: {0}")]
+    Filesystem(#[from] std::io::Error),
+    #[error("JSON evidence failed: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum RuntimeFamily {
+    Rust,
+    Python,
+    Node,
+    Go,
+}
+
+/// Compose multiple reviewed Feature Capsules into a new application tree.
+///
+/// The original target and capsules are never modified. The target is copied to
+/// a temporary sibling directory, capsule bytes are reverified after staging,
+/// and every component's explicit JSON contract is tested in a restricted,
+/// network-disabled Docker container. Only then is the temporary tree renamed
+/// to the requested output.
+pub fn compose_verified_polyglot(
+    options: &PolyglotOptions,
+) -> Result<PolyglotResult, PolyglotError> {
+    validate_options(options)?;
+
+    let target = options.target_root.canonicalize()?;
+    let parent = options
+        .output_root
+        .parent()
+        .ok_or_else(|| PolyglotError::InvalidOutput("output needs an existing parent".into()))?
+        .canonicalize()?;
+    let name = options
+        .output_root
+        .file_name()
+        .ok_or_else(|| PolyglotError::InvalidOutput("output needs a directory name".into()))?;
+    if !matches!(
+        options.output_root.components().next_back(),
+        Some(Component::Normal(_))
+    ) {
+        return Err(PolyglotError::InvalidOutput(
+            "output must end with a normal directory name".into(),
+        ));
+    }
+    let output = parent.join(name);
+    if output.exists() {
+        return Err(PolyglotError::OutputExists(output));
+    }
+    if output.starts_with(&target) || target.starts_with(&output) {
+        return Err(PolyglotError::InvalidOutput(
+            "output cannot overlap the source target".into(),
+        ));
+    }
+
+    let staging = parent.join(format!(
+        ".composer-polyglot-{}.tmp",
+        Uuid::new_v4().simple()
+    ));
+    if staging.exists() {
+        return Err(PolyglotError::OutputExists(staging));
+    }
+
+    let result = (|| {
+        copy_target_tree(&target, &staging)?;
+
+        let polyglot_root = staging.join(".composer").join("polyglot");
+        let component_root = polyglot_root.join("components");
+        fs::create_dir_all(&component_root)?;
+
+        let mut capability_ids = HashSet::new();
+        let mut evidence = Vec::new();
+        let mut prepared_components = Vec::<(String, PathBuf, PathBuf)>::new();
+        let mut languages = BTreeSet::new();
+
+        for component in &options.components {
+            let verified = verify_capsule(&component.capsule_root)?;
+            let capability_id = verified.manifest.capability_id.clone();
+            validate_capability_id(&capability_id)?;
+            if !capability_ids.insert(capability_id.clone()) {
+                return Err(PolyglotError::DuplicateCapability(capability_id));
+            }
+
+            validate_component(component, &verified)?;
+            let source_graph = analyze_repository(&verified.root.join("source"))?;
+            if !source_graph.summary.languages.contains(&component.language) {
+                return Err(PolyglotError::InvalidEntrypoint {
+                    language: component.language,
+                    path: component.entrypoint.clone(),
+                });
+            }
+
+            verify_local_image_id(&component.runtime_image_id)?;
+
+            let staged_component = component_root.join(&capability_id);
+            let staged_capsule = staged_component.join("capsule");
+            fs::create_dir_all(&staged_capsule)?;
+            copy_verified_capsule(&verified, &staged_capsule)?;
+            let staged_verified = verify_capsule(&staged_capsule)?;
+            if staged_verified.verification.manifest_sha256 != verified.verification.manifest_sha256
+            {
+                return Err(PolyglotError::Capsule(VerificationError::HashMismatch(
+                    PathBuf::from("manifest.json"),
+                )));
+            }
+
+            let runtime_root = staged_component.join("runtime");
+            materialize_runtime_tree(&staged_verified, &runtime_root)?;
+            for (index, case) in component.contract_cases.iter().enumerate() {
+                run_contract_case(
+                    &capability_id,
+                    component,
+                    &runtime_root,
+                    &staged_component,
+                    index + 1,
+                    case,
+                )?;
+            }
+
+            languages.insert(component.language);
+            prepared_components.push((
+                capability_id.clone(),
+                runtime_root,
+                staged_component.clone(),
+            ));
+            evidence.push(PolyglotComponentEvidence {
+                capability_id,
+                capsule_id: verified.manifest.capsule_id.clone(),
+                language: component.language,
+                entrypoint: component.entrypoint.clone(),
+                runtime_image_id: component.runtime_image_id.clone(),
+                contract_cases_passed: component.contract_cases.len(),
+            });
+        }
+
+        for (pipeline_index, pipeline_case) in options.pipeline_cases.iter().enumerate() {
+            let mut current = pipeline_case.input.clone();
+            for (step_index, (component, prepared)) in options
+                .components
+                .iter()
+                .zip(prepared_components.iter())
+                .enumerate()
+            {
+                let (capability_id, runtime_root, staged_component) = prepared;
+                current = execute_component(
+                    capability_id,
+                    component,
+                    runtime_root,
+                    &staged_component.join(format!(
+                        "pipeline-{}-step-{}",
+                        pipeline_index + 1,
+                        step_index + 1
+                    )),
+                    pipeline_index + 1,
+                    &current,
+                )?;
+            }
+            if current != pipeline_case.expected_output {
+                return Err(PolyglotError::ContractFailed {
+                    capability_id: "cross-language-pipeline".into(),
+                    case_index: pipeline_index + 1,
+                    reason: format!(
+                        "expected final output {}, got {}",
+                        pipeline_case.expected_output, current
+                    ),
+                });
+            }
+        }
+
+        let languages = languages.into_iter().collect::<Vec<_>>();
+        let evidence_path = polyglot_root.join("evidence.json");
+        fs::write(
+            &evidence_path,
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "schema_version": 1,
+                "kind": "verified_polyglot_pipeline_bundle",
+                "status": "verified_cross_language_pipeline_contracts",
+                "target_source": target,
+                "target_regression_tests_executed": false,
+                "component_contracts_verified": true,
+                "pipeline_cases_passed": options.pipeline_cases.len(),
+                "published_only_after_every_component_and_pipeline_contract_passed": true,
+                "sandbox": {
+                    "runtime_images": "exact_local_sha256_ids",
+                    "network": "none",
+                    "read_only_root": true,
+                    "capabilities": "all_dropped",
+                    "no_new_privileges": true,
+                    "memory_mb": 512,
+                    "cpus": 1,
+                    "pids": 64,
+                    "timeout_seconds_per_case": CONTRACT_TIMEOUT.as_secs()
+                },
+                "languages": languages,
+                "components": evidence,
+            }))?,
+        )?;
+
+        fs::rename(&staging, &output)?;
+        Ok(PolyglotResult {
+            output_root: output.clone(),
+            languages,
+            components: evidence,
+            pipeline_cases_passed: options.pipeline_cases.len(),
+            evidence_path: output.join(".composer/polyglot/evidence.json"),
+            target_regression_tests_executed: false,
+            status: "verified_cross_language_pipeline_contracts".into(),
+        })
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    result
+}
+
+fn validate_options(options: &PolyglotOptions) -> Result<(), PolyglotError> {
+    if !options.license_reviewed {
+        return Err(PolyglotError::ReviewRequired);
+    }
+    if !(2..=MAX_COMPONENTS).contains(&options.components.len()) {
+        return Err(PolyglotError::ComponentCount);
+    }
+    if !options.target_root.is_dir() {
+        return Err(PolyglotError::MissingTarget(options.target_root.clone()));
+    }
+    let existing_polyglot = options.target_root.join(".composer").join("polyglot");
+    if existing_polyglot.exists() {
+        return Err(PolyglotError::ExistingPolyglotState(existing_polyglot));
+    }
+    if options.output_root.exists() {
+        return Err(PolyglotError::OutputExists(options.output_root.clone()));
+    }
+
+    let families = options
+        .components
+        .iter()
+        .map(|component| runtime_family(component.language))
+        .collect::<BTreeSet<_>>();
+    if families.len() < 2 {
+        return Err(PolyglotError::DistinctLanguagesRequired);
+    }
+    if options.pipeline_cases.is_empty() {
+        return Err(PolyglotError::MissingPipelineContract);
+    }
+    if options.pipeline_cases.len() > MAX_PIPELINE_CASES {
+        return Err(PolyglotError::TooManyPipelineCases);
+    }
+    for (index, case) in options.pipeline_cases.iter().enumerate() {
+        let input = serde_json::to_vec(&case.input)?;
+        let expected = serde_json::to_vec(&case.expected_output)?;
+        if input.len() > MAX_CONTRACT_BYTES || expected.len() > MAX_CONTRACT_BYTES {
+            return Err(PolyglotError::ContractFailed {
+                capability_id: "cross-language-pipeline".into(),
+                case_index: index + 1,
+                reason: "pipeline contract JSON exceeds 1 MiB".into(),
+            });
+        }
+    }
+
+    for component in &options.components {
+        if component.language == SourceLanguage::Tsx {
+            return Err(PolyglotError::UnsupportedRuntimeLanguage(
+                SourceLanguage::Tsx,
+            ));
+        }
+        if component.contract_cases.is_empty() {
+            return Err(PolyglotError::MissingContract(
+                component.capsule_root.display().to_string(),
+            ));
+        }
+        if component.contract_cases.len() > MAX_CASES_PER_COMPONENT {
+            return Err(PolyglotError::TooManyCases {
+                component: component.capsule_root.display().to_string(),
+            });
+        }
+        validate_image_id(&component.runtime_image_id)?;
+        validate_entrypoint_shape(component.language, &component.entrypoint)?;
+        for case in &component.contract_cases {
+            let input = serde_json::to_vec(&case.input)?;
+            let expected = serde_json::to_vec(&case.expected_output)?;
+            if input.len() > MAX_CONTRACT_BYTES || expected.len() > MAX_CONTRACT_BYTES {
+                return Err(PolyglotError::ContractFailed {
+                    capability_id: component.capsule_root.display().to_string(),
+                    case_index: 0,
+                    reason: "contract JSON exceeds 1 MiB".into(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_component(
+    component: &PolyglotComponent,
+    verified: &crate::VerifiedCapsule,
+) -> Result<(), PolyglotError> {
+    validate_entrypoint_shape(component.language, &component.entrypoint)?;
+    let expected_kind = if component.language == SourceLanguage::Rust {
+        "dependency_manifest"
+    } else {
+        "source"
+    };
+    let Some(entry) = verified.manifest.files.iter().find(|file| {
+        file.file_kind == expected_kind
+            && file
+                .source_path
+                .as_deref()
+                .is_some_and(|path| path == component.entrypoint)
+    }) else {
+        return Err(PolyglotError::EntrypointNotVerified(
+            component.entrypoint.clone(),
+        ));
+    };
+
+    let capsule_relative = safe_relative(Path::new(&entry.capsule_path))?;
+    let path = verified.root.join(capsule_relative);
+    let metadata = fs::symlink_metadata(&path)?;
+    if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
+        return Err(PolyglotError::EntrypointNotVerified(
+            component.entrypoint.clone(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_entrypoint_shape(language: SourceLanguage, path: &Path) -> Result<(), PolyglotError> {
+    if path.as_os_str().is_empty()
+        || path.is_absolute()
+        || !path
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err(PolyglotError::InvalidEntrypoint {
+            language,
+            path: path.to_path_buf(),
+        });
+    }
+
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(str::to_ascii_lowercase);
+    let valid = match language {
+        SourceLanguage::Rust => path.file_name().is_some_and(|name| name == "Cargo.toml"),
+        SourceLanguage::Python => extension.as_deref() == Some("py"),
+        SourceLanguage::JavaScript => {
+            matches!(extension.as_deref(), Some("js" | "mjs" | "cjs"))
+        }
+        SourceLanguage::TypeScript => {
+            matches!(extension.as_deref(), Some("ts" | "mts" | "cts"))
+        }
+        SourceLanguage::Tsx => false,
+        SourceLanguage::Go => extension.as_deref() == Some("go"),
+    };
+    if !valid {
+        return Err(PolyglotError::InvalidEntrypoint {
+            language,
+            path: path.to_path_buf(),
+        });
+    }
+    Ok(())
+}
+
+fn runtime_family(language: SourceLanguage) -> RuntimeFamily {
+    match language {
+        SourceLanguage::Rust => RuntimeFamily::Rust,
+        SourceLanguage::Python => RuntimeFamily::Python,
+        SourceLanguage::JavaScript | SourceLanguage::TypeScript | SourceLanguage::Tsx => {
+            RuntimeFamily::Node
+        }
+        SourceLanguage::Go => RuntimeFamily::Go,
+    }
+}
+
+fn validate_capability_id(value: &str) -> Result<(), PolyglotError> {
+    let bytes = value.as_bytes();
+    let valid = (1..=80).contains(&bytes.len())
+        && bytes
+            .first()
+            .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        && bytes
+            .last()
+            .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-');
+    if !valid {
+        return Err(PolyglotError::UnsafeCapabilityId(value.to_owned()));
+    }
+    Ok(())
+}
+
+fn validate_image_id(value: &str) -> Result<(), PolyglotError> {
+    let Some(hex) = value.strip_prefix("sha256:") else {
+        return Err(PolyglotError::MutableRuntimeImage);
+    };
+    if hex.len() != 64
+        || !hex
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(PolyglotError::MutableRuntimeImage);
+    }
+    Ok(())
+}
+
+fn verify_local_image_id(image_id: &str) -> Result<(), PolyglotError> {
+    validate_image_id(image_id)?;
+    let output = Command::new("docker")
+        .args(["image", "inspect", image_id, "--format", "{{.Id}}"])
+        .output()
+        .map_err(|error| PolyglotError::Docker(format!("Docker CLI unavailable: {error}")))?;
+    if !output.status.success() {
+        return Err(PolyglotError::Docker(format!(
+            "immutable runtime image is not available locally: {}",
+            String::from_utf8_lossy(&output.stderr)
+                .chars()
+                .take(1000)
+                .collect::<String>()
+        )));
+    }
+    let actual = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if actual != image_id {
+        return Err(PolyglotError::Docker(
+            "Docker image identity did not match the reviewed image ID".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn run_contract_case(
+    capability_id: &str,
+    component: &PolyglotComponent,
+    runtime_root: &Path,
+    staged_component: &Path,
+    case_index: usize,
+    case: &PolyglotContractCase,
+) -> Result<(), PolyglotError> {
+    let actual = execute_component(
+        capability_id,
+        component,
+        runtime_root,
+        &staged_component.join(format!("contract-{case_index}")),
+        case_index,
+        &case.input,
+    )?;
+    if actual != case.expected_output {
+        return Err(PolyglotError::ContractFailed {
+            capability_id: capability_id.to_owned(),
+            case_index,
+            reason: format!("expected {}, got {}", case.expected_output, actual),
+        });
+    }
+    Ok(())
+}
+
+fn execute_component(
+    capability_id: &str,
+    component: &PolyglotComponent,
+    runtime_root: &Path,
+    case_dir: &Path,
+    case_index: usize,
+    input: &serde_json::Value,
+) -> Result<serde_json::Value, PolyglotError> {
+    fs::create_dir(case_dir)?;
+    let case_name = case_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| PolyglotError::InvalidOutput("invalid contract case path".into()))?;
+    let request_dir = case_dir
+        .parent()
+        .ok_or_else(|| PolyglotError::InvalidOutput("contract case has no parent".into()))?
+        .join(format!(".{case_name}-request"));
+    fs::create_dir(&request_dir)?;
+    fs::write(request_dir.join("input.json"), serde_json::to_vec(input)?)?;
+
+    let image_id = &component.runtime_image_id;
+    let entrypoint = component.entrypoint.to_string_lossy().replace('\\', "/");
+    let script = runtime_script(component.language);
+
+    let name = format!("composer-polyglot-{}", Uuid::new_v4().simple());
+    let mut command = Command::new("docker");
+    command.args([
+        "run",
+        "--rm",
+        "--pull=never",
+        "--name",
+        &name,
+        "--network=none",
+        "--ipc=none",
+        "--read-only",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--pids-limit=64",
+        "--memory=512m",
+        "--cpus=1",
+        "--ulimit=nofile=256:256",
+        "--user",
+        &container_user()?,
+        "--tmpfs=/tmp:rw,nosuid,nodev,exec,mode=1777,size=256m",
+        "--env",
+        &format!("COMPOSER_ENTRYPOINT={entrypoint}"),
+        "--mount",
+        &mount_arg(runtime_root, "/input", true)?,
+        "--mount",
+        &mount_arg(&request_dir, "/request", true)?,
+        "--mount",
+        &mount_arg(case_dir, "/case", false)?,
+        "--entrypoint",
+        "sh",
+        image_id,
+        "-c",
+        script,
+    ]);
+
+    let docker_log = fs::File::create(case_dir.join("docker.log"))?;
+    let docker_err = docker_log.try_clone()?;
+    command.stdout(Stdio::from(docker_log));
+    command.stderr(Stdio::from(docker_err));
+
+    let mut child = command
+        .spawn()
+        .map_err(|error| PolyglotError::Docker(format!("could not launch Docker: {error}")))?;
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if started.elapsed() > CONTRACT_TIMEOUT {
+            let _ = child.kill();
+            let _ = Command::new("docker").args(["rm", "-f", &name]).output();
+            return Err(PolyglotError::ContractFailed {
+                capability_id: capability_id.to_owned(),
+                case_index,
+                reason: format!(
+                    "sandboxed component exceeded {} seconds",
+                    CONTRACT_TIMEOUT.as_secs()
+                ),
+            });
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+
+    if !status.success() {
+        let stderr = read_bounded(&case_dir.join("stderr.log"), 4000);
+        let docker = read_bounded(&case_dir.join("docker.log"), 4000);
+        return Err(PolyglotError::ContractFailed {
+            capability_id: capability_id.to_owned(),
+            case_index,
+            reason: format!("component exited unsuccessfully; stderr={stderr}; docker={docker}"),
+        });
+    }
+
+    let output_path = case_dir.join("output.json");
+    let metadata = fs::metadata(&output_path).map_err(|_| PolyglotError::ContractFailed {
+        capability_id: capability_id.to_owned(),
+        case_index,
+        reason: "component produced no JSON output".into(),
+    })?;
+    if metadata.len() > MAX_CONTRACT_BYTES as u64 {
+        return Err(PolyglotError::ContractFailed {
+            capability_id: capability_id.to_owned(),
+            case_index,
+            reason: "component JSON output exceeded 1 MiB".into(),
+        });
+    }
+
+    serde_json::from_slice(&fs::read(&output_path)?).map_err(|error| {
+        PolyglotError::ContractFailed {
+            capability_id: capability_id.to_owned(),
+            case_index,
+            reason: format!("component output was not one strict JSON value: {error}"),
+        }
+    })
+}
+
+fn runtime_script(language: SourceLanguage) -> &'static str {
+    match language {
+        SourceLanguage::Rust => {
+            r#"set -eu; mkdir -p /tmp/work; cp -R /input/. /tmp/work/; CARGO_HOME=/tmp/cargo CARGO_TARGET_DIR=/tmp/target cargo run --offline --quiet --manifest-path "/tmp/work/$COMPOSER_ENTRYPOINT" < /request/input.json > /case/output.json 2> /case/stderr.log"#
+        }
+        SourceLanguage::Python => {
+            r#"set -eu; python3 "/input/$COMPOSER_ENTRYPOINT" < /request/input.json > /case/output.json 2> /case/stderr.log"#
+        }
+        SourceLanguage::JavaScript => {
+            r#"set -eu; node "/input/$COMPOSER_ENTRYPOINT" < /request/input.json > /case/output.json 2> /case/stderr.log"#
+        }
+        SourceLanguage::TypeScript => {
+            r#"set -eu; node --experimental-strip-types "/input/$COMPOSER_ENTRYPOINT" < /request/input.json > /case/output.json 2> /case/stderr.log"#
+        }
+        SourceLanguage::Tsx => {
+            r#"echo "TSX requires an explicit reviewed transpilation boundary" > /case/stderr.log; exit 78"#
+        }
+        SourceLanguage::Go => {
+            r#"set -eu; GOCACHE=/tmp/go-build GOPATH=/tmp/go go run "/input/$COMPOSER_ENTRYPOINT" < /request/input.json > /case/output.json 2> /case/stderr.log"#
+        }
+    }
+}
+
+fn copy_verified_capsule(
+    verified: &crate::VerifiedCapsule,
+    destination: &Path,
+) -> Result<(), PolyglotError> {
+    for file in &verified.manifest.files {
+        let relative = safe_relative(Path::new(&file.capsule_path))?;
+        let source = verified.root.join(&relative);
+        let target = destination.join(&relative);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(source, target)?;
+    }
+    fs::copy(
+        verified.root.join("manifest.json"),
+        destination.join("manifest.json"),
+    )?;
+    Ok(())
+}
+
+fn materialize_runtime_tree(
+    verified: &crate::VerifiedCapsule,
+    destination: &Path,
+) -> Result<(), PolyglotError> {
+    fs::create_dir(destination)?;
+    let mut seen = HashSet::new();
+
+    for file in &verified.manifest.files {
+        if !matches!(file.file_kind.as_str(), "source" | "dependency_manifest") {
+            continue;
+        }
+        let Some(original_relative) = file.source_path.as_deref() else {
+            continue;
+        };
+        let original_relative = safe_relative(original_relative)?;
+        let key = original_relative
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        if !seen.insert(key) {
+            return Err(PolyglotError::InvalidOutput(format!(
+                "duplicate runtime path reconstructed from capsule: {}",
+                original_relative.display()
+            )));
+        }
+
+        let capsule_relative = safe_relative(Path::new(&file.capsule_path))?;
+        let source = verified.root.join(capsule_relative);
+        let target = destination.join(&original_relative);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(source, target)?;
+    }
+
+    Ok(())
+}
+
+fn copy_target_tree(source: &Path, destination: &Path) -> Result<(), PolyglotError> {
+    fs::create_dir(destination)?;
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    copy_target_directory(source, destination, &mut files, &mut bytes, 0)
+}
+
+fn copy_target_directory(
+    source: &Path,
+    destination: &Path,
+    files: &mut usize,
+    bytes: &mut u64,
+    depth: usize,
+) -> Result<(), PolyglotError> {
+    if depth > 24 || *files > 50_000 || *bytes > 1024 * 1024 * 1024 {
+        return Err(PolyglotError::TargetCopyLimit);
+    }
+    let mut entries = fs::read_dir(source)?.collect::<Result<Vec<_>, _>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+
+    for entry in entries {
+        let name = entry.file_name();
+        if name == ".git" {
+            continue;
+        }
+        let source_path = entry.path();
+        let target_path = destination.join(&name);
+        let metadata = fs::symlink_metadata(&source_path)?;
+        if metadata.file_type().is_symlink() {
+            return Err(PolyglotError::TargetSymlink(source_path));
+        }
+        if metadata.is_dir() {
+            fs::create_dir(&target_path)?;
+            copy_target_directory(&source_path, &target_path, files, bytes, depth + 1)?;
+        } else if metadata.is_file() {
+            *files += 1;
+            *bytes = bytes.saturating_add(metadata.len());
+            if *files > 50_000 || *bytes > 1024 * 1024 * 1024 {
+                return Err(PolyglotError::TargetCopyLimit);
+            }
+            fs::copy(source_path, target_path)?;
+        }
+    }
+    Ok(())
+}
+
+fn safe_relative(path: &Path) -> Result<PathBuf, PolyglotError> {
+    if path.as_os_str().is_empty()
+        || path.is_absolute()
+        || !path
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err(PolyglotError::InvalidOutput(format!(
+            "unsafe relative path: {}",
+            path.display()
+        )));
+    }
+    Ok(path.to_path_buf())
+}
+
+fn mount_arg(path: &Path, target: &str, readonly: bool) -> Result<String, PolyglotError> {
+    let source = path.canonicalize()?.to_string_lossy().into_owned();
+    #[cfg(windows)]
+    let source = {
+        if source.starts_with(r"\\?\UNC\") {
+            return Err(PolyglotError::Docker(
+                "UNC Docker volume paths are not supported".into(),
+            ));
+        }
+        source.strip_prefix(r"\\?\").unwrap_or(&source).to_owned()
+    };
+    if source.contains(',') || source.contains('\n') || source.contains('\r') {
+        return Err(PolyglotError::Docker(
+            "unsupported Docker mount path characters".into(),
+        ));
+    }
+    Ok(format!(
+        "type=bind,source={source},target={target}{}",
+        if readonly { ",readonly" } else { "" }
+    ))
+}
+
+#[cfg(windows)]
+fn container_user() -> Result<String, PolyglotError> {
+    Ok("65534:65534".into())
+}
+
+#[cfg(unix)]
+fn container_user() -> Result<String, PolyglotError> {
+    let mut values = Vec::new();
+    for flag in ["-u", "-g"] {
+        let output = Command::new("id").arg(flag).output().map_err(|error| {
+            PolyglotError::Docker(format!("could not get host identity: {error}"))
+        })?;
+        if !output.status.success() {
+            return Err(PolyglotError::Docker(
+                "could not get non-root host identity".into(),
+            ));
+        }
+        let value = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if value.is_empty() || value == "0" || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(PolyglotError::Docker(
+                "polyglot verification requires a non-root Unix identity".into(),
+            ));
+        }
+        values.push(value);
+    }
+    Ok(format!("{}:{}", values[0], values[1]))
+}
+
+fn read_bounded(path: &Path, limit: usize) -> String {
+    match fs::read(path) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes)
+            .chars()
+            .take(limit)
+            .collect(),
+        Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+        Err(error) => format!("<could not read log: {error}>"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn image() -> String {
+        format!("sha256:{}", "a".repeat(64))
+    }
+
+    fn component(language: SourceLanguage, entrypoint: &str) -> PolyglotComponent {
+        PolyglotComponent {
+            capsule_root: PathBuf::from("capsule"),
+            language,
+            entrypoint: PathBuf::from(entrypoint),
+            runtime_image_id: image(),
+            contract_cases: vec![PolyglotContractCase {
+                input: serde_json::json!({"value": 2}),
+                expected_output: serde_json::json!({"value": 4}),
+            }],
+        }
+    }
+
+    #[test]
+    fn requires_two_runtime_language_families() {
+        let options = PolyglotOptions {
+            components: vec![
+                component(SourceLanguage::JavaScript, "main.js"),
+                component(SourceLanguage::TypeScript, "main.ts"),
+            ],
+            pipeline_cases: vec![PolyglotPipelineCase {
+                input: serde_json::json!({"value": 1}),
+                expected_output: serde_json::json!({"value": 1}),
+            }],
+            target_root: PathBuf::from("missing"),
+            output_root: PathBuf::from("output"),
+            license_reviewed: true,
+        };
+        assert!(matches!(
+            validate_options(&options),
+            Err(PolyglotError::MissingTarget(_)) | Err(PolyglotError::DistinctLanguagesRequired)
+        ));
+        let families = options
+            .components
+            .iter()
+            .map(|item| runtime_family(item.language))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(families.len(), 1);
+    }
+
+    #[test]
+    fn rejects_mutable_runtime_tags() {
+        assert!(validate_image_id("python:3.11").is_err());
+        assert!(validate_image_id("sha256:abc").is_err());
+        assert!(validate_image_id(&image()).is_ok());
+    }
+
+    #[test]
+    fn capability_ids_cannot_escape_the_component_directory() {
+        assert!(validate_capability_id("python-double").is_ok());
+        for value in ["../escape", "a/b", "Upper", "-leading", "trailing-", ""] {
+            assert!(validate_capability_id(value).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn validates_language_specific_entrypoints() {
+        assert!(validate_entrypoint_shape(SourceLanguage::Python, Path::new("main.py")).is_ok());
+        assert!(
+            validate_entrypoint_shape(SourceLanguage::JavaScript, Path::new("main.js")).is_ok()
+        );
+        assert!(
+            validate_entrypoint_shape(SourceLanguage::TypeScript, Path::new("main.ts")).is_ok()
+        );
+        assert!(validate_entrypoint_shape(SourceLanguage::Go, Path::new("main.go")).is_ok());
+        assert!(validate_entrypoint_shape(SourceLanguage::Rust, Path::new("Cargo.toml")).is_ok());
+        assert!(validate_entrypoint_shape(SourceLanguage::Python, Path::new("types.pyi")).is_err());
+        assert!(
+            validate_entrypoint_shape(SourceLanguage::JavaScript, Path::new("view.jsx")).is_err()
+        );
+        assert!(validate_entrypoint_shape(SourceLanguage::Tsx, Path::new("view.tsx")).is_err());
+        assert!(
+            validate_entrypoint_shape(SourceLanguage::Python, Path::new("../main.py")).is_err()
+        );
+        assert!(validate_entrypoint_shape(SourceLanguage::Rust, Path::new("src/main.rs")).is_err());
+    }
+
+    #[test]
+    fn rust_capsule_reconstructs_verified_manifest_and_source_layout() {
+        use composer_intelligence::{CapsuleOptions, create_feature_capsule};
+
+        let workspace =
+            std::env::temp_dir().join(format!("composer-polyglot-rust-{}", Uuid::new_v4()));
+        let source = workspace.join("source");
+        let capsule = workspace.join("capsule");
+        let runtime = workspace.join("runtime");
+        fs::create_dir_all(source.join("src")).unwrap();
+        fs::write(
+            source.join("Cargo.toml"),
+            "[package]\nname = \"polyglot_rust_fixture\"\nversion = \"0.1.0\"\nlicense = \"MIT\"\n",
+        )
+        .unwrap();
+        fs::write(source.join("LICENSE-MIT"), "MIT License\n").unwrap();
+        fs::write(
+            source.join("src/main.rs"),
+            "pub fn double(value: i64) -> i64 { value * 2 }\nfn main() {}\n",
+        )
+        .unwrap();
+
+        let graph = analyze_repository(&source).unwrap();
+        let seed = graph
+            .symbols
+            .iter()
+            .find(|symbol| symbol.name == "double")
+            .unwrap();
+        create_feature_capsule(
+            &graph,
+            &CapsuleOptions {
+                capability_id: "rust-double".into(),
+                description: "Double a numeric value".into(),
+                seed_symbol_ids: vec![seed.id.clone()],
+                output_dir: capsule.clone(),
+            },
+        )
+        .unwrap();
+
+        let verified = verify_capsule(&capsule).unwrap();
+        let component = PolyglotComponent {
+            capsule_root: capsule,
+            language: SourceLanguage::Rust,
+            entrypoint: PathBuf::from("Cargo.toml"),
+            runtime_image_id: image(),
+            contract_cases: vec![PolyglotContractCase {
+                input: serde_json::json!({"value": 2}),
+                expected_output: serde_json::json!({"value": 4}),
+            }],
+        };
+        validate_component(&component, &verified).unwrap();
+        materialize_runtime_tree(&verified, &runtime).unwrap();
+
+        assert!(runtime.join("Cargo.toml").is_file());
+        assert!(runtime.join("src/main.rs").is_file());
+        assert!(!runtime.join("LICENSE-MIT").exists());
+
+        let _ = fs::remove_dir_all(workspace);
+    }
+
+    #[test]
+    fn runtime_scripts_do_not_interpolate_user_paths() {
+        for language in [
+            SourceLanguage::Rust,
+            SourceLanguage::Python,
+            SourceLanguage::JavaScript,
+            SourceLanguage::TypeScript,
+            SourceLanguage::Go,
+        ] {
+            let script = runtime_script(language);
+            assert!(script.contains("$COMPOSER_ENTRYPOINT"));
+            assert!(!script.contains("capsule_root"));
+        }
+        assert!(
+            runtime_script(SourceLanguage::Tsx)
+                .contains("requires an explicit reviewed transpilation boundary")
+        );
+    }
+
+    #[test]
+    #[ignore = "requires Docker plus COMPOSER_PYTHON_IMAGE_ID and COMPOSER_NODE_IMAGE_ID"]
+    fn live_python_node_capsules_publish_only_after_both_contracts_pass() {
+        use composer_intelligence::{CapsuleOptions, create_feature_capsule};
+
+        let python_image = std::env::var("COMPOSER_PYTHON_IMAGE_ID")
+            .expect("set COMPOSER_PYTHON_IMAGE_ID to an exact local sha256 image ID");
+        let node_image = std::env::var("COMPOSER_NODE_IMAGE_ID")
+            .expect("set COMPOSER_NODE_IMAGE_ID to an exact local sha256 image ID");
+
+        let workspace =
+            std::env::temp_dir().join(format!("composer-polyglot-live-{}", Uuid::new_v4()));
+        let python_source = workspace.join("python-source");
+        let node_source = workspace.join("node-source");
+        let target = workspace.join("target");
+        let python_capsule = workspace.join("python-capsule");
+        let node_capsule = workspace.join("node-capsule");
+        let output = workspace.join("composed-app");
+
+        fs::create_dir_all(&python_source).unwrap();
+        fs::create_dir_all(&node_source).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        fs::write(python_source.join("LICENSE-MIT"), "MIT License\n").unwrap();
+        fs::write(node_source.join("LICENSE-MIT"), "MIT License\n").unwrap();
+        fs::write(target.join("README.md"), "polyglot target\n").unwrap();
+        fs::write(
+            python_source.join("main.py"),
+            r#"import json
+import sys
+
+def double(value):
+    return value * 2
+
+if __name__ == "__main__":
+    request = json.load(sys.stdin)
+    print(json.dumps({"value": double(request["value"])}))
+"#,
+        )
+        .unwrap();
+        fs::write(
+            node_source.join("main.js"),
+            r#"const fs = require("fs");
+
+function increment(value) {
+  return value + 1;
+}
+
+const request = JSON.parse(fs.readFileSync(0, "utf8"));
+process.stdout.write(JSON.stringify({ value: increment(request.value) }));
+"#,
+        )
+        .unwrap();
+
+        let python_graph = analyze_repository(&python_source).unwrap();
+        let python_seed = python_graph
+            .symbols
+            .iter()
+            .find(|symbol| symbol.name == "double")
+            .unwrap();
+        create_feature_capsule(
+            &python_graph,
+            &CapsuleOptions {
+                capability_id: "python-double".into(),
+                description: "Double a JSON numeric value".into(),
+                seed_symbol_ids: vec![python_seed.id.clone()],
+                output_dir: python_capsule.clone(),
+            },
+        )
+        .unwrap();
+
+        let node_graph = analyze_repository(&node_source).unwrap();
+        let node_seed = node_graph
+            .symbols
+            .iter()
+            .find(|symbol| symbol.name == "increment")
+            .unwrap();
+        create_feature_capsule(
+            &node_graph,
+            &CapsuleOptions {
+                capability_id: "node-increment".into(),
+                description: "Increment a JSON numeric value".into(),
+                seed_symbol_ids: vec![node_seed.id.clone()],
+                output_dir: node_capsule.clone(),
+            },
+        )
+        .unwrap();
+
+        let result = compose_verified_polyglot(&PolyglotOptions {
+            components: vec![
+                PolyglotComponent {
+                    capsule_root: python_capsule.clone(),
+                    language: SourceLanguage::Python,
+                    entrypoint: PathBuf::from("main.py"),
+                    runtime_image_id: python_image.clone(),
+                    contract_cases: vec![PolyglotContractCase {
+                        input: serde_json::json!({"value": 4}),
+                        expected_output: serde_json::json!({"value": 8}),
+                    }],
+                },
+                PolyglotComponent {
+                    capsule_root: node_capsule.clone(),
+                    language: SourceLanguage::JavaScript,
+                    entrypoint: PathBuf::from("main.js"),
+                    runtime_image_id: node_image.clone(),
+                    contract_cases: vec![PolyglotContractCase {
+                        input: serde_json::json!({"value": 8}),
+                        expected_output: serde_json::json!({"value": 9}),
+                    }],
+                },
+            ],
+            pipeline_cases: vec![PolyglotPipelineCase {
+                input: serde_json::json!({"value": 4}),
+                expected_output: serde_json::json!({"value": 9}),
+            }],
+            target_root: target.clone(),
+            output_root: output.clone(),
+            license_reviewed: true,
+        })
+        .unwrap();
+
+        assert_eq!(result.status, "verified_cross_language_pipeline_contracts");
+        assert!(!result.target_regression_tests_executed);
+        assert_eq!(result.components.len(), 2);
+        assert_eq!(result.pipeline_cases_passed, 1);
+        assert!(output.join("README.md").is_file());
+        assert!(result.evidence_path.is_file());
+        assert!(
+            output
+                .join(".composer/polyglot/components/python-double/capsule/manifest.json")
+                .is_file()
+        );
+        assert!(
+            output
+                .join(".composer/polyglot/components/node-increment/capsule/manifest.json")
+                .is_file()
+        );
+
+        let rejected_output = workspace.join("rejected-app");
+        let rejected = compose_verified_polyglot(&PolyglotOptions {
+            components: vec![
+                PolyglotComponent {
+                    capsule_root: python_capsule,
+                    language: SourceLanguage::Python,
+                    entrypoint: PathBuf::from("main.py"),
+                    runtime_image_id: python_image,
+                    contract_cases: vec![PolyglotContractCase {
+                        input: serde_json::json!({"value": 4}),
+                        expected_output: serde_json::json!({"value": 8}),
+                    }],
+                },
+                PolyglotComponent {
+                    capsule_root: node_capsule,
+                    language: SourceLanguage::JavaScript,
+                    entrypoint: PathBuf::from("main.js"),
+                    runtime_image_id: node_image,
+                    contract_cases: vec![PolyglotContractCase {
+                        input: serde_json::json!({"value": 8}),
+                        expected_output: serde_json::json!({"value": 9}),
+                    }],
+                },
+            ],
+            pipeline_cases: vec![PolyglotPipelineCase {
+                input: serde_json::json!({"value": 4}),
+                expected_output: serde_json::json!({"value": 10}),
+            }],
+            target_root: target,
+            output_root: rejected_output.clone(),
+            license_reviewed: true,
+        });
+        assert!(matches!(
+            rejected,
+            Err(PolyglotError::ContractFailed { .. })
+        ));
+        assert!(!rejected_output.exists());
+
+        let _ = fs::remove_dir_all(workspace);
+    }
+}

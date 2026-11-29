@@ -9,6 +9,10 @@ license.workspace = true
 name = "composer"
 path = "src/main.rs"
 
+[[bin]]
+name = "composer-polyglot"
+path = "src/polyglot_main.rs"
+
 [dependencies]
 clap.workspace = true
 composer-core.workspace = true
