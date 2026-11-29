@@ -2389,6 +2389,7 @@ runSession().catch(error=>{console.error(error);process.exitCode=1;});
                             expected_first: 15,
                             expected_second: 4,
                             inject_failure_after_first_prepare: true,
+                            inject_interruption_after_first_commit: false,
                         })
                     } else {
                         None
@@ -2613,6 +2614,72 @@ runSession().catch(error=>{console.error(error);process.exitCode=1;});
         )
         .unwrap();
         assert_eq!(ledger["application_verification"], proof);
+        if distributed {
+            // A separate freshly staged run enters recovery after committing
+            // the first participant. Only the saved coordinator decision is
+            // used to complete the second and independently recheck both.
+            let mut interrupted = application.clone();
+            let pair = interrupted.state_traces[0]
+                .database
+                .as_mut()
+                .unwrap()
+                .postgres
+                .as_mut()
+                .unwrap()
+                .two_phase
+                .as_mut()
+                .unwrap();
+            pair.inject_interruption_after_first_commit = true;
+            let prior_published = root.join("first-published-application");
+            fs::rename(&final_root, &prior_published).unwrap();
+            // Reuse the original reviewed component output paths. The new
+            // publication target is absent; the first result remains saved.
+            let recovered_root = final_root.clone();
+            let recovered = execute_atomic_architecture_with_pipeline(
+                &plan,
+                &manifest,
+                &recovered_root,
+                &budget,
+                Some(&interrupted),
+            )
+            .unwrap();
+            assert!(recovered.published, "{:?}", recovered.application_failure);
+            let evidence = recovered.application_verification.unwrap();
+            assert_eq!(evidence["postgres_pair_checks_passed"], 1);
+            assert_eq!(
+                evidence["postgres_pair_proofs"][0]["durable_commit_decision_synced"],
+                true
+            );
+            assert_eq!(
+                evidence["postgres_pair_proofs"][0]["recovery_after_first_commit"],
+                true
+            );
+            assert_eq!(
+                evidence["postgres_pair_proofs"][0]["recovery"]["participants_verified"],
+                2
+            );
+            assert_eq!(
+                evidence["postgres_pair_proofs"][0]["recovery"]["already_committed"],
+                1
+            );
+            assert_eq!(
+                evidence["postgres_pair_proofs"][0]["recovery"]["commits_replayed"],
+                1
+            );
+            assert_eq!(
+                evidence["postgres_pair_proofs"][0]["idempotent_replay"]["already_committed"],
+                2
+            );
+            assert_eq!(
+                evidence["postgres_pair_proofs"][0]["idempotent_replay"]["commits_replayed"],
+                0
+            );
+            assert!(
+                recovered_root
+                    .join("composer-architecture-evidence.json")
+                    .is_file()
+            );
+        }
         for i in 0..2 {
             assert_eq!(
                 fs::read_to_string(root.join(format!("target-{i}/README.md"))).unwrap(),

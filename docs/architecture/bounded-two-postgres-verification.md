@@ -27,11 +27,25 @@ injection enabled, it issues ROLLBACK PREPARED, independently checks that
 both databases retain their prior values and rejects the application
 transaction without publication.
 
-Otherwise it prepares the second database, checks that **both** prepared
-transactions are invisible to normal readers, then commits each prepared
-transaction and independently reads both final row sets. It also checks
-that neither prepared transaction remains in pg_prepared_xacts. Only then
-can the outer application transaction be published.
+Otherwise it prepares the second database and verifies both prepared
+transactions are invisible to ordinary readers. Before either COMMIT
+PREPARED, it writes a verifier-owned, bounded COMMIT decision (transaction
+IDs, ephemeral container IDs and expected rows, but no passwords or SQL)
+through a create-new temporary file, file sync and same-directory atomic
+rename. On Unix it also syncs the directory. The normal path commits
+both participants; the injected interruption path stops after committing
+the first and relies on a reloaded decision to commit the second. Both
+paths replay the journal to verify idempotence. Independent row assertions
+and absence of prepared transactions remain mandatory.
+
+A separate live test uses a short-lived **coordinator subprocess** to commit
+the first database and exit immediately with a nonzero code. A different
+subprocess then reloads the saved decision and completes the second database
+commit. It verifies both participants and replays recovery again. The test
+runs twice with new disposable database instances and rejects a corrupted
+journal before touching the participants. The journal hash detects accidental
+corruption, not malicious modification by someone controlling the trusted
+scratch directory.
 
 The live acceptance fixture must demonstrate three distinct outcomes:
 an incorrect worker write is rejected; a deliberately interrupted prepare
@@ -40,14 +54,22 @@ and commit passes with a verifier-owned evidence record.
 
 ## Important limitations
 
-PostgreSQL two-phase commit by itself does **not** provide a durable
-coordinator decision log. A coordinator crash or second-instance failure
-*after* the first COMMIT PREPARED can leave an in-doubt transaction or
-partial commit. Composer currently fails closed and destroys its disposable
-test databases rather than claiming durable recovery. That behavior is
-suitable for bounded verification only and is not authorization to use this
-protocol against a persistent or production database.
+The new record demonstrates **process-level** decision recovery only while
+both disposable database containers, their original IDs and the journal
+remain accessible. It does not establish recovery after Windows host power
+loss (file contents are flushed, but Windows directory-metadata durability
+is unproven here), Docker service crash/restart, loss of the journal,
+or a malicious journal replacement. It does not implement autonomous
+discovery and reattachment to pending journals on application startup.
+
+Once COMMIT has been recorded, the verifier will not choose rollback. If
+recovery fails, the enclosing application transaction is rejected and the
+disposable databases are destroyed; this is not a production recovery plan.
+Journal files are inside the verifier-owned temporary pipeline directory,
+which is removed on ordinary completion but can survive abrupt termination.
+Existing or production PostgreSQL databases are never targeted.
 
 There is no PostgreSQL replication, multi-host cluster, generic transaction
-routing, cross-service compensation engine, long-lived durable application
-database, or independently demonstrated recovery from coordinator crash.
+routing, cross-service compensation engine or long-lived durable application
+database. Do not infer crash-safe **production** distributed transactions
+from a bounded same-host acceptance test.

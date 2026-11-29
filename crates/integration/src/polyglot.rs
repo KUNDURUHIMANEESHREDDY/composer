@@ -439,6 +439,10 @@ pub struct ApplicationPostgresTwoPhaseContract {
     /// after independently checking that neither database committed.
     #[serde(default)]
     pub inject_failure_after_first_prepare: bool,
+    /// Resume from the persisted journal after the primary COMMIT.
+    /// The independent subprocess acceptance exercises abrupt termination.
+    #[serde(default)]
+    pub inject_interruption_after_first_commit: bool,
 }
 
 /// A single request to a reviewed component in a concurrent database batch.
@@ -696,10 +700,41 @@ impl DisposablePostgres {
         Ok(db)
     }
     fn query(&self, sql: &str) -> Result<String, PolyglotError> {
+        Self::query_named(&self.name, sql)
+    }
+    fn verify_name(name: &str) -> Result<(), PolyglotError> {
+        let suffix = name.strip_prefix("composer-postgres-").ok_or_else(|| {
+            PolyglotError::InvalidOutput("unreviewed PostgreSQL container name".into())
+        })?;
+        if suffix.len() != 32 || !suffix.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(PolyglotError::InvalidOutput(
+                "invalid PostgreSQL container identity".into(),
+            ));
+        }
+        Ok(())
+    }
+    fn container_id(name: &str) -> Result<String, PolyglotError> {
+        Self::verify_name(name)?;
+        let out = Command::new("docker")
+            .args(["inspect", "--format", "{{.Id}}", name])
+            .output()?;
+        if !out.status.success() {
+            return Err(PolyglotError::Docker(
+                "journal participant unavailable".into(),
+            ));
+        }
+        let id = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(PolyglotError::Docker("invalid journal container id".into()));
+        }
+        Ok(id)
+    }
+    fn query_named(name: &str, sql: &str) -> Result<String, PolyglotError> {
+        Self::verify_name(name)?;
         let out = Command::new("docker")
             .args([
                 "exec",
-                &self.name,
+                name,
                 "psql",
                 "-h",
                 "/tmp",
@@ -729,18 +764,28 @@ impl DisposablePostgres {
             .map_err(|_| PolyglotError::InvalidOutput("invalid PostgreSQL observer UTF-8".into()))
     }
     fn rows(&self) -> Result<serde_json::Value, PolyglotError> {
-        let observed=self.query("BEGIN READ ONLY; SELECT COALESCE(json_object_agg(key,value),'{}'::json) FROM (SELECT key,value FROM public.state ORDER BY key LIMIT 257) AS observed; COMMIT;")?;
+        Self::rows_named(&self.name)
+    }
+    fn rows_named(name: &str) -> Result<serde_json::Value, PolyglotError> {
+        let observed = Self::query_named(
+            name,
+            "BEGIN READ ONLY; SELECT COALESCE(json_object_agg(key,value),'{}'::json) FROM (SELECT key,value FROM public.state ORDER BY key LIMIT 257) AS observed; COMMIT;",
+        )?;
         serde_json::from_str(&observed).map_err(Into::into)
     }
     fn prepared_count(&self, gid: &str) -> Result<u64, PolyglotError> {
+        Self::prepared_count_named(&self.name, gid)
+    }
+    fn prepared_count_named(name: &str, gid: &str) -> Result<u64, PolyglotError> {
         if gid.len() != 32 || !gid.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(PolyglotError::InvalidOutput(
                 "invalid prepared transaction identity".into(),
             ));
         }
-        self.query(&format!(
-            "SELECT count(*) FROM pg_prepared_xacts WHERE gid='{gid}'"
-        ))?
+        Self::query_named(
+            name,
+            &format!("SELECT count(*) FROM pg_prepared_xacts WHERE gid='{gid}'"),
+        )?
         .trim()
         .parse::<u64>()
         .map_err(|_| PolyglotError::InvalidOutput("invalid prepared transaction count".into()))
@@ -769,6 +814,204 @@ impl DisposablePostgres {
         Ok(())
     }
 }
+/// A reviewer-owned commit decision. Names and transaction IDs are generated
+/// by Composer, not selected by an application. No secrets or SQL are logged.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TwoPhaseCommitDecision {
+    version: u8,
+    action: String,
+    primary_name: String,
+    secondary_name: String,
+    primary_container_id: String,
+    secondary_container_id: String,
+    primary_gid: String,
+    secondary_gid: String,
+    primary_before: i64,
+    primary_after: i64,
+    secondary_after: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TwoPhaseDecisionEnvelope {
+    decision: TwoPhaseCommitDecision,
+    sha256: String,
+}
+
+fn two_phase_decision_hash(record: &TwoPhaseCommitDecision) -> Result<String, PolyglotError> {
+    use sha2::{Digest, Sha256};
+    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(record)?)))
+}
+
+fn validate_two_phase_decision(record: &TwoPhaseCommitDecision) -> Result<(), PolyglotError> {
+    let invalid = || PolyglotError::InvalidOutput("invalid durable two-phase decision".into());
+    if record.version != 1
+        || record.action != "commit"
+        || record.primary_name == record.secondary_name
+        || record.primary_gid == record.secondary_gid
+    {
+        return Err(invalid());
+    }
+    for name in [&record.primary_name, &record.secondary_name] {
+        DisposablePostgres::verify_name(name)?;
+    }
+    for id in [
+        &record.primary_container_id,
+        &record.secondary_container_id,
+        &record.primary_gid,
+        &record.secondary_gid,
+    ] {
+        let expected = if id == &record.primary_gid || id == &record.secondary_gid {
+            32
+        } else {
+            64
+        };
+        if id.len() != expected || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(invalid());
+        }
+    }
+    if record
+        .primary_before
+        .checked_sub(record.primary_after)
+        .is_none()
+        || !(-1000000..=1000000).contains(&record.primary_after)
+        || !(-1000000..=1000000).contains(&record.secondary_after)
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// Write once, flush the file's contents, then atomically publish the decision
+/// name within the verifier-owned directory before either COMMIT PREPARED.
+/// On Unix the directory is also flushed. Windows metadata persistence across
+/// host power loss has not been independently demonstrated.
+fn record_two_phase_commit(
+    directory: &Path,
+    decision: &TwoPhaseCommitDecision,
+) -> Result<PathBuf, PolyglotError> {
+    use std::io::Write;
+    validate_two_phase_decision(decision)?;
+    fs::create_dir(directory)?;
+    let envelope = TwoPhaseDecisionEnvelope {
+        decision: decision.clone(),
+        sha256: two_phase_decision_hash(decision)?,
+    };
+    let bytes = serde_json::to_vec(&envelope)?;
+    if bytes.len() > 4096 {
+        return Err(PolyglotError::InvalidOutput(
+            "two-phase journal exceeds bound".into(),
+        ));
+    }
+    let temp = directory.join("decision.tmp");
+    let path = directory.join("decision.json");
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&temp, &path)?;
+    // Windows requires a write-capable handle for FlushFileBuffers.
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)?
+        .sync_all()?;
+    #[cfg(unix)]
+    fs::File::open(directory)?.sync_all()?;
+    Ok(path)
+}
+
+fn load_two_phase_commit(path: &Path) -> Result<TwoPhaseCommitDecision, PolyglotError> {
+    let invalid =
+        || PolyglotError::InvalidOutput("missing, unsafe or damaged two-phase decision".into());
+    if path.file_name().and_then(|n| n.to_str()) != Some("decision.json") {
+        return Err(invalid());
+    }
+    let meta = fs::symlink_metadata(path)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err(invalid());
+        }
+    }
+    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > 4096 {
+        return Err(invalid());
+    }
+    let envelope: TwoPhaseDecisionEnvelope = serde_json::from_slice(&fs::read(path)?)?;
+    validate_two_phase_decision(&envelope.decision)?;
+    if envelope.sha256 != two_phase_decision_hash(&envelope.decision)? {
+        return Err(invalid());
+    }
+    Ok(envelope.decision)
+}
+
+/// Restart-safe while both Docker participants remain available: re-read the
+/// synced decision and independently determine whether each participant is
+/// still prepared or has already committed. Replaying a completed decision
+/// is idempotent. No rollback is ever chosen after COMMIT was recorded.
+fn recover_two_phase_commit(path: &Path) -> Result<serde_json::Value, PolyglotError> {
+    let decision = load_two_phase_commit(path)?;
+    if DisposablePostgres::container_id(&decision.primary_name)? != decision.primary_container_id
+        || DisposablePostgres::container_id(&decision.secondary_name)?
+            != decision.secondary_container_id
+    {
+        return Err(PolyglotError::InvalidOutput(
+            "journal participant identity mismatch".into(),
+        ));
+    }
+    let mut commits_replayed = 0usize;
+    let mut already_committed = 0usize;
+    let before_first = serde_json::json!({"value":decision.primary_before});
+    let after_first = serde_json::json!({"value":decision.primary_after});
+    let after_second = serde_json::json!({"value":decision.secondary_after});
+    for (name, gid, before, after) in [
+        (
+            &decision.primary_name,
+            &decision.primary_gid,
+            &before_first,
+            &after_first,
+        ),
+        (
+            &decision.secondary_name,
+            &decision.secondary_gid,
+            &serde_json::json!({}),
+            &after_second,
+        ),
+    ] {
+        let prepared = DisposablePostgres::prepared_count_named(name, gid)?;
+        let rows = DisposablePostgres::rows_named(name)?;
+        if prepared == 1 && rows == *before {
+            DisposablePostgres::query_named(name, &format!("COMMIT PREPARED '{gid}'"))?;
+            commits_replayed += 1;
+        } else if prepared == 0 && rows == *after {
+            already_committed += 1;
+        } else {
+            return Err(PolyglotError::InvalidOutput(
+                "database state disagrees with durable commit decision".into(),
+            ));
+        }
+        if DisposablePostgres::prepared_count_named(name, gid)? != 0
+            || DisposablePostgres::rows_named(name)? != *after
+        {
+            return Err(PolyglotError::InvalidOutput(
+                "post-recovery participant state is not independently verified".into(),
+            ));
+        }
+    }
+    Ok(serde_json::json!({
+        "journal_version":1,"journal_sha256":two_phase_decision_hash(&decision)?,
+        "participants_verified":2,"commits_replayed":commits_replayed,
+        "already_committed":already_committed,
+        "idempotent_replay_supported":true,
+        "scope":"same-host verifier-owned PostgreSQL 2PC; participants must remain live"
+    }))
+}
+
 /// Verifier-owned, bounded two-phase protocol on two *different* PostgreSQL
 /// instances. This is not crash-safe distributed transaction management:
 /// no durable coordinator log or recovery of an in-doubt commit exists.
@@ -777,6 +1020,7 @@ fn verify_two_postgres(
     network: &PrivateServiceNetwork,
     initial: &ApplicationPostgresContract,
     contract: &ApplicationPostgresTwoPhaseContract,
+    journal_root: &Path,
 ) -> Result<serde_json::Value, PolyglotError> {
     let secondary =
         DisposablePostgres::start_as(&contract.second_image_id, network, "composer-db-secondary")?;
@@ -791,16 +1035,15 @@ fn verify_two_postgres(
     }
     let gid_primary = Uuid::new_v4().simple().to_string();
     let gid_secondary = Uuid::new_v4().simple().to_string();
-    let mut prepared_primary = false;
-    let mut prepared_secondary = false;
-    let mut committed_primary = false;
-    let mut committed_secondary = false;
+    let mut primary_prepared = false;
+    let mut secondary_prepared = false;
+    let mut commit_decided = false;
     let result = (|| {
         primary.query(&format!(
             "BEGIN; INSERT INTO public.state(key,value) VALUES ('value',{}) ON CONFLICT(key) DO UPDATE SET value=state.value+excluded.value; PREPARE TRANSACTION '{gid_primary}';",
             contract.first_delta
         ))?;
-        prepared_primary = true;
+        primary_prepared = true;
         if primary.prepared_count(&gid_primary)? != 1
             || primary.rows()? != original_primary
             || secondary.rows()? != original_secondary
@@ -811,7 +1054,7 @@ fn verify_two_postgres(
         }
         if contract.inject_failure_after_first_prepare {
             primary.query(&format!("ROLLBACK PREPARED '{gid_primary}'"))?;
-            prepared_primary = false;
+            primary_prepared = false;
             if primary.prepared_count(&gid_primary)? != 0
                 || primary.rows()? != original_primary
                 || secondary.rows()? != original_secondary
@@ -820,16 +1063,16 @@ fn verify_two_postgres(
                     "injected failure did not leave both databases unchanged".into(),
                 ));
             }
-            return Err(PolyglotError::OutputMismatch {
-                capability_id: "application-two-postgres".into(), case_index: 1,
-                reason: "injected second-prepare failure; independent checks verified rollback on both databases".into(),
+            return Err(PolyglotError::OutputMismatch{
+                capability_id:"application-two-postgres".into(),case_index:1,
+                reason:"injected second-prepare failure; independent checks verified rollback on both databases".into(),
             });
         }
         secondary.query(&format!(
             "BEGIN; INSERT INTO public.state(key,value) VALUES ('value',{}); PREPARE TRANSACTION '{gid_secondary}';",
             contract.second_delta
         ))?;
-        prepared_secondary = true;
+        secondary_prepared = true;
         if primary.prepared_count(&gid_primary)? != 1
             || secondary.prepared_count(&gid_secondary)? != 1
             || primary.rows()? != original_primary
@@ -839,12 +1082,42 @@ fn verify_two_postgres(
                 "two prepared transactions failed independent isolation checks".into(),
             ));
         }
+        // The durable decision MUST precede either participant COMMIT.
+        let decision = TwoPhaseCommitDecision {
+            version: 1,
+            action: "commit".into(),
+            primary_name: primary.name.clone(),
+            secondary_name: secondary.name.clone(),
+            primary_container_id: DisposablePostgres::container_id(&primary.name)?,
+            secondary_container_id: DisposablePostgres::container_id(&secondary.name)?,
+            primary_gid: gid_primary.clone(),
+            secondary_gid: gid_secondary.clone(),
+            primary_before: *initial.expected_rows.get("value").ok_or_else(|| {
+                PolyglotError::InvalidOutput("missing primary initial row".into())
+            })?,
+            primary_after: contract.expected_first,
+            secondary_after: contract.expected_second,
+        };
+        let journal = record_two_phase_commit(journal_root, &decision)?;
+        commit_decided = true;
         primary.query(&format!("COMMIT PREPARED '{gid_primary}'"))?;
-        prepared_primary = false;
-        committed_primary = true;
-        secondary.query(&format!("COMMIT PREPARED '{gid_secondary}'"))?;
-        prepared_secondary = false;
-        committed_secondary = true;
+        primary_prepared = false;
+        // Normal progress directly commits the second participant. Injected
+        // interruption deliberately skips that step, so only journal replay
+        // can finish the second transaction. Fresh-process recovery is also
+        // exercised in a separate subprocess acceptance test.
+        if !contract.inject_interruption_after_first_commit {
+            secondary.query(&format!("COMMIT PREPARED '{gid_secondary}'"))?;
+            secondary_prepared = false;
+        }
+        let recovery = recover_two_phase_commit(&journal)?;
+        secondary_prepared = false;
+        let again = recover_two_phase_commit(&journal)?;
+        if again["commits_replayed"] != 0 || again["already_committed"] != 2 {
+            return Err(PolyglotError::InvalidOutput(
+                "two-phase recovery is not idempotent".into(),
+            ));
+        }
         if primary.rows()? != serde_json::json!({"value":contract.expected_first})
             || secondary.rows()? != serde_json::json!({"value":contract.expected_second})
             || primary.prepared_count(&gid_primary)? != 0
@@ -858,22 +1131,25 @@ fn verify_two_postgres(
             });
         }
         Ok(serde_json::json!({
-            "instances":2, "transactions_prepared":2, "transactions_committed":2,
-            "initial_database_observations":2, "final_database_observations":2,
-            "scope":"verifier-owned bounded 2PC; no crash-safe decision log or in-doubt commit recovery"
+            "instances":2,"transactions_prepared":2,"transactions_committed":2,
+            "initial_database_observations":2,"final_database_observations":2,
+            "durable_commit_decision_synced":true,
+            "recovery_after_first_commit":contract.inject_interruption_after_first_commit,
+            "recovery":recovery,"idempotent_replay":again,
+            "scope":"same-host verifier-owned 2PC with synced journal replay; no autonomous cleanup/recovery discovery"
         }))
     })();
-    if result.is_err() {
-        // Roll back any still-pending PREPARE. If a COMMIT already happened,
-        // this cannot restore distributed atomicity; fail publication and
-        // destroy both disposable instances rather than claim recovery.
-        if prepared_primary && !committed_primary {
+    if result.is_err() && !commit_decided {
+        // Before the durable COMMIT decision, rollback is always safe.
+        if primary_prepared {
             let _ = primary.query(&format!("ROLLBACK PREPARED '{gid_primary}'"));
         }
-        if prepared_secondary && !committed_secondary {
+        if secondary_prepared {
             let _ = secondary.query(&format!("ROLLBACK PREPARED '{gid_secondary}'"));
         }
     }
+    // After recording COMMIT, never choose rollback: fail publication and
+    // destroy only the disposable test participants if recovery fails.
     if result.is_ok() {
         secondary.remove()?;
     }
@@ -996,7 +1272,9 @@ pub fn validate_application_state_traces(
                             "two-phase transactions require an independent initial value",
                         ));
                     };
-                    if pg.expected_rows.len() != 1
+                    if (pair.inject_failure_after_first_prepare
+                        && pair.inject_interruption_after_first_commit)
+                        || pg.expected_rows.len() != 1
                         || !(-1000000..=1000000).contains(&pair.first_delta)
                         || !(-1000000..=1000000).contains(&pair.second_delta)
                         || start.checked_add(pair.first_delta) != Some(pair.expected_first)
@@ -1475,7 +1753,15 @@ with sqlite3.connect('file:/state/state.sqlite?mode=ro&immutable=1', uri=True) a
                             let network = private_network
                                 .as_ref()
                                 .ok_or_else(|| invalid("missing private two-phase network"))?;
-                            let proof = verify_two_postgres(&database, network, contract, pair)?;
+                            let journal_dir = scratch
+                                .join(format!("trace-{}-two-phase-decision", trace_index + 1));
+                            let proof = verify_two_postgres(
+                                &database,
+                                network,
+                                contract,
+                                pair,
+                                &journal_dir,
+                            )?;
                             postgres_pair_proofs.push(proof);
                             postgres_pair_checks_passed += 1;
                         }
@@ -2400,6 +2686,160 @@ fn read_bounded(path: &Path, limit: usize) -> String {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "requires Docker with the immutable local PostgreSQL 16 image"]
+    fn live_two_postgres_coordinator_process_restart() {
+        use super::*;
+        let journal_path = std::env::var_os("COMPOSER_TEST_2PC_DECISION");
+        if let Some(path) = journal_path {
+            let path = PathBuf::from(path);
+            match std::env::var("COMPOSER_TEST_2PC_PHASE").as_deref() {
+                Ok("commit-primary-then-exit") => {
+                    let decision = load_two_phase_commit(&path).unwrap();
+                    assert_eq!(
+                        DisposablePostgres::container_id(&decision.primary_name).unwrap(),
+                        decision.primary_container_id
+                    );
+                    DisposablePostgres::query_named(
+                        &decision.primary_name,
+                        &format!("COMMIT PREPARED '{}'", decision.primary_gid),
+                    )
+                    .unwrap();
+                    // This subprocess is the short-lived coordinator, not
+                    // either PostgreSQL server or the supervising test runner.
+                    std::process::exit(73);
+                }
+                Ok("recover-in-fresh-process") => {
+                    let evidence = recover_two_phase_commit(&path).unwrap();
+                    assert_eq!(evidence["participants_verified"], 2);
+                    println!("recovery evidence: {evidence}");
+                    return;
+                }
+                _ => panic!("unknown test coordinator phase"),
+            }
+        }
+        let image = std::env::var("COMPOSER_POSTGRES_IMAGE_ID")
+            .expect("immutable local PostgreSQL 16 image ID required");
+        validate_image_id(&image).unwrap();
+        verify_local_image_id(&image).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        // Repeat against separate fresh instances and decisions; no state
+        // or credentials are inherited from the previous trial.
+        for trial in 0..2 {
+            let network = PrivateServiceNetwork::create().unwrap();
+            let primary = DisposablePostgres::start(&image, &network).unwrap();
+            let secondary =
+                DisposablePostgres::start_as(&image, &network, "composer-db-secondary").unwrap();
+            let parent = std::env::temp_dir().join(format!(
+                "composer-two-phase-restart-{}-{}-{}",
+                std::process::id(),
+                trial,
+                Uuid::new_v4().simple()
+            ));
+            primary
+                .query("INSERT INTO public.state VALUES ('value',2)")
+                .unwrap();
+            let gid_first = Uuid::new_v4().simple().to_string();
+            let gid_second = Uuid::new_v4().simple().to_string();
+            primary.query(&format!(
+                "BEGIN; UPDATE public.state SET value=value+3 WHERE key='value'; PREPARE TRANSACTION '{gid_first}'"
+            )).unwrap();
+            secondary.query(&format!(
+                "BEGIN; INSERT INTO public.state VALUES ('value',7); PREPARE TRANSACTION '{gid_second}'"
+            )).unwrap();
+            assert_eq!(primary.prepared_count(&gid_first).unwrap(), 1);
+            assert_eq!(secondary.prepared_count(&gid_second).unwrap(), 1);
+            assert_eq!(primary.rows().unwrap(), serde_json::json!({"value":2}));
+            assert_eq!(secondary.rows().unwrap(), serde_json::json!({}));
+            let decision = TwoPhaseCommitDecision {
+                version: 1,
+                action: "commit".into(),
+                primary_name: primary.name.clone(),
+                secondary_name: secondary.name.clone(),
+                primary_container_id: DisposablePostgres::container_id(&primary.name).unwrap(),
+                secondary_container_id: DisposablePostgres::container_id(&secondary.name).unwrap(),
+                primary_gid: gid_first.clone(),
+                secondary_gid: gid_second.clone(),
+                primary_before: 2,
+                primary_after: 5,
+                secondary_after: 7,
+            };
+            let path = record_two_phase_commit(&parent, &decision).unwrap();
+            // Accidental journal corruption must fail before touching either
+            // participant. The integrity hash is not a MAC against an attacker.
+            let bad_dir = parent.join("corrupt");
+            fs::create_dir(&bad_dir).unwrap();
+            let bad_path = bad_dir.join("decision.json");
+            let data = String::from_utf8(fs::read(&path).unwrap()).unwrap();
+            assert!(data.contains("\"primary_after\":5"));
+            fs::write(
+                &bad_path,
+                data.replace("\"primary_after\":5", "\"primary_after\":6"),
+            )
+            .unwrap();
+            assert!(recover_two_phase_commit(&bad_path).is_err());
+            assert_eq!(primary.prepared_count(&gid_first).unwrap(), 1);
+            assert_eq!(secondary.prepared_count(&gid_second).unwrap(), 1);
+            let child = |phase: &str| -> std::process::Output {
+                Command::new(&exe)
+                    .args([
+                        "--exact",
+                        "polyglot::tests::live_two_postgres_coordinator_process_restart",
+                        "--ignored",
+                        "--nocapture",
+                    ])
+                    .env("COMPOSER_TEST_2PC_DECISION", &path)
+                    .env("COMPOSER_TEST_2PC_PHASE", phase)
+                    .output()
+                    .unwrap()
+            };
+            let crashed = child("commit-primary-then-exit");
+            assert_eq!(
+                crashed.status.code(),
+                Some(73),
+                "coordinator child did not exit as injected: {} {}",
+                String::from_utf8_lossy(&crashed.stdout),
+                String::from_utf8_lossy(&crashed.stderr)
+            );
+            // The aborted coordinator left one committed and one prepared;
+            // neither database is reset and no other process is terminated.
+            assert_eq!(primary.prepared_count(&gid_first).unwrap(), 0);
+            assert_eq!(primary.rows().unwrap(), serde_json::json!({"value":5}));
+            assert_eq!(secondary.prepared_count(&gid_second).unwrap(), 1);
+            assert_eq!(secondary.rows().unwrap(), serde_json::json!({}));
+            let recovered = child("recover-in-fresh-process");
+            assert!(
+                recovered.status.success(),
+                "{} {}",
+                String::from_utf8_lossy(&recovered.stdout),
+                String::from_utf8_lossy(&recovered.stderr)
+            );
+            assert_eq!(primary.rows().unwrap(), serde_json::json!({"value":5}));
+            assert_eq!(secondary.rows().unwrap(), serde_json::json!({"value":7}));
+            assert_eq!(primary.prepared_count(&gid_first).unwrap(), 0);
+            assert_eq!(secondary.prepared_count(&gid_second).unwrap(), 0);
+            let replay = child("recover-in-fresh-process");
+            assert!(
+                replay.status.success(),
+                "{} {}",
+                String::from_utf8_lossy(&replay.stdout),
+                String::from_utf8_lossy(&replay.stderr)
+            );
+            assert!(
+                String::from_utf8_lossy(&replay.stdout).contains("\"already_committed\":2"),
+                "idempotence evidence missing: {}",
+                String::from_utf8_lossy(&replay.stdout)
+            );
+            secondary.remove().unwrap();
+            primary.remove().unwrap();
+            network.remove().unwrap();
+            fs::remove_dir_all(parent).unwrap();
+            println!(
+                "trial {trial}: child exited 73; new process recovered two PostgreSQL instances; repeat replay idempotent"
+            );
+        }
+    }
+
     #[test]
     #[ignore = "requires Docker and an exact local Python image ID"]
     fn live_private_service_bridge_isolates_independent_canaries() {
