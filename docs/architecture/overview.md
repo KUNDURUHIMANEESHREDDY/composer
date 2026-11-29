@@ -47,7 +47,7 @@ The initial `ProjectSpec` contains:
 
 Capability IDs use lowercase kebab-case and are unique within a specification. Preferred languages are preferences, not hard restrictions.
 
-The current API validates specifications only. Persistence and autonomous execution are deliberately not implied yet.
+The core now also expands a bounded high-level requirement into a deterministic application architecture DAG and can replan that DAG from recorded failures. This control-plane planning does not imply that every decision has been implemented; concrete source changes still require Composer's independently verified composition and execution paths.
 
 ## Planned composition workflow
 
@@ -67,7 +67,7 @@ Specification
   -> Provenance-backed delivery
 ```
 
-The current implementation reaches capsule verification, advisory compatibility planning, and non-destructive staging. This is not yet source-level integration: adapter code is not generated, target source is not rewritten, packages are not installed, and no repository build or test commands are executed. Sandboxed integration, verification, and bounded repair remain future work.
+The implementation now includes verified Rust integration/recovery paths, reviewed cross-language JSON process composition, and application-level architecture/repair planning. Those capabilities remain fail-closed and evidence-scoped: an architecture plan is not a built application, cross-language process composition is not arbitrary FFI generation, and only the concrete integration paths that pass their independent verification gates may publish artifacts.
 
 ## Source of truth
 

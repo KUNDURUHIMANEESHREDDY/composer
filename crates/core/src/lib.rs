@@ -1,7 +1,15 @@
 //! Shared domain types and deterministic validation for Software Composer.
 
+mod architecture;
 mod specification;
 
+pub use architecture::{
+    ApplicationArchetype, ArchitectureDecision, ArchitectureError, ArchitectureFailureReport,
+    ArchitecturePlan, ArchitectureRepair, ArchitectureRisk, ArchitectureStatus,
+    ArchitectureSummary, DecisionCategory, DecisionRisk, DecisionStatus, ExecutionWave,
+    FailureClass, FailureObservation, RepairAction, RepairStrategy, SubsystemPlan,
+    compile_architecture, repair_architecture,
+};
 pub use specification::{
     CapabilityPriority, CapabilityRequirement, ProjectConstraints, ProjectSpec, SpecValidationError,
 };

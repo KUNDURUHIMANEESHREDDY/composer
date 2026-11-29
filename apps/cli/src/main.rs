@@ -4,7 +4,10 @@ mod external_discovery;
 use std::{error::Error, fs, net::SocketAddr, path::PathBuf};
 
 use clap::{Parser, Subcommand};
-use composer_core::ProjectSpec;
+use composer_core::{
+    ArchitectureFailureReport, ArchitecturePlan, ProjectSpec, compile_architecture,
+    repair_architecture,
+};
 use composer_integration::{
     BatchRustOptions, ContractBatchOptions, ContractDrivenOptions, ExternalDiscoveryOptions,
     IntegrationOptions, RustWiringOptions, UpstreamCrateOptions, UpstreamGitOptions,
@@ -35,6 +38,26 @@ enum Command {
     ValidateSpec {
         /// Path to a project specification JSON file.
         path: PathBuf,
+    },
+    /// Expand a high-level application requirement into a dependency-ordered architecture DAG.
+    Architect {
+        /// High-level application requirement, for example: "build a browser with an autonomous agent".
+        requirement: String,
+        /// New JSON architecture plan. Existing files are never overwritten.
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Replan an architecture after recorded implementation, verification or runtime failures.
+    RepairArchitecture {
+        /// Architecture JSON previously produced by `composer architect`.
+        #[arg(long)]
+        plan: PathBuf,
+        /// JSON failure report containing failed decision IDs, classes and evidence.
+        #[arg(long)]
+        failures: PathBuf,
+        /// New JSON repair result. Existing files are never overwritten.
+        #[arg(long)]
+        output: PathBuf,
     },
     /// Clone and inspect a public GitHub repository without running its code.
     Inspect {
@@ -464,6 +487,34 @@ fn main() -> Result<(), Box<dyn Error>> {
     outcome.map_err(Into::into)
 }
 
+fn read_bounded_regular(path: &PathBuf, max_bytes: u64) -> Result<Vec<u8>, Box<dyn Error>> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() || metadata.len() > max_bytes {
+        return Err(format!(
+            "{} must be a regular non-symlink file no larger than {} bytes",
+            path.display(),
+            max_bytes
+        )
+        .into());
+    }
+    let mut bytes = fs::read(path)?;
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        bytes.drain(..3);
+    }
+    Ok(bytes)
+}
+
+fn write_new_file(path: &PathBuf, bytes: &[u8]) -> Result<(), Box<dyn Error>> {
+    use std::io::Write;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(())
+}
+
 #[tokio::main]
 async fn run_cli() -> Result<(), Box<dyn Error>> {
     match Cli::parse().command {
@@ -474,6 +525,45 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
 
             println!("Project specification is valid: {}", spec.name);
             println!("{}", serde_json::to_string_pretty(&spec)?);
+        }
+        Command::Architect {
+            requirement,
+            output,
+        } => {
+            let plan = compile_architecture(&requirement)?;
+            let bytes = serde_json::to_vec_pretty(&plan)?;
+            if bytes.len() > 8 * 1024 * 1024 {
+                return Err("generated architecture plan exceeds 8 MiB".into());
+            }
+            write_new_file(&output, &bytes)?;
+            println!(
+                "Architecture written to {}\n{}",
+                output.display(),
+                serde_json::to_string_pretty(&plan.summary)?
+            );
+        }
+        Command::RepairArchitecture {
+            plan,
+            failures,
+            output,
+        } => {
+            let plan_bytes = read_bounded_regular(&plan, 8 * 1024 * 1024)?;
+            let failure_bytes = read_bounded_regular(&failures, 512 * 1024)?;
+            let plan: ArchitecturePlan = serde_json::from_slice(&plan_bytes)?;
+            let report: ArchitectureFailureReport = serde_json::from_slice(&failure_bytes)?;
+            let repair = repair_architecture(&plan, &report)?;
+            let bytes = serde_json::to_vec_pretty(&repair)?;
+            if bytes.len() > 12 * 1024 * 1024 {
+                return Err("generated repair result exceeds 12 MiB".into());
+            }
+            write_new_file(&output, &bytes)?;
+            println!(
+                "Architecture repair written to {}\nrevision={} actions={} decisions={}",
+                output.display(),
+                repair.revision,
+                repair.actions.len(),
+                repair.revised_plan.summary.decision_count
+            );
         }
         Command::Inspect {
             repository_url,
@@ -919,4 +1009,75 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod architecture_cli_tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_path(name: &str) -> PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "composer-cli-{name}-{}-{nonce}.json",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn architecture_commands_parse_from_the_main_cli() {
+        let cli = Cli::try_parse_from([
+            "composer",
+            "architect",
+            "build a browser with an autonomous agent",
+            "--output",
+            "architecture.json",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::Architect {
+                requirement,
+                output,
+            } => {
+                assert_eq!(requirement, "build a browser with an autonomous agent");
+                assert_eq!(output, PathBuf::from("architecture.json"));
+            }
+            _ => panic!("wrong command"),
+        }
+
+        let cli = Cli::try_parse_from([
+            "composer",
+            "repair-architecture",
+            "--plan",
+            "architecture.json",
+            "--failures",
+            "failures.json",
+            "--output",
+            "repair.json",
+        ])
+        .unwrap();
+        assert!(matches!(cli.command, Command::RepairArchitecture { .. }));
+    }
+
+    #[test]
+    fn bounded_reader_accepts_windows_utf8_bom_and_writer_never_overwrites() {
+        let input = temp_path("bom-input");
+        let output = temp_path("create-new-output");
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(br#"{"ok":true}"#);
+        fs::write(&input, bytes).unwrap();
+
+        let read = read_bounded_regular(&input, 1024).unwrap();
+        assert_eq!(read, br#"{"ok":true}"#);
+
+        write_new_file(&output, b"first").unwrap();
+        assert!(write_new_file(&output, b"second").is_err());
+        assert_eq!(fs::read(&output).unwrap(), b"first");
+
+        let _ = fs::remove_file(input);
+        let _ = fs::remove_file(output);
+    }
 }
