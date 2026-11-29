@@ -261,3 +261,131 @@ pub(crate) fn rank(
         report,
     ))
 }
+
+#[cfg(test)]
+mod replay_tests {
+    use super::*;
+    use serde::Deserialize;
+    use std::{collections::BTreeMap, fs, path::PathBuf};
+
+    #[derive(Debug, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct ReplayCase {
+        signature: String,
+        query: String,
+        expected_package: String,
+        expected_symbol: String,
+        domain: String,
+        split: String,
+    }
+
+    #[test]
+    #[ignore = "requires explicit local semantic model, reviewed inventory, registry cache and replay cases"]
+    fn semantic_rank_replay_from_env() {
+        let model = PathBuf::from(
+            std::env::var_os("COMPOSER_SEMANTIC_EVAL_MODEL").expect("COMPOSER_SEMANTIC_EVAL_MODEL"),
+        );
+        let registry = PathBuf::from(
+            std::env::var_os("COMPOSER_SEMANTIC_EVAL_REGISTRY")
+                .expect("COMPOSER_SEMANTIC_EVAL_REGISTRY"),
+        );
+        let inventory_path = PathBuf::from(
+            std::env::var_os("COMPOSER_SEMANTIC_EVAL_INVENTORY")
+                .expect("COMPOSER_SEMANTIC_EVAL_INVENTORY"),
+        );
+        let cases_path = PathBuf::from(
+            std::env::var_os("COMPOSER_SEMANTIC_EVAL_CASES").expect("COMPOSER_SEMANTIC_EVAL_CASES"),
+        );
+        let source_context =
+            std::env::var("COMPOSER_SEMANTIC_EVAL_SOURCE_CONTEXT").as_deref() == Ok("1");
+        let inventory: ReviewedApiInventory =
+            serde_json::from_slice(&fs::read(inventory_path).unwrap()).unwrap();
+        let cases: Vec<ReplayCase> =
+            serde_json::from_slice(&fs::read(cases_path).unwrap()).unwrap();
+        assert!(
+            (1..=64).contains(&cases.len()),
+            "semantic replay requires 1-64 cases"
+        );
+
+        let mut top1 = 0usize;
+        let mut rows = Vec::new();
+        let mut domain_counts = BTreeMap::<String, (usize, usize)>::new();
+        let mut split_counts = BTreeMap::<String, (usize, usize)>::new();
+
+        for case in cases {
+            let (_, ranking) = rank(
+                &case.query,
+                Some(&case.signature),
+                "scalar",
+                &model,
+                None,
+                source_context,
+                &registry,
+                &inventory,
+                &[],
+            )
+            .unwrap();
+            assert!(!ranking.is_empty(), "empty ranking for {}", case.query);
+            let expected_rank = ranking
+                .iter()
+                .position(|row| {
+                    row.package == case.expected_package && row.symbol == case.expected_symbol
+                })
+                .map(|index| index + 1)
+                .expect("expected reviewed candidate absent from ranking");
+            let passed = expected_rank == 1;
+            top1 += usize::from(passed);
+
+            for (key, counts) in [
+                (&case.domain, &mut domain_counts),
+                (&case.split, &mut split_counts),
+            ] {
+                let entry = counts.entry(key.clone()).or_default();
+                entry.0 += usize::from(passed);
+                entry.1 += 1;
+            }
+
+            rows.push(serde_json::json!({
+                "query": case.query,
+                "expected_package": case.expected_package,
+                "expected_symbol": case.expected_symbol,
+                "domain": case.domain,
+                "split": case.split,
+                "rank": expected_rank,
+                "top": {
+                    "package": ranking[0].package,
+                    "symbol": ranking[0].symbol,
+                    "score": ranking[0].score,
+                },
+                "ranking": ranking,
+            }));
+        }
+
+        let summarize = |counts: BTreeMap<String, (usize, usize)>| {
+            counts
+                .into_iter()
+                .map(|(name, (passed, total))| {
+                    (
+                        name,
+                        serde_json::json!({
+                            "top1": passed,
+                            "total": total,
+                        }),
+                    )
+                })
+                .collect::<BTreeMap<_, _>>()
+        };
+        println!(
+            "SEMANTIC_REPLAY_EVIDENCE {}",
+            serde_json::json!({
+                "model": model,
+                "source_context": source_context,
+                "top1": top1,
+                "total": rows.len(),
+                "domains": summarize(domain_counts),
+                "splits": summarize(split_counts),
+                "rows": rows,
+            })
+        );
+    }
+}
