@@ -46,7 +46,41 @@ struct CatalogProposal {
     uncertainties: Vec<String>,
 }
 
-fn typed_catalog(
+const UNARY: [(&str, &str); 7] = [
+    ("neg", "arithmetic negation"),
+    ("not", "boolean negation"),
+    ("length", "count Unicode scalar values or list elements"),
+    ("ascii_lower", "ASCII lowercase"),
+    ("reverse", "reverse order"),
+    ("sum", "sum integer list elements"),
+    (
+        "sort",
+        "sort signed integers ascending retaining duplicates",
+    ),
+];
+const BINARY: [(&str, &str); 16] = [
+    ("add", "add"),
+    ("sub", "subtract second from first"),
+    ("mul", "multiply"),
+    ("div", "divide first by second truncating toward zero"),
+    ("rem", "signed remainder"),
+    ("eq", "equal"),
+    ("ne", "not equal"),
+    ("lt", "first less than second"),
+    ("le", "first less than or equal to second"),
+    ("gt", "first greater than second"),
+    ("ge", "first greater than or equal to second"),
+    ("and", "boolean and"),
+    ("or", "boolean or"),
+    ("contains", "first contains second"),
+    ("concat", "concatenate first followed by second"),
+    (
+        "push",
+        "append second integer to end of first list retaining order and duplicates",
+    ),
+];
+
+pub(crate) fn typed_catalog(
     params: &[crate::reference_contract::Type],
     output: crate::reference_contract::Type,
     composed: bool,
@@ -67,39 +101,8 @@ fn typed_catalog(
         Ok(())
     };
     let input = |i| json!({"kind":"input","index":i});
-    let unary = [
-        ("neg", "arithmetic negation"),
-        ("not", "boolean negation"),
-        ("length", "count Unicode scalar values or list elements"),
-        ("ascii_lower", "ASCII lowercase"),
-        ("reverse", "reverse order"),
-        ("sum", "sum integer list elements"),
-        (
-            "sort",
-            "sort signed integers ascending retaining duplicates",
-        ),
-    ];
-    let binary = [
-        ("add", "add"),
-        ("sub", "subtract second from first"),
-        ("mul", "multiply"),
-        ("div", "divide first by second truncating toward zero"),
-        ("rem", "signed remainder"),
-        ("eq", "equal"),
-        ("ne", "not equal"),
-        ("lt", "first less than second"),
-        ("le", "first less than or equal to second"),
-        ("gt", "first greater than second"),
-        ("ge", "first greater than or equal to second"),
-        ("and", "boolean and"),
-        ("or", "boolean or"),
-        ("contains", "first contains second"),
-        ("concat", "concatenate first followed by second"),
-        (
-            "push",
-            "append second integer to end of first list retaining order and duplicates",
-        ),
-    ];
+    let unary = UNARY;
+    let binary = BINARY;
     for i in 0..params.len() {
         add(format!("return input {i} unchanged"), input(i))?;
         for (op, desc) in unary {
@@ -192,6 +195,98 @@ fn typed_catalog(
     Ok(candidates)
 }
 
+/// Three-operation chains extend the two-operation grammar with one more
+/// unary/binary operation or Boolean guard. Calibration is mandatory to
+/// avoid presenting thousands of expressions to a local model.
+fn deep_catalog(
+    params: &[crate::reference_contract::Type],
+    output: crate::reference_contract::Type,
+    stateful: bool,
+) -> Result<Vec<Value>, String> {
+    use crate::reference_contract::Type;
+    fn ops(e: &Value) -> usize {
+        match e["kind"].as_str() {
+            Some("unary") => 1 + ops(&e["value"]),
+            Some("binary") => 1 + ops(&e["left"]) + ops(&e["right"]),
+            Some("if") => 1 + ops(&e["condition"]) + ops(&e["then_value"]) + ops(&e["else_value"]),
+            _ => 0,
+        }
+    }
+    let mut seeds = Vec::new();
+    let mut candidates = Vec::new();
+    for t in [Type::Integer, Type::Boolean, Type::Text, Type::List] {
+        let base = match typed_catalog(params, t, true, stateful) {
+            Ok(base) => base,
+            // Empty type strata have no eligible expressions; other errors
+            // (including oversize strata) fail closed.
+            Err(e) if e.starts_with("typed catalog requires 1-96") => continue,
+            Err(e) => return Err(e),
+        };
+        for c in base {
+            if ops(&c["expression"]) == 2 {
+                seeds.push(c.clone());
+            }
+            if t == output {
+                candidates.push(c);
+            }
+        }
+    }
+    let mut seen = candidates
+        .iter()
+        .map(|c| c["expression"].to_string())
+        .collect::<BTreeSet<_>>();
+    let mut add = |description: String, expression: Value| -> Result<(), String> {
+        let node: Expr = serde_json::from_value(expression.clone())
+            .map_err(|_| "internal deep expression invalid")?;
+        if expression_type(&node, params, 0, &mut 0).ok() == Some(output)
+            && seen.insert(expression.to_string())
+        {
+            if candidates.len() >= 4096 {
+                return Err("deep catalog exceeds 4096 candidates".into());
+            }
+            candidates.push(json!({"id":format!("c{}",candidates.len()),"behavior":description,"expression":expression}));
+        }
+        Ok(())
+    };
+    for seed in seeds {
+        let e = &seed["expression"];
+        let desc = seed["behavior"].as_str().ok_or("invalid deep seed")?;
+        let input = |i| json!({"kind":"input","index":i});
+        for (op, _) in UNARY {
+            add(
+                format!("{op}({desc})"),
+                json!({"kind":"unary","op":op,"value":e}),
+            )?;
+        }
+        for j in 0..params.len() {
+            for (op, _) in BINARY {
+                add(
+                    format!("{op}(({desc}), input {j})"),
+                    json!({"kind":"binary","op":op,"left":e,"right":input(j)}),
+                )?;
+                add(
+                    format!("{op}(input {j}, ({desc}))"),
+                    json!({"kind":"binary","op":op,"left":input(j),"right":e}),
+                )?;
+            }
+            if stateful && j > 0 && params[j] == Type::Boolean {
+                add(
+                    format!("if input {j} is true: {desc}; otherwise preserve input 0"),
+                    json!({"kind":"if","condition":input(j),"then_value":e,"else_value":input(0)}),
+                )?;
+                add(
+                    format!("if input {j} is false: {desc}; otherwise preserve input 0"),
+                    json!({"kind":"if","condition":input(j),"then_value":input(0),"else_value":e}),
+                )?;
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return Err("deep catalog has no type-compatible expressions".into());
+    }
+    Ok(candidates)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Evidence {
@@ -248,19 +343,19 @@ pub fn extract_reference_spec(
     model: &dyn CompositionModel,
     evidence: &[u8],
 ) -> Result<ExtractedSpecification, String> {
-    extract_inner(model, evidence, false, false, None)
+    extract_inner(model, evidence, false, false, None, false)
 }
 pub fn extract_catalog_spec(
     model: &dyn CompositionModel,
     evidence: &[u8],
 ) -> Result<ExtractedSpecification, String> {
-    extract_inner(model, evidence, true, false, None)
+    extract_inner(model, evidence, true, false, None, false)
 }
 pub fn extract_composed_spec(
     model: &dyn CompositionModel,
     evidence: &[u8],
 ) -> Result<ExtractedSpecification, String> {
-    extract_inner(model, evidence, true, true, None)
+    extract_inner(model, evidence, true, true, None, false)
 }
 fn validate_evidence(
     e: &Evidence,
@@ -378,7 +473,14 @@ pub fn extract_calibrated_spec(
     selection: &[u8],
     acceptance: &[u8],
 ) -> Result<ExtractedSpecification, String> {
-    extract_inner(model, acceptance, true, true, Some(selection))
+    extract_inner(model, acceptance, true, true, Some(selection), false)
+}
+pub fn extract_deep_spec(
+    model: &dyn CompositionModel,
+    selection: &[u8],
+    acceptance: &[u8],
+) -> Result<ExtractedSpecification, String> {
+    extract_inner(model, acceptance, true, true, Some(selection), true)
 }
 fn extract_inner(
     model: &dyn CompositionModel,
@@ -386,6 +488,7 @@ fn extract_inner(
     catalog: bool,
     composed: bool,
     selection: Option<&[u8]>,
+    deep: bool,
 ) -> Result<ExtractedSpecification, String> {
     if evidence.len() > 65536 {
         return Err("evidence exceeds byte bound".into());
@@ -432,7 +535,11 @@ fn extract_inner(
     let mut candidates_before_selection = None;
     let mut candidates_after_selection = None;
     let p: Proposal = if catalog {
-        let mut candidates = typed_catalog(&types, output_type, composed, !e.traces.is_empty())?;
+        let mut candidates = if deep {
+            deep_catalog(&types, output_type, !e.traces.is_empty())?
+        } else {
+            typed_catalog(&types, output_type, composed, !e.traces.is_empty())?
+        };
         if let Some(sample) = &calibration {
             candidates_before_selection = Some(candidates.len());
             let mut survivors = Vec::new();
@@ -448,6 +555,9 @@ fn extract_inner(
             if candidates.is_empty() {
                 return Err("no composed candidate matches the separate selection evidence".into());
             }
+        }
+        if candidates.len() > 96 {
+            return Err("selection evidence leaves more than 96 candidates; provide more discriminating independent calibration".into());
         }
         let descriptions = candidates
             .iter()
@@ -508,7 +618,9 @@ fn extract_inner(
         selection_evidence_sha256: selection.map(|b| format!("{:x}", Sha256::digest(b))),
         candidates_before_selection,
         candidates_after_selection,
-        extraction_mode: if selection.is_some() {
+        extraction_mode: if deep {
+            "deep_calibrated_catalog"
+        } else if selection.is_some() {
             "calibrated_catalog"
         } else if composed {
             "composed_catalog"
@@ -685,6 +797,49 @@ mod tests {
                 .unwrap_err()
                 .contains("rejected proposed specification")
         );
+    }
+    #[test]
+    fn deep_catalog_selects_three_operations_without_acceptance_feedback() {
+        struct Pick;
+        impl CompositionModel for Pick {
+            fn complete(&self, _: &str, input: &Value) -> Result<String, String> {
+                assert!(input.get("cases").is_none() && input.get("traces").is_none());
+                let candidates = input["candidates"].as_array().unwrap();
+                let c = candidates
+                    .iter()
+                    .find(|c| {
+                        c["behavior"]
+                            .as_str()
+                            .unwrap()
+                            .contains("reverse(sort(append")
+                    })
+                    .ok_or("missing three-operation candidate")?;
+                Ok(json!({"choice":c["id"],"uncertainties":[]}).to_string())
+            }
+        }
+        let sample = evidence(
+            "Append and sort descending",
+            "ported(Vec<i64>,i64)->Vec<i64>",
+            json!([
+            {"inputs":["[2,4,1]","3"],"expected":"[4,3,2,1]"},
+            {"inputs":["[8,1]","8"],"expected":"[8,8,1]"},
+            {"inputs":["[-4,-2]","-3"],"expected":"[-2,-3,-4]"}]),
+            json!([]),
+        );
+        let holdout = evidence(
+            "Append and sort descending",
+            "ported(Vec<i64>,i64)->Vec<i64>",
+            json!([
+            {"inputs":["[]","2"],"expected":"[2]"},
+            {"inputs":["[3,1,3]","2"],"expected":"[3,3,2,1]"},
+            {"inputs":["[0,-1]","3"],"expected":"[3,0,-1]"}]),
+            json!([]),
+        );
+        let r = extract_deep_spec(&Pick, &sample, &holdout).unwrap();
+        assert_eq!(r.extraction_mode, "deep_calibrated_catalog");
+        assert_eq!(r.cases_checked, 3);
+        assert!(!r.execution_authorized);
+        assert!(r.candidates_before_selection.unwrap() > r.candidates_after_selection.unwrap());
     }
     #[test]
     fn text_scalar_length_withheld_examples() {

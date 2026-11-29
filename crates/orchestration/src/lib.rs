@@ -7,7 +7,10 @@
 
 mod application_reference;
 mod assisted;
-pub use application_reference::{ApplicationContractDraft, derive_application_contract};
+pub use application_reference::{
+    ApplicationContractDraft, ExtractedApplicationModel, derive_application_contract,
+    extract_application_model,
+};
 mod context;
 mod contract_draft;
 pub use contract_draft::{BehavioralContractDraft, DraftExample, draft_behavioral_contract};
@@ -25,7 +28,7 @@ pub use reference_contract::{
 };
 pub use spec_extract::{
     ExtractedSpecification, extract_calibrated_spec, extract_catalog_spec, extract_composed_spec,
-    extract_reference_spec,
+    extract_deep_spec, extract_reference_spec,
 };
 
 pub use model::{

@@ -110,12 +110,26 @@ enum Command {
         /// Select from bounded nested expressions and guarded state updates.
         #[arg(long, conflicts_with = "typed_catalog")]
         composed_catalog: bool,
+        /// Extend the bounded catalog to three-operation chains; calibration required.
+        #[arg(long, requires_all = ["composed_catalog", "selection_evidence"])]
+        deep_catalog: bool,
         /// Separate selection examples; disjoint from final acceptance observations.
         #[arg(long, requires = "composed_catalog")]
         selection_evidence: Option<PathBuf>,
         /// Select from exact-type primitive expressions rather than generating a tree.
         #[arg(long)]
         typed_catalog: bool,
+        #[arg(long)]
+        evidence: PathBuf,
+        #[arg(long, value_parser = ["openai", "anthropic", "gemini", "ollama"])]
+        provider: String,
+        #[arg(long)]
+        model: String,
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Select typed application effects from natural language against withheld acceptance.
+    ExtractApplicationModel {
         #[arg(long)]
         evidence: PathBuf,
         #[arg(long, value_parser = ["openai", "anthropic", "gemini", "ollama"])]
@@ -748,6 +762,7 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
         }
         Command::ExtractReferenceSpec {
             composed_catalog,
+            deep_catalog,
             selection_evidence,
             typed_catalog,
             evidence,
@@ -757,7 +772,7 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
         } => {
             use composer_orchestration::{
                 HttpCompositionModel, ModelProvider, extract_calibrated_spec, extract_catalog_spec,
-                extract_composed_spec, extract_reference_spec,
+                extract_composed_spec, extract_deep_spec, extract_reference_spec,
             };
             if output.exists() {
                 return Err("specification output already exists".into());
@@ -773,7 +788,11 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             let model = HttpCompositionModel { provider, model };
             let report = if let Some(selection) = selection_evidence {
                 let selection = read_bounded_regular(&selection, 65536)?;
-                extract_calibrated_spec(&model, &selection, &bytes)?
+                if deep_catalog {
+                    extract_deep_spec(&model, &selection, &bytes)?
+                } else {
+                    extract_calibrated_spec(&model, &selection, &bytes)?
+                }
             } else if composed_catalog {
                 extract_composed_spec(&model, &bytes)?
             } else if typed_catalog {
@@ -790,6 +809,34 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
                 return Err("specification remains unresolved".into());
             }
         }
+        Command::ExtractApplicationModel {
+            evidence,
+            provider,
+            model,
+            output,
+        } => {
+            use composer_orchestration::{
+                HttpCompositionModel, ModelProvider, extract_application_model,
+            };
+            if output.exists() {
+                return Err("application model output already exists".into());
+            }
+            let provider = match provider.as_str() {
+                "openai" => ModelProvider::OpenAi,
+                "anthropic" => ModelProvider::Anthropic,
+                "gemini" => ModelProvider::Gemini,
+                "ollama" => ModelProvider::Ollama,
+                _ => return Err("invalid provider".into()),
+            };
+            let bytes = read_bounded_regular(&evidence, 262144)?;
+            let report =
+                extract_application_model(&HttpCompositionModel { provider, model }, &bytes)?;
+            write_new_file(&output, &serde_json::to_vec_pretty(&report)?)?;
+            println!(
+                "Application model matches caller acceptance; {} effect selections. No execution authorized.",
+                report.model_selections
+            );
+        }
         Command::DeriveApplicationContract { reference, output } => {
             if output.exists() {
                 return Err("application contract draft already exists".into());
@@ -798,9 +845,10 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             let report = composer_orchestration::derive_application_contract(&bytes)?;
             write_new_file(&output, &serde_json::to_vec_pretty(&report)?)?;
             println!(
-                "Application contract draft: {} transitions, {} concurrent calls, {} database checks. No execution authorized.",
+                "Application contract draft: {} transitions, {} concurrent calls, {} persistent requests, {} database checks. No execution authorized.",
                 report.transitions_derived,
                 report.concurrent_calls_derived,
+                report.persistent_requests_derived,
                 report.database_contracts_derived
             );
         }

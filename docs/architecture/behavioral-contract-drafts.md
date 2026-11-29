@@ -161,7 +161,70 @@ transaction isolation, scheduling, or non-additive database semantics.
 The compiler validates the resulting traces with the existing integration
 engine and returns an advisory wrapper; no runtime is launched and no
 publication is authorized. Independent contract review is still required.
-Persistent worker session synthesis is not supported by this compiler.
+Alternatively database.persistent_sessions contains two distinct routes,
+each with 2-4 requests (state, operation, optional concurrent rule selector).
+Every request has a caller-owned explicit snapshot. Derived responses include
+one-based session_count, matching the existing session protocol fixture.
+Database additions must stay within i64 for all possible interleavings;
+no database reads or inferred cross-worker dependencies are modeled.
 The live concurrent SQLite fixture compares the derived contract with its
 unchanged independently authored oracle, then tests corruption rejection
 and successful publication using the original oracle.
+
+## Deeper expression catalog
+
+Add --deep-catalog to --composed-catalog with mandatory --selection-evidence.
+This opt-in mode extends existing two-operation expressions by a unary or
+binary operation or Boolean guard, using the same typed operation vocabulary.
+It supports bounded three-operation chains, not arbitrary expression trees.
+The enumeration budget is 4096 candidates and the final selection budget is
+96 candidates/16 KiB of descriptions. Oversized pools fail closed. Disjoint
+calibration and acceptance observations remain mandatory. The live acceptance
+harness is tests/test_live_spec_deep.py.
+
+## Model-selected application effects
+
+Use extract-application-model --evidence input.json --provider ollama
+--model lfm3:1.7b --output report.json. The input supplies requirement,
+group_sizes, state_fields, rules, traces, and independently authored
+acceptance (native ApplicationStateTrace objects). Rules have the same
+route/schema as the formal application compiler, but updates, result and
+database_additions contain natural-language descriptions rather than ASTs.
+The existing typed primitive catalog supplies candidates for each effect;
+the model chooses an exact candidate ID. It receives only the requirement,
+route and field descriptions, declared input names/types and candidates.
+Neither the operation samples nor the acceptance observations enter prompts.
+Up to 24 effect selections, four typed arguments, and 16 route rules are
+supported. Unknown IDs and unresolved uncertainties fail closed. The full
+compiled state traces must match the independently supplied acceptance
+before a report is written; there is no test-guided retry. The report hashes
+the canonical serialized acceptance and includes the synthesized formal model.
+Caller-supplied layout and effect descriptions remain necessary. This is not
+unrestricted architecture inference or proof of universal behavior, and
+neither execution nor publication is authorized. The live model extraction
+fixture is tests/test_live_application_model.py; it does not deploy an app.
+
+Optional application calibration supplies a separate calibration array, with
+one entry per route (group_index, component_index, concurrent) and 3-12
+samples per route. Each sample supplies state, operation, expected_state,
+expected_result, and expected_database_additions (signed per-row deltas).
+All observations must have the declared types. Duplicate route/state/operation
+observations and overlap with final acceptance inputs are refused. The
+interpreter filters each effect's candidate pool locally using calibration;
+the model sees surviving descriptions and IDs, not raw observations. The
+original full acceptance trace is checked only after selections are complete.
+No acceptance-guided retries occur. Reports record the calibration hash and
+observation count. The calibrated warehouse replay is
+tests/test_live_application_model_calibrated.py. It uses separate calibration
+and the original failed direct-selection warehouse acceptance fixture.
+
+Calibrated application extraction requires exactly one surviving primitive
+expression per effect after canonicalizing commutative operations over raw
+input slots. If distinct expressions agree on the samples, extraction fails
+closed and requires more independently supplied calibration. This is a
+bounded ambiguity check, not semantic equivalence for arbitrary programs.
+The disambiguated warehouse harness preserves the earlier acceptance trace
+and adds a boundary trace plus a separate discriminating calibration sample.
+See tests/test_live_application_model_disambiguated.py. The earlier direct
+and insufficient-calibration benchmarks remain for failure reproduction;
+they are not acceptance gates for the stricter calibrated mode.
