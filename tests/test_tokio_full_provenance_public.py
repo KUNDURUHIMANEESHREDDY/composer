@@ -20,7 +20,9 @@ from test_pinned_public_multifile import ROOT, clone_exact
 REPO = "https://github.com/tokio-rs/tokio.git"
 SHA = "0dfdc6ac20029a0c0271626379504318d4f1c7f2"
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
-EXPECTED_LOCK_PACKAGES = 233
+# Fresh Cargo 1.100.1 resolution of the pinned Tokio commit on 2026-11-29.
+# Two isolated CARGO_HOME resolutions below must still agree byte-for-byte.
+EXPECTED_LOCK_PACKAGES = 211
 EXPECTED_LOCAL_PACKAGES = 10
 
 
