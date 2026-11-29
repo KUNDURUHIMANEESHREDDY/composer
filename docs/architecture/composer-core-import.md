@@ -36,3 +36,11 @@ Windows live validation against the actual imported discovery blueprint:
 - Repository, orchestration, and CLI unit tests: 51 passed, 1 ignored.
 
 The evidence is source-only. Claimed SPDX licenses are not independently reviewed, no native architecture decisions are automatically bound, and no application is verified. Source downloads do not yet have a hard byte or wall-clock quota; Git low-speed timeout and an attempt budget are not equivalent. Source candidate relevance and actual license content require independent checks before integration.
+
+## Assisted composition and bounded repair
+
+The existing compose-assisted command accepts --blueprint discovery.json. Its positional requirement must match the blueprint exactly. The imported, validated capability graph is used for candidate selection without another intent-generation call. Candidate bindings still come from a caller-reviewed catalog or context; imported recommendations alone are not executable bindings.
+
+Assisted execution now dispatches through execute_architecture_with_repair. When the selected typed glue search fails with an exhausted search budget, an alternative from the reviewed catalog may increase that budget once, up to the largest approved value. The target, output, API catalog, pinned archives, and independent contract must be identical. Infrastructure and policy failures do not qualify. No extra repair engine is introduced.
+
+Windows acceptance: 43 regular CLI/orchestration unit tests passed. The live Docker strsim test passed: the initial typed glue candidate failed its independent contract, the approved larger search budget recovered, a dependent repository analysis executed, and the changed-contract alternative was excluded. This is bounded repair and a real application slice, not proof of autonomous end-to-end application synthesis or arbitrary repair across all architecture decisions.

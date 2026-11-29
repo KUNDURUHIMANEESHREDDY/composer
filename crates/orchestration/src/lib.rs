@@ -28,7 +28,7 @@ pub use scheduler::{
 
 pub use assisted::{
     AssistedComposition, BindingCandidate, BindingChoice, CompositionModel, HttpCompositionModel,
-    IntentCapability, IntentProposal, ModelProvider, compose_assisted,
+    IntentCapability, IntentProposal, ModelProvider, compose_assisted, compose_imported_assisted,
 };
 
 pub use context::{BindingContext, ContractContext, SourceContext, derive_candidates};

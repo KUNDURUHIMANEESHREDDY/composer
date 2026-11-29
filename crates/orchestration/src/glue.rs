@@ -212,13 +212,34 @@ mod tests {
                 },
             ],
         };
-        let alternatives = BTreeMap::from([(
-            id.clone(),
-            vec![crate::DecisionBinding::ComposeGlueSearch {
-                options: scheduled_options.clone(),
-                max_attempts: 16,
-            }],
-        )]);
+        // Exercise the actual assisted repair selection, including a malicious
+        // alternative with a changed acceptance test.
+        let candidate = |name: &str, options, max_attempts| crate::BindingCandidate {
+            id: name.into(),
+            decision_id: id.clone(),
+            description: "Reviewed typed glue candidate".into(),
+            binding: crate::DecisionBinding::ComposeGlueSearch {
+                options,
+                max_attempts,
+            },
+        };
+        let mut changed_contract = scheduled_options.clone();
+        changed_contract.contract_test = "tests/other.rs".into();
+        let catalog = vec![
+            candidate("primary", scheduled_options.clone(), 1),
+            candidate("larger", scheduled_options.clone(), 16),
+            candidate("different-test", changed_contract, 16),
+        ];
+        let alternatives = crate::assisted::approved_glue_repairs(&manifest, &catalog).unwrap();
+        assert_eq!(alternatives[&id].len(), 1);
+        assert!(
+            matches!(&alternatives[&id][0], crate::DecisionBinding::ComposeGlueSearch { options, max_attempts: 16 } if options.contract_test == scheduled_options.contract_test)
+        );
+        assert!(
+            crate::assisted::approved_glue_repairs(&manifest, &catalog[..1])
+                .unwrap()
+                .is_empty()
+        );
         // A changed independent contract must be rejected before any engine runs.
         let mut altered = scheduled_options.clone();
         altered.contract_test = "tests/other.rs".into();

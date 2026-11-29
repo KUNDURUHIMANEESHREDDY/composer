@@ -1,7 +1,8 @@
 //! Model-assisted planning, with the existing typed scheduler as sole execution authority.
 use crate::{
     BindingManifest, BindingRule, BindingSelector, DecisionBinding, ExecutionOutcome,
-    MAX_BINDING_RULES, SchedulerOptions, binding_requests, execute_architecture,
+    MAX_BINDING_RULES, SchedulerOptions, binding_requests, execute_architecture_with_repair,
+    import_core_plan,
 };
 use composer_core::{ArchitecturePlan, compile_architecture};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -459,6 +460,91 @@ pub fn compose_assisted(
     options: &SchedulerOptions,
 ) -> Result<AssistedComposition, String> {
     let architecture = compile_architecture(requirement).map_err(|e| e.to_string())?;
+    compose_assisted_plan(
+        model,
+        requirement,
+        architecture,
+        None,
+        catalog,
+        execute,
+        options,
+    )
+}
+
+/// Reuse the validated imported intent rather than asking the model to invent
+/// another capability graph. Catalog entries remain caller-reviewed bindings.
+pub fn compose_imported_assisted(
+    model: &dyn CompositionModel,
+    blueprint: &[u8],
+    catalog: &[BindingCandidate],
+    execute: bool,
+    options: &SchedulerOptions,
+) -> Result<AssistedComposition, String> {
+    let imported = import_core_plan(blueprint)?;
+    let requirement = imported.source_blueprint["spec"]["original_prompt"]
+        .as_str()
+        .ok_or("missing imported requirement")?;
+    compose_assisted_plan(
+        model,
+        requirement,
+        imported.architecture,
+        Some((imported.intent, imported.capability_waves)),
+        catalog,
+        execute,
+        options,
+    )
+}
+
+/// Only identical reviewed glue contracts with a larger caller-supplied search
+/// budget qualify for repair. Never substitute different tests or dependencies.
+pub(crate) fn approved_glue_repairs(
+    bindings: &BindingManifest,
+    catalog: &[BindingCandidate],
+) -> Result<BTreeMap<String, Vec<DecisionBinding>>, String> {
+    let mut result = BTreeMap::new();
+    for rule in &bindings.rules {
+        let Some(id) = &rule.selector.decision_id else {
+            continue;
+        };
+        let DecisionBinding::ComposeGlueSearch {
+            options,
+            max_attempts,
+        } = &rule.binding
+        else {
+            continue;
+        };
+        let original = serde_json::to_vec(options).map_err(|e| e.to_string())?;
+        let mut budgets = BTreeMap::new();
+        for candidate in catalog.iter().filter(|c| &c.decision_id == id) {
+            if let DecisionBinding::ComposeGlueSearch {
+                options,
+                max_attempts: budget,
+            } = &candidate.binding
+                && budget > max_attempts
+                && serde_json::to_vec(options).map_err(|e| e.to_string())? == original
+            {
+                budgets
+                    .entry(*budget)
+                    .or_insert_with(|| candidate.binding.clone());
+            }
+        }
+        // Retain the largest authorized budget; at most one fresh retry.
+        if let Some((_, binding)) = budgets.pop_last() {
+            result.insert(id.clone(), vec![binding]);
+        }
+    }
+    Ok(result)
+}
+
+fn compose_assisted_plan(
+    model: &dyn CompositionModel,
+    requirement: &str,
+    architecture: ArchitecturePlan,
+    imported_intent: Option<(IntentProposal, Vec<Vec<String>>)>,
+    catalog: &[BindingCandidate],
+    execute: bool,
+    options: &SchedulerOptions,
+) -> Result<AssistedComposition, String> {
     if catalog.len() > MAX_BINDING_RULES {
         return Err("candidate limit exceeded".into());
     }
@@ -491,11 +577,18 @@ pub fn compose_assisted(
         prerequisites.push(rule(c));
         binding_requests(&architecture, &manifest(prerequisites)).map_err(|e| e.to_string())?;
     }
-    let (intent, capability_waves) =
-        retry_json::<IntentProposal, _>(model, INTENT, json!({"requirement":requirement}), |i| {
-            let w = i.waves()?;
-            Ok((i, w))
-        })?;
+    let (intent, capability_waves) = match imported_intent {
+        Some(intent) => intent,
+        None => retry_json::<IntentProposal, _>(
+            model,
+            INTENT,
+            json!({"requirement":requirement}),
+            |i| {
+                let w = i.waves()?;
+                Ok((i, w))
+            },
+        )?,
+    };
     let public_catalog: Vec<_> = catalog
         .iter()
         .map(|c| {
@@ -537,7 +630,11 @@ pub fn compose_assisted(
         .map(|r| r.decision_id)
         .collect();
     let execution = if execute {
-        Some(execute_architecture(&architecture, &bindings, options).map_err(|e| e.to_string())?)
+        let alternatives = approved_glue_repairs(&bindings, catalog)?;
+        Some(
+            execute_architecture_with_repair(&architecture, &bindings, &alternatives, options)
+                .map_err(|e| e.to_string())?,
+        )
     } else {
         None
     };
@@ -698,6 +795,43 @@ mod tests {
         );
     }
 
+    #[test]
+    fn imported_intent_drives_existing_binding_selection_without_replanning() {
+        let blueprint = json!({"spec":{
+            "name":"local-task","summary":"Store tasks","original_prompt":"build a local task app",
+            "archetype":"cli_tool","capabilities":[
+              {"id":"data_storage","name":"Storage","description":"store tasks","priority":"must_have",
+               "search_queries":["database"],"preferred_strategy":"package_reuse","depends_on":[]}
+            ],"constraints":{"target_runtime":"rust","allowed_licenses":["MIT"],"prefer_existing_repos":true,
+            "max_repos_per_capability":3,"require_pinned_revisions":true}},"recommendations":[]});
+        let bytes = serde_json::to_vec(&blueprint).unwrap();
+        let c = candidate();
+        let choice =
+            json!({"choices":[{"decision_id":c.decision_id,"candidate_id":c.id}]}).to_string();
+        let result = compose_imported_assisted(
+            &script(vec![choice]),
+            &bytes,
+            &[c],
+            false,
+            &SchedulerOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(result.intent.capabilities[0].id, "data-storage");
+        assert_eq!(result.capability_waves, vec![vec!["data-storage"]]);
+        assert_eq!(result.bindings.rules.len(), 1);
+        assert!(!result.unresolved_decisions.is_empty());
+        assert!(result.execution.is_none());
+        // No model calls are necessary when no catalog exists.
+        let result = compose_imported_assisted(
+            &script(vec![]),
+            &bytes,
+            &[],
+            true,
+            &SchedulerOptions::default(),
+        )
+        .unwrap();
+        assert!(!result.execution.unwrap().summary.verification_complete);
+    }
     #[test]
     fn intent_waves_order_dependencies() {
         let i: IntentProposal = serde_json::from_str(&intent()).unwrap();

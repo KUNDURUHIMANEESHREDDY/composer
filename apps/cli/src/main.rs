@@ -67,6 +67,9 @@ enum Command {
     /// Model-assisted intent and typed binding selection using the existing scheduler.
     ComposeAssisted {
         requirement: String,
+        /// Reuse an imported Core discovery blueprint; its requirement must match.
+        #[arg(long)]
+        blueprint: Option<PathBuf>,
         /// Explicit model provider; no automatic fallback.
         #[arg(long, value_parser = ["openai", "anthropic", "gemini", "ollama"])]
         provider: String,
@@ -715,6 +718,7 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
         }
         Command::ComposeAssisted {
             requirement,
+            blueprint,
             provider,
             model,
             catalog,
@@ -724,7 +728,7 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
         } => {
             use composer_orchestration::{
                 BindingCandidate, BindingContext, HttpCompositionModel, ModelProvider,
-                compose_assisted, derive_candidates,
+                compose_assisted, compose_imported_assisted, derive_candidates, import_core_plan,
             };
             if output.exists() {
                 return Err("assisted output already exists".into());
@@ -749,13 +753,31 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             } else {
                 candidates
             };
-            let result = compose_assisted(
-                &HttpCompositionModel { provider, model },
-                &requirement,
-                &candidates,
-                execute,
-                &SchedulerOptions::default(),
-            )?;
+            let model = HttpCompositionModel { provider, model };
+            let result = if let Some(path) = blueprint {
+                let bytes = read_bounded_regular(&path, 8 * 1024 * 1024)?;
+                let imported = import_core_plan(&bytes)?;
+                if imported.source_blueprint["spec"]["original_prompt"].as_str()
+                    != Some(requirement.as_str())
+                {
+                    return Err("blueprint requirement differs from requested requirement".into());
+                }
+                compose_imported_assisted(
+                    &model,
+                    &bytes,
+                    &candidates,
+                    execute,
+                    &SchedulerOptions::default(),
+                )?
+            } else {
+                compose_assisted(
+                    &model,
+                    &requirement,
+                    &candidates,
+                    execute,
+                    &SchedulerOptions::default(),
+                )?
+            };
             let bytes = serde_json::to_vec_pretty(&result)?;
             if bytes.len() > 16 * 1024 * 1024 {
                 return Err("assisted result exceeds 16 MiB".into());
