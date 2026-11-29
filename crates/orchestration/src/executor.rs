@@ -291,8 +291,20 @@ pub(crate) fn execute_binding(
             )
         }
         DecisionBinding::VerifyPolyglot { options } => {
-            let result = compose_verified_polyglot(options)
-                .map_err(|error| EngineFailure::new(FailureClass::Contract, error))?;
+            let result = compose_verified_polyglot(options).map_err(|error| {
+                // Only a verifier-observed mismatch permits a reviewed repair.
+                if matches!(
+                    error,
+                    composer_integration::PolyglotError::OutputMismatch { .. }
+                ) {
+                    EngineFailure::new(
+                        FailureClass::Contract,
+                        format!("polyglot behavioral mismatch: {error}"),
+                    )
+                } else {
+                    EngineFailure::new(FailureClass::Contract, error)
+                }
+            })?;
             if result.pipeline_cases_passed == 0 {
                 return Err(EngineFailure::new(
                     FailureClass::Contract,

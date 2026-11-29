@@ -287,6 +287,36 @@ fn retryable_repair_failure(binding: &DecisionBinding, failure: &EngineFailure) 
         || (matches!(binding, DecisionBinding::DiscoverPublicGit { .. })
             && failure.class == composer_core::FailureClass::Dependency
             && failure.message == "public Git discovery returned zero candidates")
+        || (matches!(binding, DecisionBinding::VerifyPolyglot { .. })
+            && failure.class == composer_core::FailureClass::Contract
+            && failure
+                .message
+                .starts_with("polyglot behavioral mismatch: "))
+}
+
+/// Only reviewed implementation capsules may change. Keep every independent
+/// contract, runtime image, language, entrypoint, target and output identical.
+pub(crate) fn polyglot_repair_compatible(
+    primary: &DecisionBinding,
+    replacement: &DecisionBinding,
+) -> Result<bool, serde_json::Error> {
+    let (
+        DecisionBinding::VerifyPolyglot { options: a },
+        DecisionBinding::VerifyPolyglot { options: b },
+    ) = (primary, replacement)
+    else {
+        return Ok(false);
+    };
+    if !a.license_reviewed || !b.license_reviewed || a.components.len() != b.components.len() {
+        return Ok(false);
+    }
+    let mut normalized = b.clone();
+    let mut changed = false;
+    for (old, new) in a.components.iter().zip(&mut normalized.components) {
+        changed |= old.capsule_root != new.capsule_root;
+        new.capsule_root = old.capsule_root.clone();
+    }
+    Ok(changed && serde_json::to_value(a)? == serde_json::to_value(normalized)?)
 }
 
 fn validate_repair_alternatives(
@@ -305,6 +335,20 @@ fn validate_repair_alternatives(
             .find(|d| &d.id == id)
             .ok_or_else(|| invalid(id))?;
         let primary = resolve_binding(decision, manifest)?.ok_or_else(|| invalid(id))?;
+        if matches!(primary, DecisionBinding::VerifyPolyglot { .. }) {
+            if replacements.is_empty() || replacements.len() > 3 {
+                return Err(invalid(id));
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for replacement in replacements {
+                if !polyglot_repair_compatible(primary, replacement)?
+                    || !seen.insert(digest_json(replacement)?)
+                {
+                    return Err(invalid(id));
+                }
+            }
+            continue;
+        }
         if let DecisionBinding::DiscoverPublicGit {
             query,
             limit,
@@ -376,6 +420,240 @@ fn validate_repair_alternatives(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod polyglot_repair_tests {
+    use super::*;
+    use composer_integration::{
+        PolyglotComponent, PolyglotContractCase, PolyglotOptions, PolyglotPipelineCase,
+    };
+    use composer_intelligence::SourceLanguage;
+    use serde_json::json;
+    use std::path::{Path, PathBuf};
+
+    fn options(root: &Path) -> PolyglotOptions {
+        let component =
+            |name: &str, language, entrypoint: &str, input: i32, expected: i32| PolyglotComponent {
+                capsule_root: root.join(name),
+                language,
+                entrypoint: PathBuf::from(entrypoint),
+                runtime_image_id: format!("sha256:{}", "a".repeat(64)),
+                contract_cases: vec![PolyglotContractCase {
+                    input: json!({"value":input}),
+                    expected_output: json!({"value":expected}),
+                }],
+            };
+        PolyglotOptions {
+            components: vec![
+                component("bad", SourceLanguage::Python, "main.py", 4, 8),
+                component("node", SourceLanguage::JavaScript, "main.js", 8, 9),
+            ],
+            pipeline_cases: vec![PolyglotPipelineCase {
+                input: json!({"value":4}),
+                expected_output: json!({"value":9}),
+            }],
+            target_root: root.join("target"),
+            output_root: root.join("output"),
+            license_reviewed: true,
+        }
+    }
+
+    #[test]
+    fn reviewed_polyglot_repair_preserves_every_contract_and_boundary() {
+        let a = options(Path::new("fixture"));
+        let primary = DecisionBinding::VerifyPolyglot { options: a.clone() };
+        let mut good = a.clone();
+        good.components[0].capsule_root = PathBuf::from("reviewed-alternative");
+        let replacement = DecisionBinding::VerifyPolyglot {
+            options: good.clone(),
+        };
+        assert!(polyglot_repair_compatible(&primary, &replacement).unwrap());
+        assert!(!polyglot_repair_compatible(&primary, &primary).unwrap());
+        for changed in 0..7 {
+            let mut b = good.clone();
+            match changed {
+                0 => b.pipeline_cases[0].expected_output = json!({"value":10}),
+                1 => b.components[0].contract_cases.clear(),
+                2 => b.components[0].runtime_image_id = "unreviewed".into(),
+                3 => b.output_root.push("different"),
+                4 => b.target_root.push("different"),
+                5 => b.license_reviewed = false,
+                _ => b.components.reverse(),
+            }
+            assert!(
+                !polyglot_repair_compatible(
+                    &primary,
+                    &DecisionBinding::VerifyPolyglot { options: b }
+                )
+                .unwrap()
+            );
+        }
+        assert!(retryable_repair_failure(
+            &primary,
+            &EngineFailure {
+                class: composer_core::FailureClass::Contract,
+                message: "polyglot behavioral mismatch: independent output differed".into(),
+            }
+        ));
+        for message in [
+            "Docker unavailable",
+            "capsule hash mismatch",
+            "contract JSON exceeds 1 MiB",
+            "sandboxed component exceeded 60 seconds",
+        ] {
+            assert!(!retryable_repair_failure(
+                &primary,
+                &EngineFailure {
+                    class: composer_core::FailureClass::Contract,
+                    message: message.into(),
+                }
+            ));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires Docker plus immutable local Python and Node image IDs"]
+    fn live_reviewed_polyglot_repair_replays_dependent_decision() {
+        use composer_intelligence::{CapsuleOptions, analyze_repository, create_feature_capsule};
+        use std::fs;
+        let root =
+            std::env::temp_dir().join(format!("composer-polyglot-repair-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let mut primary = options(&root);
+        fs::create_dir(&primary.target_root).unwrap();
+        fs::write(primary.target_root.join("README.md"), "original target").unwrap();
+
+        let capsule = |name: &str, file: &str, source: &str, symbol: &str, capability: &str| {
+            let src = root.join(format!("{name}-source"));
+            fs::create_dir(&src).unwrap();
+            fs::write(src.join("LICENSE-MIT"), "MIT License\n").unwrap();
+            fs::write(src.join(file), source).unwrap();
+            let graph = analyze_repository(&src).unwrap();
+            let seed = graph.symbols.iter().find(|s| s.name == symbol).unwrap();
+            let out = root.join(name);
+            create_feature_capsule(
+                &graph,
+                &CapsuleOptions {
+                    capability_id: capability.into(),
+                    description: "Reviewed local test implementation".into(),
+                    seed_symbol_ids: vec![seed.id.clone()],
+                    output_dir: out.clone(),
+                },
+            )
+            .unwrap();
+            out
+        };
+        let python = |multiplier: i32| {
+            format!(
+                "import json\nimport sys\n\ndef double(value):\n    return value * {multiplier}\n\nif __name__ == '__main__':\n    request = json.load(sys.stdin)\n    print(json.dumps({{'value': double(request['value'])}}))\n"
+            )
+        };
+        primary.components[0].capsule_root =
+            capsule("bad", "main.py", &python(3), "double", "python-double");
+        primary.components[1].capsule_root = capsule(
+            "node",
+            "main.js",
+            "const fs = require('fs');\nfunction increment(value) { return value + 1; }\nconst request = JSON.parse(fs.readFileSync(0, 'utf8'));\nprocess.stdout.write(JSON.stringify({value: increment(request.value)}));\n",
+            "increment",
+            "node-increment",
+        );
+        primary.components[0].runtime_image_id = std::env::var("COMPOSER_PYTHON_IMAGE_ID").unwrap();
+        primary.components[1].runtime_image_id = std::env::var("COMPOSER_NODE_IMAGE_ID").unwrap();
+        let mut fixed = primary.clone();
+        fixed.components[0].capsule_root =
+            capsule("good", "main.py", &python(2), "double", "python-double");
+
+        let mut plan = composer_core::compile_architecture("build a local task app").unwrap();
+        let decision = plan
+            .decisions
+            .iter_mut()
+            .find(|d| d.id == "product-contract-boundary")
+            .unwrap();
+        decision.category = DecisionCategory::Verification;
+        let id = decision.id.clone();
+        let downstream = plan
+            .decisions
+            .iter()
+            .find(|d| {
+                d.dependencies == vec![id.clone()]
+                    && crate::EngineKind::AnalyzeRepository.supports_category(d.category)
+            })
+            .unwrap()
+            .id
+            .clone();
+        let rule = |id: String, binding| BindingRule {
+            selector: crate::BindingSelector {
+                decision_id: Some(id),
+                subsystem: None,
+                category: None,
+            },
+            binding,
+        };
+        let manifest = BindingManifest {
+            schema_version: 1,
+            rules: vec![
+                rule(
+                    id.clone(),
+                    DecisionBinding::VerifyPolyglot {
+                        options: primary.clone(),
+                    },
+                ),
+                rule(
+                    downstream.clone(),
+                    DecisionBinding::AnalyzeRepository {
+                        repository: primary.output_root.clone(),
+                    },
+                ),
+            ],
+        };
+        let alternative = DecisionBinding::VerifyPolyglot { options: fixed };
+        let alternatives = BTreeMap::from([(id.clone(), vec![alternative.clone()])]);
+        let catalog = vec![crate::BindingCandidate {
+            id: "reviewed-capsule".into(),
+            decision_id: id.clone(),
+            description: "reviewed replacement".into(),
+            binding: alternative,
+        }];
+        assert_eq!(
+            crate::assisted::approved_repairs(&manifest, &catalog).unwrap()[&id].len(),
+            1
+        );
+        let result = execute_architecture_with_repair(
+            &plan,
+            &manifest,
+            &alternatives,
+            &SchedulerOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(result.repair_attempts.len(), 1);
+        assert_eq!(result.summary.engine_executions, 3);
+        assert_eq!(
+            result
+                .records
+                .iter()
+                .find(|r| r.decision_id == id)
+                .unwrap()
+                .status,
+            DecisionExecutionStatus::Verified
+        );
+        assert_eq!(
+            result
+                .records
+                .iter()
+                .find(|r| r.decision_id == downstream)
+                .unwrap()
+                .status,
+            DecisionExecutionStatus::Executed
+        );
+        assert!(!result.summary.verification_complete);
+        assert_eq!(
+            fs::read_to_string(primary.target_root.join("README.md")).unwrap(),
+            "original target"
+        );
+        assert!(primary.output_root.join(".composer/polyglot").is_dir());
+        fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[cfg(test)]

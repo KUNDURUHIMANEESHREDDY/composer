@@ -506,6 +506,25 @@ pub(crate) fn approved_repairs(
         let Some(id) = &rule.selector.decision_id else {
             continue;
         };
+        if matches!(&rule.binding, DecisionBinding::VerifyPolyglot { .. }) {
+            let mut seen = BTreeSet::new();
+            let mut choices = Vec::new();
+            for c in catalog.iter().filter(|c| &c.decision_id == id) {
+                if crate::scheduler::polyglot_repair_compatible(&rule.binding, &c.binding)
+                    .map_err(|e| e.to_string())?
+                    && seen.insert(serde_json::to_vec(&c.binding).map_err(|e| e.to_string())?)
+                {
+                    choices.push(c.binding.clone());
+                    if choices.len() == 3 {
+                        break;
+                    }
+                }
+            }
+            if !choices.is_empty() {
+                result.insert(id.clone(), choices);
+            }
+            continue;
+        }
         if let DecisionBinding::DiscoverPublicGit {
             query,
             limit,

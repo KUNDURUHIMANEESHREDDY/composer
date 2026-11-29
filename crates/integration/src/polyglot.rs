@@ -143,6 +143,12 @@ pub enum PolyglotError {
         case_index: usize,
         reason: String,
     },
+    #[error("contract case {case_index} failed for {capability_id}: {reason}")]
+    OutputMismatch {
+        capability_id: String,
+        case_index: usize,
+        reason: String,
+    },
     #[error("filesystem operation failed: {0}")]
     Filesystem(#[from] std::io::Error),
     #[error("JSON evidence failed: {0}")]
@@ -300,7 +306,7 @@ pub fn compose_verified_polyglot(
                 )?;
             }
             if current != pipeline_case.expected_output {
-                return Err(PolyglotError::ContractFailed {
+                return Err(PolyglotError::OutputMismatch {
                     capability_id: "cross-language-pipeline".into(),
                     case_index: pipeline_index + 1,
                     reason: format!(
@@ -590,7 +596,7 @@ fn run_contract_case(
         &case.input,
     )?;
     if actual != case.expected_output {
-        return Err(PolyglotError::ContractFailed {
+        return Err(PolyglotError::OutputMismatch {
             capability_id: capability_id.to_owned(),
             case_index,
             reason: format!("expected {}, got {}", case.expected_output, actual),
@@ -1257,7 +1263,7 @@ process.stdout.write(JSON.stringify({ value: increment(request.value) }));
         });
         assert!(matches!(
             rejected,
-            Err(PolyglotError::ContractFailed { .. })
+            Err(PolyglotError::OutputMismatch { .. })
         ));
         assert!(!rejected_output.exists());
 
