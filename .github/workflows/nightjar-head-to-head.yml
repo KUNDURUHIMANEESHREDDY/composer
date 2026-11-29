@@ -106,10 +106,13 @@ jobs:
           echo "COMPOSER_NIGHTJAR_MODEL=$nightjar" >> "$GITHUB_ENV"
           echo "COMPOSER_BASELINE_MODEL=$baseline" >> "$GITHUB_ENV"
 
-      - name: Prefetch exact reviewed candidate archives
+      - name: Prefetch Composer workspace and exact reviewed candidate archives
         shell: bash
         run: |
           set -euo pipefail
+          # cargo fetch downloads dependency archives only; it does not execute
+          # third-party build scripts. The actual replay remains --offline.
+          cargo fetch --locked
           prep="$RUNNER_TEMP/semantic-cargo-prep"
           mkdir -p "$prep/src"
           cat > "$prep/Cargo.toml" <<'EOF'
@@ -126,7 +129,7 @@ jobs:
           EOF
           printf 'fn main() {}\n' > "$prep/src/main.rs"
           cargo fetch --manifest-path "$prep/Cargo.toml" --target x86_64-unknown-linux-gnu
-          echo "PASS reviewed candidate cache prepared without executing third-party code"
+          echo "PASS Composer and reviewed candidate caches prepared without executing third-party code"
 
       - name: Require safe semantic benchmark memory headroom
         shell: bash
