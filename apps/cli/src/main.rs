@@ -198,7 +198,7 @@ enum Command {
         #[arg(long, default_value_t = 512)]
         max_engine_executions: usize,
     },
-    /// Atomically publish a fully bound graph of reviewed Rust component outputs.
+    /// Atomically publish reviewed Rust and cross-language pipeline outputs.
     ExecuteAtomicArchitecture {
         #[arg(long)]
         plan: PathBuf,
