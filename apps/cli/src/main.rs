@@ -50,6 +50,20 @@ enum Command {
         #[arg(long)]
         output: PathBuf,
     },
+    /// Acquire recommended public repositories without executing their code.
+    AcquireCoreSources {
+        #[arg(long)]
+        blueprint: PathBuf,
+        #[arg(long)]
+        workspace: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long, default_value_t = 8)]
+        max_attempts: usize,
+        /// Resolve latest-release placeholders to observed default HEAD, not a release tag.
+        #[arg(long)]
+        allow_default_head: bool,
+    },
     /// Model-assisted intent and typed binding selection using the existing scheduler.
     ComposeAssisted {
         requirement: String,
@@ -661,6 +675,33 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
                 &options,
             )?;
             println!("{}", serde_json::to_string_pretty(&proof)?);
+        }
+        Command::AcquireCoreSources {
+            blueprint,
+            workspace,
+            output,
+            max_attempts,
+            allow_default_head,
+        } => {
+            if output.exists() {
+                return Err("source evidence output already exists".into());
+            }
+            let bytes = read_bounded_regular(&blueprint, 8 * 1024 * 1024)?;
+            let report = composer_orchestration::acquire_core_sources(
+                &bytes,
+                &workspace,
+                max_attempts,
+                allow_default_head,
+            )?;
+            write_new_file(&output, &serde_json::to_vec_pretty(&report)?)?;
+            println!(
+                "Source acquisition: {} acquired, {} unresolved; no application verification",
+                report.acquired_capabilities.len(),
+                report.unresolved_capabilities.len()
+            );
+            if !report.unresolved_capabilities.is_empty() {
+                return Err("source acquisition incomplete".into());
+            }
         }
         Command::ImportCorePlan { blueprint, output } => {
             let bytes = read_bounded_regular(&blueprint, 8 * 1024 * 1024)?;

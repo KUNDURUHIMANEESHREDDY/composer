@@ -105,6 +105,20 @@ pub fn acquire_and_inspect(
     repository_url: &str,
     workspace_root: &Path,
 ) -> Result<RepositoryInspection, RepositoryError> {
+    acquire_and_inspect_revision(repository_url, workspace_root, None)
+}
+
+/// Acquire a public repository, optionally at an exact 40-hex commit.
+pub fn acquire_and_inspect_revision(
+    repository_url: &str,
+    workspace_root: &Path,
+    revision: Option<&str>,
+) -> Result<RepositoryInspection, RepositoryError> {
+    if revision.is_some_and(|s| s.len() != 40 || !s.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return Err(RepositoryError::CloneFailed(
+            "revision must be an exact 40-hex commit".into(),
+        ));
+    }
     let repository = GitHubRepository::parse(repository_url)?;
     fs::create_dir_all(workspace_root)?;
 
@@ -116,6 +130,14 @@ pub fn acquire_and_inspect(
     ));
 
     let clone_output = hardened_git_command()
+        .args([
+            "-c",
+            "http.lowSpeedLimit=1024",
+            "-c",
+            "http.lowSpeedTime=30",
+            "-c",
+            "http.followRedirects=false",
+        ])
         .args([
             "-c",
             "protocol.ext.allow=never",
@@ -137,31 +159,67 @@ pub fn acquire_and_inspect(
         return Err(RepositoryError::CloneFailed(detail));
     }
 
-    let commit_sha = git_output(
-        &checkout_path,
-        &["rev-parse", "--verify", "HEAD^{commit}"],
-        "rev-parse",
-    )?;
-    let tree_sha = git_output(
-        &checkout_path,
-        &["rev-parse", "--verify", "HEAD^{tree}"],
-        "rev-parse",
-    )?;
+    let result = (|| {
+        if let Some(pin) = revision {
+            // Fetch and detach only at an exact object ID; never silently use HEAD.
+            git_output(
+                &checkout_path,
+                &[
+                    "-c",
+                    "http.lowSpeedLimit=1024",
+                    "-c",
+                    "http.lowSpeedTime=30",
+                    "-c",
+                    "http.followRedirects=false",
+                    "fetch",
+                    "--depth=1",
+                    "--no-tags",
+                    "origin",
+                    pin,
+                ],
+                "fetch pinned commit",
+            )?;
+            git_output(
+                &checkout_path,
+                &["checkout", "--detach", pin],
+                "checkout pinned commit",
+            )?;
+        }
+        let commit_sha = git_output(
+            &checkout_path,
+            &["rev-parse", "--verify", "HEAD^{commit}"],
+            "rev-parse",
+        )?;
+        if revision.is_some_and(|pin| !commit_sha.eq_ignore_ascii_case(pin)) {
+            return Err(RepositoryError::CloneFailed(
+                "checked-out commit does not match requested pin".into(),
+            ));
+        }
+        let tree_sha = git_output(
+            &checkout_path,
+            &["rev-parse", "--verify", "HEAD^{tree}"],
+            "rev-parse",
+        )?;
 
-    let (manifest_files, detected_languages, inventory_truncated) =
-        inventory_manifests(&checkout_path)?;
+        let (manifest_files, detected_languages, inventory_truncated) =
+            inventory_manifests(&checkout_path)?;
 
-    Ok(RepositoryInspection {
-        repository_url: repository.clone_url,
-        owner: repository.owner,
-        name: repository.name,
-        commit_sha,
-        tree_sha,
-        checkout_path,
-        manifest_files,
-        detected_languages,
-        inventory_truncated,
-    })
+        Ok(RepositoryInspection {
+            repository_url: repository.clone_url,
+            owner: repository.owner,
+            name: repository.name,
+            commit_sha,
+            tree_sha,
+            checkout_path: checkout_path.clone(),
+            manifest_files,
+            detected_languages,
+            inventory_truncated,
+        })
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&checkout_path);
+    }
+    result
 }
 
 /// Construct host Git with inherited/global configuration and hook-style helpers disabled.

@@ -44,9 +44,14 @@ pub(crate) fn execute_binding(
         DecisionBinding::InspectRepository {
             repository_url,
             workspace,
+            revision,
         } => {
-            let result = composer_repository::acquire_and_inspect(repository_url, workspace)
-                .map_err(|error| EngineFailure::new(FailureClass::Dependency, error))?;
+            let result = composer_repository::acquire_and_inspect_revision(
+                repository_url,
+                workspace,
+                revision.as_deref(),
+            )
+            .map_err(|error| EngineFailure::new(FailureClass::Dependency, error))?;
             (
                 format!(
                     "inspected {} at commit {}",

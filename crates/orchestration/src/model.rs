@@ -162,6 +162,8 @@ pub enum DecisionBinding {
     InspectRepository {
         repository_url: String,
         workspace: PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
     },
     AnalyzeRepository {
         repository: PathBuf,

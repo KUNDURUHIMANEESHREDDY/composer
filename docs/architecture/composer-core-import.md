@@ -20,3 +20,19 @@ Generate the archive's discovery JSON using its offline/mock configuration, then
     composer import-core-plan --blueprint discovery.json --output imported.json
 
 The output retains the source blueprint and hashes the original input, normalizes snake_case capability IDs to native kebab-case, checks dependencies using the native intent validator, compiles the original requirement into the existing architecture, and lists unresolved native binding requests. This is strictly advisory: the imported repository URLs, license claims, revision strings and runtime constraints are not approved or enforced execution bindings. Capability waves are not the native execution DAG. No code is downloaded or run. The original architecture and independently reviewed typed bindings remain required for actual execution. Cross-language behavioral verification, candidate acquisition and full application synthesis are not completed by this bridge.
+
+
+## Source acquisition (native source engine)
+
+`composer acquire-core-sources --blueprint discovery.json --workspace NEW_DIRECTORY --output sources.json --max-attempts 8`
+
+This command explicitly authorizes read-only source acquisition, not execution of third-party code. It validates the imported capability graph, checks candidate URLs and claimed licenses, processes selected repositories followed by alternatives, and records source-engine evidence. Exact 40-hex commit IDs are fetched and checked against the resulting commit and tree. Floating `latest-release` recommendations are rejected by default; `--allow-default-head` resolves them to the observed default HEAD, not to a release tag. Reuse the recorded commit IDs for immutable replay.
+
+Windows live validation against the actual imported discovery blueprint:
+- Strict floating-revision policy: rejected both capabilities without cloning.
+- SQLModel: commit `8debceb2d5bf1574b92c0d86199767d5efe7028c`, tree `8d233d4dbc632722a4182fd55b51f0039aa5928e`.
+- FastAPI: commit `05e6df7e906c3decba377c37548019973f40bf15`, tree `e3616901c5894311cff2b518ccb6e79dc3a9d232`.
+- Reacquisition with exact pins: both commit and tree hashes matched.
+- Repository, orchestration, and CLI unit tests: 51 passed, 1 ignored.
+
+The evidence is source-only. Claimed SPDX licenses are not independently reviewed, no native architecture decisions are automatically bound, and no application is verified. Source downloads do not yet have a hard byte or wall-clock quota; Git low-speed timeout and an attempt budget are not equivalent. Source candidate relevance and actual license content require independent checks before integration.

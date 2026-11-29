@@ -8,6 +8,7 @@
 mod assisted;
 mod context;
 mod core_import;
+mod core_sources;
 mod executor;
 mod glue;
 mod glue_search;
@@ -36,3 +37,5 @@ pub use glue::compose_glue;
 pub use glue_search::{compose_glue_search, synthesize_glue};
 
 pub use core_import::{CorePlanImport, import_core_plan};
+
+pub use core_sources::{CoreSourceReport, acquire_core_sources};
