@@ -422,6 +422,23 @@ pub struct ApplicationSqliteContract {
 pub struct ApplicationPostgresContract {
     pub image_id: String,
     pub expected_rows: std::collections::BTreeMap<String, i64>,
+    /// Optional verifier-owned, bounded PostgreSQL two-phase transaction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub two_phase: Option<ApplicationPostgresTwoPhaseContract>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApplicationPostgresTwoPhaseContract {
+    pub second_image_id: String,
+    pub first_delta: i64,
+    pub second_delta: i64,
+    pub expected_first: i64,
+    pub expected_second: i64,
+    /// Controlled failure before the second PREPARE. This must fail publication
+    /// after independently checking that neither database committed.
+    #[serde(default)]
+    pub inject_failure_after_first_prepare: bool,
 }
 
 /// A single request to a reviewed component in a concurrent database batch.
@@ -626,6 +643,18 @@ struct DisposablePostgres {
 }
 impl DisposablePostgres {
     fn start(image: &str, network: &PrivateServiceNetwork) -> Result<Self, PolyglotError> {
+        Self::start_as(image, network, "composer-db")
+    }
+    fn start_as(
+        image: &str,
+        network: &PrivateServiceNetwork,
+        alias: &str,
+    ) -> Result<Self, PolyglotError> {
+        if !matches!(alias, "composer-db" | "composer-db-secondary") {
+            return Err(PolyglotError::InvalidOutput(
+                "unreviewed database alias".into(),
+            ));
+        }
         validate_image_id(image)?;
         verify_local_image_id(image)?;
         let db = Self {
@@ -634,13 +663,13 @@ impl DisposablePostgres {
         };
         let out=Command::new("docker").args([
             "run","-d","--rm","--pull=never","--name",&db.name,
-            "--network",&network.id,"--network-alias","composer-db","--dns","127.0.0.1",
+            "--network",&network.id,"--network-alias",alias,"--dns","127.0.0.1",
             "--read-only","--cap-drop=ALL","--security-opt=no-new-privileges",
             "--user","70:70","--memory=256m","--cpus=1","--pids-limit=64",
             "--shm-size=32m","--tmpfs=/data:rw,nosuid,nodev,noexec,uid=70,gid=70,mode=0700,size=192m",
             "--tmpfs=/tmp:rw,nosuid,nodev,noexec,mode=1777,size=16m",
             "--env",&format!("COMPOSER_PG_SUBNET={}",network.subnet),"--entrypoint","sh",image,"-c",
-            "set -eu; initdb -D /data/db -U postgres --auth-local=trust --auth-host=scram-sha-256 >/dev/null; printf 'host postgres composer_worker %s scram-sha-256\n' \"$COMPOSER_PG_SUBNET\" >> /data/db/pg_hba.conf; exec postgres -D /data/db -c listen_addresses='*' -c unix_socket_directories=/tmp -c shared_buffers=16MB -c max_connections=12 -c statement_timeout=5000 -c idle_in_transaction_session_timeout=10000"
+            "set -eu; initdb -D /data/db -U postgres --auth-local=trust --auth-host=scram-sha-256 >/dev/null; printf 'host postgres composer_worker %s scram-sha-256\n' \"$COMPOSER_PG_SUBNET\" >> /data/db/pg_hba.conf; exec postgres -D /data/db -c listen_addresses='*' -c unix_socket_directories=/tmp -c shared_buffers=16MB -c max_connections=12 -c statement_timeout=5000 -c idle_in_transaction_session_timeout=10000 -c max_prepared_transactions=8"
         ]).output()?;
         if !out.status.success() {
             return Err(PolyglotError::Docker(
@@ -699,9 +728,25 @@ impl DisposablePostgres {
         String::from_utf8(out.stdout)
             .map_err(|_| PolyglotError::InvalidOutput("invalid PostgreSQL observer UTF-8".into()))
     }
-    fn verify(&self, contract: &ApplicationPostgresContract) -> Result<(), PolyglotError> {
+    fn rows(&self) -> Result<serde_json::Value, PolyglotError> {
         let observed=self.query("BEGIN READ ONLY; SELECT COALESCE(json_object_agg(key,value),'{}'::json) FROM (SELECT key,value FROM public.state ORDER BY key LIMIT 257) AS observed; COMMIT;")?;
-        let actual: serde_json::Value = serde_json::from_str(&observed)?;
+        serde_json::from_str(&observed).map_err(Into::into)
+    }
+    fn prepared_count(&self, gid: &str) -> Result<u64, PolyglotError> {
+        if gid.len() != 32 || !gid.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(PolyglotError::InvalidOutput(
+                "invalid prepared transaction identity".into(),
+            ));
+        }
+        self.query(&format!(
+            "SELECT count(*) FROM pg_prepared_xacts WHERE gid='{gid}'"
+        ))?
+        .trim()
+        .parse::<u64>()
+        .map_err(|_| PolyglotError::InvalidOutput("invalid prepared transaction count".into()))
+    }
+    fn verify(&self, contract: &ApplicationPostgresContract) -> Result<(), PolyglotError> {
+        let actual = self.rows()?;
         if actual != serde_json::to_value(&contract.expected_rows)? {
             return Err(PolyglotError::OutputMismatch {
                 capability_id: "application-postgres".into(),
@@ -724,6 +769,117 @@ impl DisposablePostgres {
         Ok(())
     }
 }
+/// Verifier-owned, bounded two-phase protocol on two *different* PostgreSQL
+/// instances. This is not crash-safe distributed transaction management:
+/// no durable coordinator log or recovery of an in-doubt commit exists.
+fn verify_two_postgres(
+    primary: &DisposablePostgres,
+    network: &PrivateServiceNetwork,
+    initial: &ApplicationPostgresContract,
+    contract: &ApplicationPostgresTwoPhaseContract,
+) -> Result<serde_json::Value, PolyglotError> {
+    let secondary =
+        DisposablePostgres::start_as(&contract.second_image_id, network, "composer-db-secondary")?;
+    let original_primary = serde_json::to_value(&initial.expected_rows)?;
+    let original_secondary = serde_json::json!({});
+    if primary.rows()? != original_primary || secondary.rows()? != original_secondary {
+        return Err(PolyglotError::OutputMismatch {
+            capability_id: "application-two-postgres".into(),
+            case_index: 1,
+            reason: "independent initial state differs from the reviewed expectations".into(),
+        });
+    }
+    let gid_primary = Uuid::new_v4().simple().to_string();
+    let gid_secondary = Uuid::new_v4().simple().to_string();
+    let mut prepared_primary = false;
+    let mut prepared_secondary = false;
+    let mut committed_primary = false;
+    let mut committed_secondary = false;
+    let result = (|| {
+        primary.query(&format!(
+            "BEGIN; INSERT INTO public.state(key,value) VALUES ('value',{}) ON CONFLICT(key) DO UPDATE SET value=state.value+excluded.value; PREPARE TRANSACTION '{gid_primary}';",
+            contract.first_delta
+        ))?;
+        prepared_primary = true;
+        if primary.prepared_count(&gid_primary)? != 1
+            || primary.rows()? != original_primary
+            || secondary.rows()? != original_secondary
+        {
+            return Err(PolyglotError::InvalidOutput(
+                "first database PREPARE was not isolated".into(),
+            ));
+        }
+        if contract.inject_failure_after_first_prepare {
+            primary.query(&format!("ROLLBACK PREPARED '{gid_primary}'"))?;
+            prepared_primary = false;
+            if primary.prepared_count(&gid_primary)? != 0
+                || primary.rows()? != original_primary
+                || secondary.rows()? != original_secondary
+            {
+                return Err(PolyglotError::InvalidOutput(
+                    "injected failure did not leave both databases unchanged".into(),
+                ));
+            }
+            return Err(PolyglotError::OutputMismatch {
+                capability_id: "application-two-postgres".into(), case_index: 1,
+                reason: "injected second-prepare failure; independent checks verified rollback on both databases".into(),
+            });
+        }
+        secondary.query(&format!(
+            "BEGIN; INSERT INTO public.state(key,value) VALUES ('value',{}); PREPARE TRANSACTION '{gid_secondary}';",
+            contract.second_delta
+        ))?;
+        prepared_secondary = true;
+        if primary.prepared_count(&gid_primary)? != 1
+            || secondary.prepared_count(&gid_secondary)? != 1
+            || primary.rows()? != original_primary
+            || secondary.rows()? != original_secondary
+        {
+            return Err(PolyglotError::InvalidOutput(
+                "two prepared transactions failed independent isolation checks".into(),
+            ));
+        }
+        primary.query(&format!("COMMIT PREPARED '{gid_primary}'"))?;
+        prepared_primary = false;
+        committed_primary = true;
+        secondary.query(&format!("COMMIT PREPARED '{gid_secondary}'"))?;
+        prepared_secondary = false;
+        committed_secondary = true;
+        if primary.rows()? != serde_json::json!({"value":contract.expected_first})
+            || secondary.rows()? != serde_json::json!({"value":contract.expected_second})
+            || primary.prepared_count(&gid_primary)? != 0
+            || secondary.prepared_count(&gid_secondary)? != 0
+        {
+            return Err(PolyglotError::OutputMismatch {
+                capability_id: "application-two-postgres".into(),
+                case_index: 1,
+                reason: "independent post-commit states differ or prepared transactions remain"
+                    .into(),
+            });
+        }
+        Ok(serde_json::json!({
+            "instances":2, "transactions_prepared":2, "transactions_committed":2,
+            "initial_database_observations":2, "final_database_observations":2,
+            "scope":"verifier-owned bounded 2PC; no crash-safe decision log or in-doubt commit recovery"
+        }))
+    })();
+    if result.is_err() {
+        // Roll back any still-pending PREPARE. If a COMMIT already happened,
+        // this cannot restore distributed atomicity; fail publication and
+        // destroy both disposable instances rather than claim recovery.
+        if prepared_primary && !committed_primary {
+            let _ = primary.query(&format!("ROLLBACK PREPARED '{gid_primary}'"));
+        }
+        if prepared_secondary && !committed_secondary {
+            let _ = secondary.query(&format!("ROLLBACK PREPARED '{gid_secondary}'"));
+        }
+    }
+    if result.is_ok() {
+        secondary.remove()?;
+    }
+    result
+}
+
 impl Drop for DisposablePostgres {
     fn drop(&mut self) {
         if !self.name.is_empty() {
@@ -833,6 +989,24 @@ pub fn validate_application_state_traces(
             validate_service_request_waves(&db.persistent_sessions, &db.service_request_waves)?;
             if let Some(pg) = &db.postgres {
                 validate_image_id(&pg.image_id)?;
+                if let Some(pair) = &pg.two_phase {
+                    validate_image_id(&pair.second_image_id)?;
+                    let Some(start) = pg.expected_rows.get("value") else {
+                        return Err(invalid(
+                            "two-phase transactions require an independent initial value",
+                        ));
+                    };
+                    if pg.expected_rows.len() != 1
+                        || !(-1000000..=1000000).contains(&pair.first_delta)
+                        || !(-1000000..=1000000).contains(&pair.second_delta)
+                        || start.checked_add(pair.first_delta) != Some(pair.expected_first)
+                        || pair.expected_second != pair.second_delta
+                    {
+                        return Err(invalid(
+                            "two-phase expected states must match bounded, independent deltas",
+                        ));
+                    }
+                }
                 if !db.private_service_network
                     || pg.expected_rows.len() > 256
                     || pg
@@ -1101,6 +1275,8 @@ pub fn verify_staged_application_workflows(
         let mut service_waves_passed = 0usize;
         let mut private_networks_passed = 0usize;
         let mut postgres_checks_passed = 0usize;
+        let mut postgres_pair_checks_passed = 0usize;
+        let mut postgres_pair_proofs = Vec::new();
         let observer_runtime = scratch.join("database-observer");
         if traces.iter().any(|trace| trace.database.is_some()) {
             fs::create_dir(&observer_runtime)?;
@@ -1293,8 +1469,16 @@ with sqlite3.connect('file:/state/state.sqlite?mode=ro&immutable=1', uri=True) a
                         persistent_requests_passed += session.requests.len();
                     }
                     if let Some(database) = postgres {
-                        database
-                            .verify(db.postgres.as_ref().expect("validated PostgreSQL contract"))?;
+                        let contract = db.postgres.as_ref().expect("validated PostgreSQL contract");
+                        database.verify(contract)?;
+                        if let Some(pair) = &contract.two_phase {
+                            let network = private_network
+                                .as_ref()
+                                .ok_or_else(|| invalid("missing private two-phase network"))?;
+                            let proof = verify_two_postgres(&database, network, contract, pair)?;
+                            postgres_pair_proofs.push(proof);
+                            postgres_pair_checks_passed += 1;
+                        }
                         database.remove()?;
                         postgres_checks_passed += 1;
                     }
@@ -1334,7 +1518,7 @@ with sqlite3.connect('file:/state/state.sqlite?mode=ro&immutable=1', uri=True) a
         Ok(
             serde_json::json!({"schema_version":1,"scope":"cross-group staged JSON process pipeline and explicit state transitions",
             "cases_passed":cases.len(),"contracts_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(cases)?)),
-            "state_traces_passed":traces_passed,"state_transitions_passed":transitions_passed,"database_checks_passed":database_checks,"concurrent_calls_passed":concurrent_calls_passed,"concurrent_batches_passed":concurrent_batches_passed,"persistent_sessions_passed":persistent_sessions_passed,"persistent_requests_passed":persistent_requests_passed,"service_waves_passed":service_waves_passed,"private_networks_passed":private_networks_passed,"postgres_checks_passed":postgres_checks_passed,
+            "state_traces_passed":traces_passed,"state_transitions_passed":transitions_passed,"database_checks_passed":database_checks,"concurrent_calls_passed":concurrent_calls_passed,"concurrent_batches_passed":concurrent_batches_passed,"persistent_sessions_passed":persistent_sessions_passed,"persistent_requests_passed":persistent_requests_passed,"service_waves_passed":service_waves_passed,"private_networks_passed":private_networks_passed,"postgres_checks_passed":postgres_checks_passed,"postgres_pair_checks_passed":postgres_pair_checks_passed,"postgres_pair_proofs":postgres_pair_proofs,
             "state_contracts_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(traces)?)),
             "state_isolation":"fresh initial JSON and disposable database per trace; isolated processes or bounded persistent sessions; database observer uses read-only mount",
             "steps":identity,"network":if private_networks_passed>0{"isolated-internal-service-bridge"}else{"none"},"runtime_bytes_verified":true}),

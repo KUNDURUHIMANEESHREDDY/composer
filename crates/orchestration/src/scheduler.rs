@@ -1928,36 +1928,43 @@ process.stdout.write(JSON.stringify(transform(JSON.parse(fs.readFileSync(0,'utf8
     #[test]
     #[ignore = "requires Windows Docker and immutable Python/Node images"]
     fn live_application_concurrent_sqlite_checks_overlap_and_final_rows() {
-        run_concurrent_sqlite_fixture(false, false, false, false);
+        run_concurrent_sqlite_fixture(false, false, false, false, false);
     }
 
     #[test]
     #[ignore = "requires Windows Docker and immutable Python/Node images"]
     fn live_application_persistent_service_sessions() {
-        run_concurrent_sqlite_fixture(true, false, false, false);
+        run_concurrent_sqlite_fixture(true, false, false, false, false);
     }
 
     #[test]
     #[ignore = "requires Windows Docker and immutable Python/Node images"]
     fn live_application_three_service_dependency_waves() {
-        run_concurrent_sqlite_fixture(true, true, false, false);
+        run_concurrent_sqlite_fixture(true, true, false, false, false);
     }
 
     #[test]
     #[ignore = "requires Windows Docker internal isolated bridge and immutable Python/Node images"]
     fn live_application_private_service_network() {
-        run_concurrent_sqlite_fixture(true, true, true, false);
+        run_concurrent_sqlite_fixture(true, true, true, false, false);
     }
     #[test]
     #[ignore = "requires Windows Docker, immutable PostgreSQL and Python psycopg runtime images"]
     fn live_application_postgres_transaction_rollback_and_recovery() {
-        run_concurrent_sqlite_fixture(true, true, true, true);
+        run_concurrent_sqlite_fixture(true, true, true, true, false);
     }
+    #[test]
+    #[ignore = "requires Docker and immutable PostgreSQL/worker runtime images"]
+    fn live_application_two_postgres_prepare_failure_and_recovery() {
+        run_concurrent_sqlite_fixture(true, true, true, true, true);
+    }
+
     fn run_concurrent_sqlite_fixture(
         persistent: bool,
         waves: bool,
         private_network: bool,
         postgres: bool,
+        distributed: bool,
     ) {
         use composer_core::{DecisionRisk, ExecutionWave};
         use composer_integration::{
@@ -1969,7 +1976,7 @@ process.stdout.write(JSON.stringify(transform(JSON.parse(fs.readFileSync(0,'utf8
         };
         use std::{fs, path::PathBuf};
         let root = std::env::temp_dir().join(format!(
-            "composer-concurrent-sqlite-{}-{persistent}-{waves}-{private_network}-{postgres}",
+            "composer-concurrent-sqlite-{}-{persistent}-{waves}-{private_network}-{postgres}-{distributed}",
             std::process::id()
         ));
         fs::create_dir(&root).unwrap();
@@ -2374,6 +2381,18 @@ runSession().catch(error=>{console.error(error);process.exitCode=1;});
                 db.postgres = Some(composer_integration::ApplicationPostgresContract {
                     image_id: std::env::var("COMPOSER_POSTGRES_IMAGE_ID").unwrap(),
                     expected_rows: std::collections::BTreeMap::from([("value".to_owned(), 12)]),
+                    two_phase: if distributed {
+                        Some(composer_integration::ApplicationPostgresTwoPhaseContract {
+                            second_image_id: std::env::var("COMPOSER_POSTGRES_IMAGE_ID").unwrap(),
+                            first_delta: 3,
+                            second_delta: 4,
+                            expected_first: 15,
+                            expected_second: 4,
+                            inject_failure_after_first_prepare: true,
+                        })
+                    } else {
+                        None
+                    },
                 });
                 db.persistent_sessions = vec![
                     ApplicationServiceSession {
@@ -2476,6 +2495,29 @@ runSession().catch(error=>{console.error(error);process.exitCode=1;});
         if let DecisionBinding::VerifyPolyglot { options } = &mut manifest.rules[1].binding {
             options.components[0].capsule_root = fixed;
         }
+        if distributed {
+            let rolled = execute_atomic_architecture_with_pipeline(
+                &plan,
+                &manifest,
+                &final_root,
+                &budget,
+                Some(&application),
+            )
+            .unwrap();
+            assert!(!rolled.published);
+            assert!(rolled.application_failure.as_deref().unwrap().contains(
+                "injected second-prepare failure; independent checks verified rollback on both databases"),
+                "{:?}",rolled.application_failure);
+            assert!(!final_root.exists());
+            let db = application.state_traces[0].database.as_mut().unwrap();
+            db.postgres
+                .as_mut()
+                .unwrap()
+                .two_phase
+                .as_mut()
+                .unwrap()
+                .inject_failure_after_first_prepare = false;
+        }
         let passed = execute_atomic_architecture_with_pipeline(
             &plan,
             &manifest,
@@ -2542,6 +2584,18 @@ runSession().catch(error=>{console.error(error);process.exitCode=1;});
             proof["postgres_checks_passed"],
             if postgres { 1 } else { 0 }
         );
+        assert_eq!(
+            proof["postgres_pair_checks_passed"],
+            if distributed { 1 } else { 0 }
+        );
+        if distributed {
+            assert_eq!(proof["postgres_pair_proofs"][0]["transactions_prepared"], 2);
+            assert_eq!(
+                proof["postgres_pair_proofs"][0]["transactions_committed"],
+                2
+            );
+            assert_eq!(proof["postgres_pair_proofs"][0]["instances"], 2);
+        }
         assert_eq!(
             proof["private_networks_passed"],
             if private_network { 1 } else { 0 }
