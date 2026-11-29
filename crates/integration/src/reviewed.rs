@@ -97,29 +97,28 @@ pub(crate) fn validate_contract_test_kind(
         .and_then(|package| package.get("autotests"))
         .and_then(toml::Value::as_bool)
         == Some(false);
-    // When tests are explicitly configured, require exactly one unskippable
-    // registration for this contract. A matching name alone is insufficient:
-    // Cargo may point that name to a different file, gate it behind features,
-    // turn off the harness, or mark the target as not tested.
-    let explicit_tests = cargo.get("test");
-    if autotests_disabled || explicit_tests.is_some() {
-        let contract_name = test.file_stem().and_then(|s| s.to_str());
-        let contract_path = test.to_str().map(|s| s.replace('\\', "/"));
-        let declared = explicit_tests
-            .and_then(toml::Value::as_array)
-            .is_some_and(|targets| {
-                targets
-                    .iter()
-                    .filter(|entry| {
-                        entry.get("name").and_then(toml::Value::as_str) == contract_name
-                            && entry.get("path").and_then(toml::Value::as_str)
-                                == contract_path.as_deref()
-                            && entry.get("harness").and_then(toml::Value::as_bool) != Some(false)
-                            && entry.get("test").and_then(toml::Value::as_bool) != Some(false)
-                            && entry.get("required-features").is_none()
-                    })
-                    .count()
-                    == 1
+    // Unrelated explicit targets do not disable Cargo's automatic discovery.
+    // A collision must have exactly one runnable, independently named target.
+    let contract_name = test.file_stem().and_then(|s| s.to_str());
+    let contract_path = test.to_str().map(|s| s.replace('\\', "/"));
+    let mut collisions = Vec::new();
+    if let Some(configured) = cargo.get("test") {
+        let targets = configured.as_array().ok_or_else(|| {
+            VerifiedRustError::Unsafe("Cargo [[test]] declarations are malformed".into())
+        })?;
+        collisions.extend(targets.iter().filter(|entry| {
+            entry.get("name").and_then(toml::Value::as_str) == contract_name
+                || entry.get("path").and_then(toml::Value::as_str) == contract_path.as_deref()
+        }));
+    }
+    if autotests_disabled || !collisions.is_empty() {
+        let declared = collisions.len() == 1
+            && collisions.iter().all(|entry| {
+                entry.get("name").and_then(toml::Value::as_str) == contract_name
+                    && entry.get("path").and_then(toml::Value::as_str) == contract_path.as_deref()
+                    && entry.get("harness").and_then(toml::Value::as_bool) != Some(false)
+                    && entry.get("test").and_then(toml::Value::as_bool) != Some(false)
+                    && entry.get("required-features").is_none()
             });
         if !declared {
             return Err(VerifiedRustError::Unsafe(
@@ -585,12 +584,15 @@ mod tests {
         ).unwrap();
         assert!(validate_contract_test(&root, Path::new("tests/contract.rs"), "wanted").is_ok());
         fs::write(root.join("Cargo.toml"), original_manifest.clone()).unwrap();
+        fs::write(root.join("Cargo.toml"), format!("{original_manifest}[[test]]\nname='upstream'\npath='tests/upstream.rs'\nrequired-features=['full']\n")).unwrap();
+        assert!(validate_contract_test(&root, Path::new("tests/contract.rs"), "wanted").is_ok());
         for explicit in [
             "[[test]]\nname='contract'\npath='tests/contract.rs'\nharness=false\n",
             "[[test]]\nname='contract'\npath='tests/contract.rs'\ntest=false\n",
             "[[test]]\nname='contract'\npath='tests/contract.rs'\nrequired-features=['optional']\n",
             "[[test]]\nname='contract'\npath='tests/contract.rs'\n[[test]]\nname='contract'\npath='tests/contract.rs'\n",
-            "[[test]]\nname='unrelated'\npath='tests/unrelated.rs'\n",
+            "[[test]]\nname='contract'\npath='tests/other.rs'\n",
+            "[[test]]\nname='unrelated'\npath='tests/contract.rs'\n",
         ] {
             fs::write(
                 root.join("Cargo.toml"),
