@@ -13,6 +13,7 @@ const MAX_ARCHIVE: u64 = 16 * 1024 * 1024;
 const MAX_FILE: u64 = 4 * 1024 * 1024;
 const MAX_TOTAL: u64 = 32 * 1024 * 1024;
 const MAX_FILES: usize = 2048;
+const MAX_LOCK_PACKAGES: usize = 512;
 fn refused(message: &str) -> VerifiedRustError {
     VerifiedRustError::Unsafe(format!("registry provenance: {message}"))
 }
@@ -181,7 +182,7 @@ pub(crate) fn verify_archive(
 
 /// Check every nonlocal lockfile package, including optional/dev dependencies.
 /// Refuse alternate registries, Git dependencies, path dependencies and missing
-/// pins; this strict mode currently supports one standalone root package.
+/// pins; strict mode supports bounded Cargo workspaces and standalone packages.
 pub(crate) fn verify_lock_closure(
     lock: &Path,
     registry: &Path,
@@ -201,7 +202,7 @@ pub(crate) fn verify_lock_closure(
         .get("package")
         .and_then(toml::Value::as_array)
         .ok_or_else(|| refused("missing lock package list"))?;
-    if packages.is_empty() || packages.len() > 128 {
+    if packages.is_empty() || packages.len() > MAX_LOCK_PACKAGES {
         return Err(refused("lock package count outside strict bounds"));
     }
     let mut local = BTreeSet::new();
@@ -279,7 +280,7 @@ pub(crate) fn verify_lock_closure(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::{collections::BTreeMap, io::Write};
     #[test]
     fn strict_closure_rejects_unapproved_registry_and_non_registry_sources() {
         let root =
@@ -354,4 +355,67 @@ mod tests {
         assert!(verify_archive(&root, "example", "1.0.0", &hash).is_err());
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    #[ignore = "requires pinned Tokio checkout, lockfile and populated Cargo registry"]
+    fn pinned_tokio_full_lock_closure() {
+        let lock = PathBuf::from(
+            std::env::var_os("COMPOSER_TOKIO_LOCK").expect("COMPOSER_TOKIO_LOCK"),
+        );
+        let registry = PathBuf::from(
+            std::env::var_os("COMPOSER_TOKIO_REGISTRY").expect("COMPOSER_TOKIO_REGISTRY"),
+        );
+        let pins_path = PathBuf::from(
+            std::env::var_os("COMPOSER_TOKIO_PINS").expect("COMPOSER_TOKIO_PINS"),
+        );
+        let locals_path = PathBuf::from(
+            std::env::var_os("COMPOSER_TOKIO_LOCALS").expect("COMPOSER_TOKIO_LOCALS"),
+        );
+        let expected: usize = std::env::var("COMPOSER_TOKIO_EXPECTED_PACKAGES")
+            .expect("COMPOSER_TOKIO_EXPECTED_PACKAGES")
+            .parse()
+            .expect("valid package count");
+
+        let pins: BTreeMap<String, String> =
+            serde_json::from_slice(&fs::read(pins_path).unwrap()).unwrap();
+        let locals: BTreeSet<String> =
+            serde_json::from_slice::<Vec<String>>(&fs::read(locals_path).unwrap())
+                .unwrap()
+                .into_iter()
+                .collect();
+
+        let evidence =
+            verify_lock_closure(&lock, &registry, &locals, &pins, None).unwrap();
+        let registry_packages = evidence["registry_packages"].as_array().unwrap();
+        let git_packages = evidence["git_packages"].as_array().unwrap();
+
+        assert_eq!(
+            evidence["lock_package_count"].as_u64(),
+            Some(expected as u64)
+        );
+        assert_eq!(
+            evidence["local_roots"].as_u64(),
+            Some(locals.len() as u64)
+        );
+        assert_eq!(
+            registry_packages.len() + git_packages.len() + locals.len(),
+            expected
+        );
+        assert!(
+            registry_packages.len() > 128,
+            "Tokio must exercise the expanded strict-closure bound"
+        );
+        assert!(
+            git_packages.is_empty(),
+            "this pinned Tokio closure unexpectedly gained a Git dependency"
+        );
+
+        if let Some(path) = std::env::var_os("COMPOSER_TOKIO_EVIDENCE") {
+            fs::write(path, serde_json::to_vec_pretty(&evidence).unwrap()).unwrap();
+        }
+        println!(
+            "TOKIO_PROVENANCE_EVIDENCE {}",
+            serde_json::to_string(&evidence).unwrap()
+        );
+    }
+
 }

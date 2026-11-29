@@ -6,6 +6,8 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+const MAX_WORKSPACE_MEMBERS: usize = 128;
+const MAX_METADATA_PACKAGES: usize = 512;
 #[derive(Debug, Clone)]
 pub(crate) struct StrictWorkspace {
     pub target_dir: PathBuf,
@@ -99,7 +101,7 @@ fn expand_members(root: &Path, cargo: &toml::Value) -> Result<Vec<PathBuf>, Veri
             return Err(reject("workspace member pattern has no directory matches"));
         }
         members.extend(paths);
-        if members.len() > 128 {
+        if members.len() > MAX_WORKSPACE_MEMBERS {
             return Err(reject("too many Cargo workspace members"));
         }
     }
@@ -224,7 +226,7 @@ fn discover_members(root: &Path, cargo: &toml::Value) -> Result<Vec<PathBuf>, Ve
                     continue;
                 }
                 if members.insert(path.clone()) {
-                    if members.len() > 128 {
+                    if members.len() > MAX_WORKSPACE_MEMBERS {
                         return Err(reject("too many Cargo workspace members"));
                     }
                     queue.push(path);
@@ -370,7 +372,7 @@ impl StrictWorkspace {
             .get("packages")
             .and_then(serde_json::Value::as_array)
             .ok_or_else(|| reject("missing Cargo package metadata"))?;
-        if members.len() != self.local_names.len() || packages.len() > 128 {
+        if members.len() != self.local_names.len() || packages.len() > MAX_METADATA_PACKAGES {
             return Err(reject(
                 "Cargo workspace member count differs from declared layout",
             ));

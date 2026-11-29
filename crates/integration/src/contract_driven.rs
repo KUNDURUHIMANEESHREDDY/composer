@@ -75,7 +75,7 @@ fn validate_inventory(inventory: &ReviewedApiInventory) -> Result<(), VerifiedRu
             "inventory requires schema 2 and 1-32 reviewed APIs with exact archive pins".into(),
         ));
     }
-    if inventory.archive_sha256.len() > 128
+    if inventory.archive_sha256.len() > 512
         || inventory
             .archive_sha256
             .values()
