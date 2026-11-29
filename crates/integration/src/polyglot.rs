@@ -397,9 +397,13 @@ pub struct ApplicationSqliteContract {
     /// Each receives its own immutable request; no implicit state merge.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub concurrent_calls: Vec<ApplicationConcurrentCall>,
-    /// Two reviewed processes, each serving multiple separately dispatched requests.
+    /// Two to four reviewed processes, each serving multiple separately dispatched requests.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub persistent_sessions: Vec<ApplicationServiceSession>,
+    /// Optional exact partition of requests into ordered dependency waves.
+    /// Zero-based indices; each wave waits for all prior responses to verify.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub service_request_waves: Vec<Vec<ServiceRequestRef>>,
 }
 
 /// A single request to a reviewed component in a concurrent database batch.
@@ -419,6 +423,98 @@ pub struct ApplicationServiceSession {
     pub group_index: usize,
     pub component_index: usize,
     pub requests: Vec<PolyglotContractCase>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceRequestRef {
+    pub session_index: usize,
+    pub request_index: usize,
+}
+
+fn validate_service_request_waves(
+    sessions: &[ApplicationServiceSession],
+    waves: &[Vec<ServiceRequestRef>],
+) -> Result<(), PolyglotError> {
+    if waves.is_empty() {
+        return Ok(());
+    }
+    let invalid = || {
+        PolyglotError::InvalidOutput(
+            "service waves must cover every request exactly once in per-session order".into(),
+        )
+    };
+    if sessions.is_empty() || waves.len() > 16 {
+        return Err(invalid());
+    }
+    let mut next = vec![0usize; sessions.len()];
+    for wave in waves {
+        if wave.is_empty() || wave.len() > sessions.len() {
+            return Err(invalid());
+        }
+        let mut used = std::collections::BTreeSet::new();
+        for request in wave {
+            let i = request.session_index;
+            let Some(session) = sessions.get(i) else {
+                return Err(invalid());
+            };
+            if !used.insert(i)
+                || request.request_index != next[i]
+                || request.request_index >= session.requests.len()
+            {
+                return Err(invalid());
+            }
+            next[i] += 1;
+        }
+    }
+    if next
+        .iter()
+        .zip(sessions)
+        .any(|(n, s)| *n != s.requests.len())
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+struct ServiceWaveCoordinator<'a> {
+    waves: &'a [Vec<ServiceRequestRef>],
+    completed: std::sync::Mutex<std::collections::BTreeSet<ServiceRequestRef>>,
+    failed: std::sync::atomic::AtomicBool,
+}
+impl ServiceWaveCoordinator<'_> {
+    fn ready(&self, request: ServiceRequestRef) -> Result<bool, PolyglotError> {
+        if self.failed.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(PolyglotError::InvalidOutput(
+                "another persistent session failed".into(),
+            ));
+        }
+        if self.waves.is_empty() {
+            return Ok(true);
+        }
+        let completed = self
+            .completed
+            .lock()
+            .map_err(|_| PolyglotError::InvalidOutput("service wave state poisoned".into()))?;
+        for wave in self.waves {
+            if wave.contains(&request) {
+                return Ok(true);
+            }
+            if !wave.iter().all(|r| completed.contains(r)) {
+                return Ok(false);
+            }
+        }
+        Err(PolyglotError::InvalidOutput(
+            "request missing from validated wave schedule".into(),
+        ))
+    }
+    fn complete(&self, request: ServiceRequestRef) -> Result<(), PolyglotError> {
+        self.completed
+            .lock()
+            .map_err(|_| PolyglotError::InvalidOutput("service wave state poisoned".into()))?
+            .insert(request);
+        Ok(())
+    }
 }
 
 /// Validate bounded trace coverage before starting the transaction.
@@ -475,22 +571,27 @@ pub fn validate_application_state_traces(
                 }
                 transition_count += db.concurrent_calls.len();
             }
+            validate_service_request_waves(&db.persistent_sessions, &db.service_request_waves)?;
             if !db.persistent_sessions.is_empty() {
-                if !db.concurrent_calls.is_empty() || db.persistent_sessions.len() != 2 {
+                if !db.concurrent_calls.is_empty()
+                    || !(2..=4).contains(&db.persistent_sessions.len())
+                {
                     return Err(invalid(
-                        "persistent service mode requires exactly two sessions and no concurrent one-shot batch",
+                        "persistent service mode requires two to four sessions and no concurrent one-shot batch",
                     ));
                 }
                 let mut distinct = BTreeSet::new();
+                let mut groups = BTreeSet::new();
                 for session in &db.persistent_sessions {
+                    groups.insert(session.group_index);
                     if group_sizes
                         .get(session.group_index)
                         .is_none_or(|n| session.component_index >= *n)
-                        || !distinct.insert(session.group_index)
+                        || !distinct.insert((session.group_index, session.component_index))
                         || !(2..=4).contains(&session.requests.len())
                     {
                         return Err(invalid(
-                            "service session requires a distinct reviewed group and 2-4 requests",
+                            "service session requires a distinct reviewed component and 2-4 requests",
                         ));
                     }
                     for request in &session.requests {
@@ -502,6 +603,9 @@ pub fn validate_application_state_traces(
                         }
                     }
                     transition_count += session.requests.len();
+                }
+                if groups.len() < 2 {
+                    return Err(invalid("persistent sessions must span two or more groups"));
                 }
             }
         }
@@ -714,6 +818,7 @@ pub fn verify_staged_application_workflows(
         let mut concurrent_batches_passed = 0usize;
         let mut persistent_sessions_passed = 0usize;
         let mut persistent_requests_passed = 0usize;
+        let mut service_waves_passed = 0usize;
         let observer_runtime = scratch.join("database-observer");
         if traces.iter().any(|trace| trace.database.is_some()) {
             fs::create_dir(&observer_runtime)?;
@@ -841,16 +946,29 @@ with sqlite3.connect('file:/state/state.sqlite?mode=ro&immutable=1', uri=True) a
                     concurrent_batches_passed += 1;
                 }
                 if !db.persistent_sessions.is_empty() {
+                    let coordinator = ServiceWaveCoordinator {
+                        waves: &db.service_request_waves,
+                        completed: std::sync::Mutex::new(std::collections::BTreeSet::new()),
+                        failed: std::sync::atomic::AtomicBool::new(false),
+                    };
                     let results = thread::scope(|scope| {
                         let handles=db.persistent_sessions.iter().enumerate().map(|(i,session)| {
                             let index=sizes[..session.group_index].iter().sum::<usize>()+session.component_index;
                             let (id,component,runtime)=&prepared[index];
                             let case_dir=scratch.join(format!("trace-{}-session-{}",trace_index+1,i+1));
                             let storage=database_root.as_path();
-                            scope.spawn(move || execute_component_in_mode(
-                                id,component,runtime,&case_dir,i+1,
-                                &serde_json::json!({"service_protocol":1,"request_count":session.requests.len()}),
-                                ComponentMode::Session{root:storage,requests:&session.requests}))
+                            let coordinator=&coordinator;
+                            scope.spawn(move || {
+                                let result=execute_component_in_mode(
+                                    id,component,runtime,&case_dir,i+1,
+                                    &serde_json::json!({"service_protocol":1,"request_count":session.requests.len()}),
+                                    ComponentMode::Session{root:storage,requests:&session.requests,
+                                        coordinator,session_index:i});
+                                if result.as_ref().is_err() || result.as_ref().is_ok_and(|v|v!=&serde_json::json!({"completed":true})){
+                                    coordinator.failed.store(true,std::sync::atomic::Ordering::Release);
+                                }
+                                result
+                            })
                         }).collect::<Vec<_>>();
                         handles
                             .into_iter()
@@ -876,6 +994,7 @@ with sqlite3.connect('file:/state/state.sqlite?mode=ro&immutable=1', uri=True) a
                         persistent_sessions_passed += 1;
                         persistent_requests_passed += session.requests.len();
                     }
+                    service_waves_passed += db.service_request_waves.len();
                 }
                 let observer = PolyglotComponent {
                     capsule_root: observer_runtime.clone(),
@@ -907,7 +1026,7 @@ with sqlite3.connect('file:/state/state.sqlite?mode=ro&immutable=1', uri=True) a
         Ok(
             serde_json::json!({"schema_version":1,"scope":"cross-group staged JSON process pipeline and explicit state transitions",
             "cases_passed":cases.len(),"contracts_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(cases)?)),
-            "state_traces_passed":traces_passed,"state_transitions_passed":transitions_passed,"database_checks_passed":database_checks,"concurrent_calls_passed":concurrent_calls_passed,"concurrent_batches_passed":concurrent_batches_passed,"persistent_sessions_passed":persistent_sessions_passed,"persistent_requests_passed":persistent_requests_passed,
+            "state_traces_passed":traces_passed,"state_transitions_passed":transitions_passed,"database_checks_passed":database_checks,"concurrent_calls_passed":concurrent_calls_passed,"concurrent_batches_passed":concurrent_batches_passed,"persistent_sessions_passed":persistent_sessions_passed,"persistent_requests_passed":persistent_requests_passed,"service_waves_passed":service_waves_passed,
             "state_contracts_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(traces)?)),
             "state_isolation":"fresh initial JSON and disposable database per trace; isolated processes or bounded persistent sessions; database observer uses read-only mount",
             "steps":identity,"network":"none","runtime_bytes_verified":true}),
@@ -1249,6 +1368,8 @@ enum ComponentMode<'a> {
     Session {
         root: &'a Path,
         requests: &'a [PolyglotContractCase],
+        coordinator: &'a ServiceWaveCoordinator<'a>,
+        session_index: usize,
     },
 }
 
@@ -1264,7 +1385,15 @@ fn execute_component_in_mode(
     let (storage, session) = match mode {
         ComponentMode::Stateless => (None, None),
         ComponentMode::Storage { root, readonly } => (Some((root, readonly)), None),
-        ComponentMode::Session { root, requests } => (Some((root, false)), Some(requests)),
+        ComponentMode::Session {
+            root,
+            requests,
+            coordinator,
+            session_index,
+        } => (
+            Some((root, false)),
+            Some((requests, coordinator, session_index)),
+        ),
     };
     fs::create_dir(case_dir)?;
     let case_name = case_dir
@@ -1330,9 +1459,16 @@ fn execute_component_in_mode(
         .spawn()
         .map_err(|error| PolyglotError::Docker(format!("could not launch Docker: {error}")))?;
     let started = Instant::now();
-    if let Some(requests) = session {
-        let result =
-            dispatch_service_requests(&mut child, &request_dir, case_dir, requests, started);
+    if let Some((requests, coordinator, session_index)) = session {
+        let result = dispatch_service_requests(
+            &mut child,
+            &request_dir,
+            case_dir,
+            requests,
+            started,
+            coordinator,
+            session_index,
+        );
         if let Err(error) = result {
             let _ = child.kill();
             let _ = child.wait();
@@ -1415,6 +1551,8 @@ fn dispatch_service_requests(
     case_dir: &Path,
     requests: &[PolyglotContractCase],
     started: Instant,
+    coordinator: &ServiceWaveCoordinator<'_>,
+    session_index: usize,
 ) -> Result<(), PolyglotError> {
     let invalid = |i: usize, reason: &str| PolyglotError::ContractFailed {
         capability_id: "persistent-service-session".into(),
@@ -1423,6 +1561,19 @@ fn dispatch_service_requests(
     };
     for (i, request) in requests.iter().enumerate() {
         let index = i + 1;
+        let reference = ServiceRequestRef {
+            session_index,
+            request_index: i,
+        };
+        while !coordinator.ready(reference)? {
+            if started.elapsed() > CONTRACT_TIMEOUT || child.try_wait()?.is_some() {
+                return Err(invalid(
+                    index,
+                    "service exited or timed out waiting for dependencies",
+                ));
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
         let response = case_dir.join(format!("response-{index}.json"));
         match fs::symlink_metadata(&response) {
             Ok(_) => return Err(invalid(index, "service responded before request dispatch")),
@@ -1440,6 +1591,12 @@ fn dispatch_service_requests(
             // that has just exited after publishing its final response can
             // still have that response admitted.
             let exited = child.try_wait()?.is_some();
+            if coordinator
+                .failed
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                return Err(invalid(index, "peer session failed"));
+            }
             if started.elapsed() > CONTRACT_TIMEOUT {
                 return Err(invalid(
                     index,
@@ -1480,6 +1637,7 @@ fn dispatch_service_requests(
             }
             thread::sleep(Duration::from_millis(50));
         }
+        coordinator.complete(reference)?;
     }
     Ok(())
 }

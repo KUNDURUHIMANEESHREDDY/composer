@@ -1831,6 +1831,7 @@ process.stdout.write(JSON.stringify(transform(JSON.parse(fs.readFileSync(0,'utf8
                     expected_rows: std::collections::BTreeMap::from([("value".to_owned(), 7)]),
                     concurrent_calls: vec![],
                     persistent_sessions: vec![],
+                    service_request_waves: vec![],
                 }),
                 initial_state: json!({"value":0}),
                 transitions: vec![
@@ -1925,16 +1926,22 @@ process.stdout.write(JSON.stringify(transform(JSON.parse(fs.readFileSync(0,'utf8
     #[test]
     #[ignore = "requires Windows Docker and immutable Python/Node images"]
     fn live_application_concurrent_sqlite_checks_overlap_and_final_rows() {
-        run_concurrent_sqlite_fixture(false);
+        run_concurrent_sqlite_fixture(false, false);
     }
 
     #[test]
     #[ignore = "requires Windows Docker and immutable Python/Node images"]
     fn live_application_persistent_service_sessions() {
-        run_concurrent_sqlite_fixture(true);
+        run_concurrent_sqlite_fixture(true, false);
     }
 
-    fn run_concurrent_sqlite_fixture(persistent: bool) {
+    #[test]
+    #[ignore = "requires Windows Docker and immutable Python/Node images"]
+    fn live_application_three_service_dependency_waves() {
+        run_concurrent_sqlite_fixture(true, true);
+    }
+
+    fn run_concurrent_sqlite_fixture(persistent: bool, waves: bool) {
         use composer_core::{DecisionRisk, ExecutionWave};
         use composer_integration::{
             ApplicationStateTrace, ApplicationStateTransition, PolyglotComponent,
@@ -1945,7 +1952,7 @@ process.stdout.write(JSON.stringify(transform(JSON.parse(fs.readFileSync(0,'utf8
         };
         use std::{fs, path::PathBuf};
         let root = std::env::temp_dir().join(format!(
-            "composer-concurrent-sqlite-{}-{persistent}",
+            "composer-concurrent-sqlite-{}-{persistent}-{waves}",
             std::process::id()
         ));
         fs::create_dir(&root).unwrap();
@@ -2063,6 +2070,9 @@ function transform(request){
   state.value+=delta;
   const db=new DatabaseSync('/state/state.sqlite');
   db.exec('PRAGMA busy_timeout=10000');
+  if(request.operation.require_ready &&
+     db.prepare("SELECT count(*) AS count FROM state WHERE key IN ('python-ready','node-ready')").get().count!==2)
+      throw Error('dependency markers missing');
   db.exec('CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value INTEGER NOT NULL)');
   db.prepare("INSERT INTO state VALUES ('value',?) ON CONFLICT(key) DO UPDATE SET value=value+excluded.value").run(delta);
   if(request.operation.concurrent){
@@ -2163,7 +2173,7 @@ if(request.service_protocol===1){
             expected_state: json!({"value":expected}),
             expected_result: json!(expected),
         };
-        let application = ApplicationPipelineContract {
+        let mut application = ApplicationPipelineContract {
             group_decision_ids: ids,
             cases: vec![PolyglotPipelineCase {
                 input: json!({"value":4}),
@@ -2173,7 +2183,16 @@ if(request.service_protocol===1){
                 database: Some(composer_integration::ApplicationSqliteContract {
                     python_image_id: std::env::var("COMPOSER_PYTHON_IMAGE_ID").unwrap(),
                     expected_rows: std::collections::BTreeMap::from([
-                        ("value".to_owned(), if persistent { 17 } else { 13 }),
+                        (
+                            "value".to_owned(),
+                            if waves {
+                                19
+                            } else if persistent {
+                                17
+                            } else {
+                                13
+                            },
+                        ),
                         ("python-ready".to_owned(), 1),
                         ("node-ready".to_owned(), 1),
                     ]),
@@ -2195,6 +2214,7 @@ if(request.service_protocol===1){
                             },
                         ]
                     },
+                    service_request_waves: vec![],
                     persistent_sessions: if persistent {
                         [(1,0),(0,1)].into_iter().map(|(group_index,component_index)|
                             composer_integration::ApplicationServiceSession {
@@ -2219,20 +2239,61 @@ if(request.service_protocol===1){
                 ],
             }],
         };
-        let image = std::env::var("COMPOSER_PYTHON_IMAGE_ID").unwrap();
-        let formal_model = if persistent {
-            crate::application_reference::tests::persistent_fixture_model(&image)
-        } else {
-            crate::application_reference::tests::concurrent_fixture_model(&image)
-        };
-        let draft = crate::derive_application_contract(&serde_json::to_vec(&formal_model).unwrap())
-            .unwrap();
-        assert_eq!(
-            serde_json::to_value(&draft.state_traces).unwrap(),
-            serde_json::to_value(&application.state_traces).unwrap(),
-            "derived contract differs from unchanged oracle"
-        );
-        assert!(!draft.execution_authorized && !draft.independently_verified);
+        if !waves {
+            let image = std::env::var("COMPOSER_PYTHON_IMAGE_ID").unwrap();
+            let formal_model = if persistent {
+                crate::application_reference::tests::persistent_fixture_model(&image)
+            } else {
+                crate::application_reference::tests::concurrent_fixture_model(&image)
+            };
+            let draft =
+                crate::derive_application_contract(&serde_json::to_vec(&formal_model).unwrap())
+                    .unwrap();
+            assert_eq!(
+                serde_json::to_value(&draft.state_traces).unwrap(),
+                serde_json::to_value(&application.state_traces).unwrap(),
+                "derived contract differs from unchanged oracle"
+            );
+            assert!(!draft.execution_authorized && !draft.independently_verified);
+        }
+        if waves {
+            use composer_integration::{ApplicationServiceSession, ServiceRequestRef};
+            let db = application.state_traces[0].database.as_mut().unwrap();
+            db.persistent_sessions.push(ApplicationServiceSession{
+                group_index:1,component_index:1,requests:vec![
+                    PolyglotContractCase{input:json!({"state":{"value":0},"operation":{"delta":1,"require_ready":true}}),
+                        expected_output:json!({"state":{"value":1},"result":1,"session_count":1})},
+                    PolyglotContractCase{input:json!({"state":{"value":1},"operation":{"delta":1}}),
+                        expected_output:json!({"state":{"value":2},"result":2,"session_count":2})},
+                ]
+            });
+            let r = |session_index, request_index| ServiceRequestRef {
+                session_index,
+                request_index,
+            };
+            db.service_request_waves = vec![
+                vec![r(0, 0), r(1, 0)],
+                vec![r(2, 0)],
+                vec![r(0, 1), r(1, 1), r(2, 1)],
+            ];
+            let mut invalid = application.clone();
+            invalid.state_traces[0]
+                .database
+                .as_mut()
+                .unwrap()
+                .service_request_waves
+                .swap(0, 2);
+            assert!(
+                execute_atomic_architecture_with_pipeline(
+                    &plan,
+                    &manifest,
+                    &final_root,
+                    &SchedulerOptions::default(),
+                    Some(&invalid)
+                )
+                .is_err()
+            );
+        }
         let budget = SchedulerOptions::default();
         let mut invalid = application.clone();
         invalid.state_traces[0].transitions[0].component_index = 99;
@@ -2302,11 +2363,23 @@ if(request.service_protocol===1){
         );
         assert_eq!(
             proof["persistent_sessions_passed"],
-            if persistent { 2 } else { 0 }
+            if waves {
+                3
+            } else if persistent {
+                2
+            } else {
+                0
+            }
         );
         assert_eq!(
             proof["persistent_requests_passed"],
-            if persistent { 4 } else { 0 }
+            if waves {
+                6
+            } else if persistent {
+                4
+            } else {
+                0
+            }
         );
         assert!(!fs::read_dir(&root).unwrap().any(|e| {
             e.unwrap()
@@ -2315,6 +2388,7 @@ if(request.service_protocol===1){
                 .starts_with(".composer-atomic-")
         }));
         assert_eq!(proof["cases_passed"], 1);
+        assert_eq!(proof["service_waves_passed"], if waves { 3 } else { 0 });
         let ledger: serde_json::Value = serde_json::from_slice(
             &fs::read(final_root.join("composer-architecture-evidence.json")).unwrap(),
         )

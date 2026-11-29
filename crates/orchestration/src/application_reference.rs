@@ -381,6 +381,7 @@ pub fn derive_application_contract(bytes: &[u8]) -> Result<ApplicationContractDr
                 expected_rows: rows,
                 concurrent_calls,
                 persistent_sessions,
+                service_request_waves: Vec::new(),
             })
         } else {
             None
