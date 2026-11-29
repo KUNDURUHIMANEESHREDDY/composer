@@ -114,6 +114,108 @@ fn lexical_terms(text: &str) -> BTreeSet<String> {
     terms
 }
 
+// Normalize a small, domain-level vocabulary for contiguous text units.
+// This is not a library/symbol alias table. Only explicit n-gram terms or
+// descriptions of adjacent character/letter/token units count as evidence.
+fn text_ngram_orders(text: &str) -> BTreeSet<u8> {
+    let words = text
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>();
+    let mut orders = BTreeSet::new();
+    for word in &words {
+        match word.as_str() {
+            "unigram" | "unigrams" => {
+                orders.insert(1);
+            }
+            "bigram" | "bigrams" => {
+                orders.insert(2);
+            }
+            "trigram" | "trigrams" => {
+                orders.insert(3);
+            }
+            _ => {}
+        }
+    }
+    let unit = |w: &str| {
+        matches!(
+            w,
+            "character"
+                | "characters"
+                | "letter"
+                | "letters"
+                | "token"
+                | "tokens"
+                | "word"
+                | "words"
+        )
+    };
+    let adjacency = |w: &str| {
+        matches!(
+            w,
+            "adjacent" | "neighboring" | "neighbouring" | "consecutive" | "contiguous"
+        )
+    };
+    let pair = |w: &str| matches!(w, "pair" | "pairs" | "two" | "2");
+    let triple = |w: &str| matches!(w, "triple" | "triples" | "three" | "3");
+    for window in words.windows(3) {
+        if adjacency(&window[0]) && unit(&window[1]) {
+            if pair(&window[2]) {
+                orders.insert(2);
+            }
+            if triple(&window[2]) {
+                orders.insert(3);
+            }
+        }
+        if adjacency(&window[0]) && unit(&window[2]) {
+            if pair(&window[1]) {
+                orders.insert(2);
+            }
+            if triple(&window[1]) {
+                orders.insert(3);
+            }
+        }
+    }
+    orders
+}
+
+/// A conservative tie-break for an explicit, uniquely supported text-unit
+/// concept. Do not boost ambiguous concepts or contrast clauses. The existing
+/// type filter and independent verifier still control execution acceptance.
+fn unique_ngram_evidence(query: &str, documents: &[String]) -> Vec<f64> {
+    let (positive, negative) = contrast_parts(query);
+    let lower = format!(" {} ", query.to_ascii_lowercase());
+    let wanted = text_ngram_orders(positive);
+    let mut result = vec![0.0; documents.len()];
+    if wanted.len() != 1
+        || !negative.is_empty()
+        || [
+            " rather than ",
+            " instead of ",
+            " without ",
+            " not ",
+            " no ",
+        ]
+        .iter()
+        .any(|marker| lower.contains(marker))
+        || query.contains(['"', '\'', '`'])
+    {
+        return result;
+    }
+    let matches = documents
+        .iter()
+        .enumerate()
+        .filter(|(_, doc)| !text_ngram_orders(doc).is_disjoint(&wanted))
+        .map(|(i, _)| i)
+        .collect::<Vec<_>>();
+    if let [index] = matches.as_slice()
+        && text_ngram_orders(&documents[*index]) == wanted
+    {
+        result[*index] = 0.15;
+    }
+    result
+}
 fn contains_compound_conjunction(text: &str) -> bool {
     let mut token = String::new();
     for ch in text.chars().chain(std::iter::once(' ')) {
@@ -500,6 +602,14 @@ pub(crate) fn rank(
         .len()
         > 1;
     let static_rerank = nightjar && kind == "scalar" && cross_package;
+    // Same-package API descriptions often differ by a domain concept rather
+    // than package-specific vocabulary. Keep this separate from the existing
+    // cross-package contrast scorer; only archive-derived descriptions count.
+    let concept_scores = if nightjar && kind == "scalar" && !cross_package {
+        unique_ngram_evidence(query, &lexical_documents)
+    } else {
+        vec![0.0; candidates.len()]
+    };
     let lexical_scores = if static_rerank {
         let local = lexical_contrast_scores(query, &lexical_documents);
         let spread = local
@@ -538,6 +648,7 @@ pub(crate) fn rank(
                 embedding,
                 logit,
                 lexical_scores[i],
+                concept_scores[i],
             )
         })
         .collect();
@@ -547,13 +658,13 @@ pub(crate) fn rank(
             .then(a.0.package.cmp(&b.0.package))
             .then(a.0.public_symbol.cmp(&b.0.public_symbol))
     });
-    if static_rerank {
+    if static_rerank || concept_scores.iter().any(|score| *score > 0.0) {
         // Static evidence may only reorder the model's top-three shortlist.
         // The shortlist itself remains model-owned, so this cannot push a
         // candidate into or out of NightJar's top-three recall set.
         let shortlist = ordered.len().min(3);
         for item in &mut ordered[..shortlist] {
-            item.1 += 0.4 * item.4;
+            item.1 += 0.4 * item.4 + item.5;
         }
         ordered[..shortlist].sort_by(|a, b| {
             b.1.total_cmp(&a.1)
@@ -564,7 +675,7 @@ pub(crate) fn rank(
     }
     let report = ordered
         .iter()
-        .map(|(c, s, e, l, _)| SemanticRank {
+        .map(|(c, s, e, l, _, _)| SemanticRank {
             package: c.package.clone(),
             symbol: c.public_symbol.clone(),
             score: *s,
@@ -576,13 +687,13 @@ pub(crate) fn rank(
     let mut seen = BTreeSet::new();
     let (mut primary, rest): (Vec<_>, Vec<_>) = ordered
         .into_iter()
-        .partition(|(c, _, _, _, _)| seen.insert(c.upstream_repository.clone()));
+        .partition(|(c, _, _, _, _, _)| seen.insert(c.upstream_repository.clone()));
     primary.extend(rest);
     Ok((
         primary
             .into_iter()
             .take(5)
-            .map(|(c, _, _, _, _)| c)
+            .map(|(c, _, _, _, _, _)| c)
             .collect(),
         report,
     ))
@@ -622,6 +733,50 @@ mod replay_tests {
             &documents,
         );
         assert!(crc[0] >= crc[1]);
+    }
+
+    #[test]
+    fn explicit_text_units_disambiguate_sibling_apis_without_symbol_aliases() {
+        let docs = vec![
+            "compare two strings by matching nearby letters".to_owned(),
+            "compare two strings with a common prefix".to_owned(),
+            "similarity distance using bigrams".to_owned(),
+        ];
+        for query in [
+            "Compare strings by shared adjacent character pairs",
+            "proportion of neighboring letter pairs",
+            "compare consecutive two letters",
+            "overlap of bigrams",
+        ] {
+            assert_eq!(unique_ngram_evidence(query, &docs), vec![0.0, 0.0, 0.15]);
+        }
+        assert_eq!(
+            unique_ngram_evidence("compare character pairs", &docs),
+            vec![0.0; 3]
+        );
+        assert_eq!(
+            unique_ngram_evidence("compare bigrams rather than edit operations", &docs),
+            vec![0.0; 3]
+        );
+        assert_eq!(
+            unique_ngram_evidence("compare bigrams and trigrams", &docs),
+            vec![0.0; 3]
+        );
+        assert_eq!(
+            unique_ngram_evidence(
+                "compare bigrams",
+                &[
+                    "bigrams".into(),
+                    "bigrams and trigrams".into(),
+                    "bigrams".into()
+                ]
+            ),
+            vec![0.0; 3]
+        );
+        assert_eq!(
+            text_ngram_orders("contiguous three tokens"),
+            BTreeSet::from([3])
+        );
     }
 
     #[test]
