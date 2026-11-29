@@ -45,8 +45,8 @@ pub use contract_batch::{
     ContractBatchOptions, compose_contract_batch, compose_contract_batch_linked,
 };
 pub use contract_driven::{
-    ContractDrivenOptions, ContractDrivenResult, compose_contract_driven,
-    compose_contract_from_discovery,
+    ContractDrivenOptions, ContractDrivenResult, compose_contract_behavioral,
+    compose_contract_driven, compose_contract_from_discovery,
 };
 pub use dependencies::{
     DependencyEcosystem, DependencyInventory, DependencyKind, DependencyRequirement,

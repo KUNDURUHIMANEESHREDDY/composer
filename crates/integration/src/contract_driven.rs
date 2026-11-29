@@ -262,6 +262,90 @@ pub fn compose_contract_driven(
     compose_contract_driven_inner(options, None, None)
 }
 
+/// Select an API using an immutable caller-authored contract, not model
+/// similarity or registry search. All type-compatible reviewed candidates
+/// must fit the existing verifier budget; never silently truncate this pool.
+pub fn compose_contract_behavioral(
+    options: &ContractDrivenOptions,
+) -> Result<ContractDrivenResult, VerifiedRustError> {
+    if !options.license_reviewed {
+        return Err(VerifiedRustError::ReviewRequired);
+    }
+    if options.api_kind != "scalar"
+        || !options.strict_closure
+        || options.semantic_model.is_some()
+        || options.semantic_reranker.is_some()
+        || options.semantic_source_context
+    {
+        return Err(VerifiedRustError::Unsafe(
+            "behavioral selection requires scalar APIs, strict closure and no semantic model"
+                .into(),
+        ));
+    }
+    let signature = options.target_signature.as_deref().ok_or_else(|| {
+        VerifiedRustError::Unsafe(
+            "behavioral selection requires an explicit target signature".into(),
+        )
+    })?;
+    let signature = crate::api_signature::parse_rule(&format!("candidate={signature}"))?;
+    let inventory = load_inventory(&options.inventory)?;
+    let mut pool = Vec::new();
+    let mut verified = BTreeSet::new();
+    for candidate in &inventory.approved_sources {
+        let Ok(repo) = composer_repository::GitHubRepository::parse(&candidate.upstream_repository)
+        else {
+            continue;
+        };
+        if options
+            .excluded_owners
+            .iter()
+            .any(|owner| owner.eq_ignore_ascii_case(&repo.owner))
+        {
+            continue;
+        }
+        let key = format!("{}@{}", candidate.package, candidate.version_requirement);
+        if verified.insert(key.clone()) {
+            crate::registry_provenance::verify_archive(
+                &options.registry_cache,
+                &candidate.package,
+                &candidate.version_requirement,
+                &inventory.archive_sha256[&key],
+            )?;
+        }
+        let roots = crate::external_discovery::registry_source_roots(
+            &options.registry_cache,
+            &candidate.package,
+            &candidate.version_requirement,
+        )
+        .ok_or_else(|| VerifiedRustError::Unsafe("reviewed source is not cached".into()))?;
+        if roots.len() != 1 {
+            return Err(VerifiedRustError::Unsafe(
+                "ambiguous cached reviewed source".into(),
+            ));
+        }
+        if crate::api_discovery::semantic_public_api(&roots[0], "scalar", &candidate.public_symbol)
+            .and_then(|api| api.concrete_signature)
+            .is_some_and(|(params, result)| {
+                params == signature.parameters && result == signature.result
+            })
+        {
+            pool.push(candidate.clone());
+        }
+    }
+    if !(1..=5).contains(&pool.len()) {
+        return Err(VerifiedRustError::Unsafe(format!(
+            "behavioral selection requires 1-5 exact type-compatible reviewed APIs; found {}",
+            pool.len()
+        )));
+    }
+    // The original reviewed order is not a semantic ranking. The existing
+    // compiler and isolated behavioral verifier must accept the candidate.
+    let mut report = compose_contract_from_reviewed_pool(options, &pool)?;
+    report.discovery.selection_mode = "offline_typed_behavioral_pool".into();
+    report.limitation = "Exact-signature reviewed offline pool; first independently contract-verified implementation wins. Passing finite tests does not prove uniqueness or universal equivalence.".into();
+    Ok(report)
+}
+
 /// Consume a prior discovery result instead of searching again. Discovery remains
 /// advisory: only independently reviewed pinned inventory entries can execute.
 pub fn compose_contract_from_discovery(

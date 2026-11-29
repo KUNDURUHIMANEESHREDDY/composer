@@ -12,10 +12,10 @@ use composer_integration::{
     BatchRustOptions, ContractBatchOptions, ContractDrivenOptions, ExternalDiscoveryOptions,
     IntegrationOptions, RustWiringOptions, UpstreamCrateOptions, UpstreamGitOptions,
     UpstreamRecoveryCandidate, UpstreamRecoveryOptions, VerifiedRustOptions, apply_integration,
-    compose_contract_batch, compose_contract_driven, compose_verified_rust,
-    compose_verified_rust_batch, discover_external_rust, discover_rust_api_contracts,
-    plan_integration, recover_upstream_crate, verify_capsule, verify_upstream_crate,
-    verify_upstream_git, verify_upstream_git_candidates, wire_rust_module,
+    compose_contract_batch, compose_contract_behavioral, compose_contract_driven,
+    compose_verified_rust, compose_verified_rust_batch, discover_external_rust,
+    discover_rust_api_contracts, plan_integration, recover_upstream_crate, verify_capsule,
+    verify_upstream_crate, verify_upstream_git, verify_upstream_git_candidates, wire_rust_module,
 };
 use composer_intelligence::{
     CapsuleOptions, analyze_repository, create_feature_capsule, recommend_feature_seeds,
@@ -291,6 +291,9 @@ enum Command {
     },
     /// Discover live Rust APIs and select a reviewed implementation using independent target tests.
     ComposeDiscoveredRust {
+        /// Offline exact-type reviewed pool; select only by independent contracts.
+        #[arg(long, conflicts_with = "semantic_model", requires = "target_signature")]
+        behavioral_only: bool,
         /// Local safetensors encoder directory or pinned NightJar INT8 ONNX file; no downloads.
         #[arg(long)]
         semantic_model: Option<PathBuf>,
@@ -1116,6 +1119,7 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             println!("{}", serde_json::to_string_pretty(&result)?);
         }
         Command::ComposeDiscoveredRust {
+            behavioral_only,
             semantic_model,
             semantic_reranker,
             semantic_source_context,
@@ -1132,7 +1136,7 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             no_default_features,
             license_reviewed,
         } => {
-            let report = compose_contract_driven(&ContractDrivenOptions {
+            let options = ContractDrivenOptions {
                 query,
                 target,
                 inventory,
@@ -1145,14 +1149,19 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
                 api_kind,
                 disable_default_features: no_default_features,
                 license_reviewed,
-                strict_closure: false,
+                strict_closure: behavioral_only,
                 compiler_pool: false,
                 semantic_model,
                 semantic_reranker,
                 semantic_source_context,
                 target_member: None,
                 strict_git_cache: None,
-            })?;
+            };
+            let report = if behavioral_only {
+                compose_contract_behavioral(&options)?
+            } else {
+                compose_contract_driven(&options)?
+            };
             println!("{}", serde_json::to_string_pretty(&report)?);
             if !report.completed {
                 return Err(
