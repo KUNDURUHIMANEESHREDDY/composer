@@ -364,6 +364,84 @@ pub fn compose_verified_polyglot(
     result
 }
 
+/// An independently authored transition. Input is {"state": previous actual
+/// state, "operation": operation}. Output must equal the full reviewed
+/// {"state": ..., "result": ...} expectation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApplicationStateTransition {
+    pub group_index: usize,
+    pub component_index: usize,
+    pub operation: serde_json::Value,
+    pub expected_state: serde_json::Value,
+    pub expected_result: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApplicationStateTrace {
+    pub initial_state: serde_json::Value,
+    pub transitions: Vec<ApplicationStateTransition>,
+}
+
+/// Validate bounded trace coverage before starting the transaction.
+pub fn validate_application_state_traces(
+    group_sizes: &[usize],
+    traces: &[ApplicationStateTrace],
+) -> Result<(), PolyglotError> {
+    use std::collections::BTreeSet;
+    let invalid = |s: &str| PolyglotError::InvalidOutput(s.into());
+    if traces.is_empty() {
+        return Ok(());
+    }
+    if !(1..=4).contains(&traces.len()) {
+        return Err(invalid("state trace count exceeds four"));
+    }
+    let mut covered = BTreeSet::new();
+    let mut transition_count = 0usize;
+    let mut returns_across_groups = false;
+    for trace in traces {
+        if !(2..=16).contains(&trace.transitions.len())
+            || serde_json::to_vec(&trace.initial_state)?.len() > MAX_CONTRACT_BYTES / 4
+        {
+            return Err(invalid("invalid initial state or transition count"));
+        }
+        transition_count += trace.transitions.len();
+        if transition_count > 32 {
+            return Err(invalid("state transition budget exceeded"));
+        }
+        let mut visited = BTreeSet::new();
+        let mut previous = None;
+        for step in &trace.transitions {
+            if group_sizes
+                .get(step.group_index)
+                .is_none_or(|size| step.component_index >= *size)
+            {
+                return Err(invalid(
+                    "state transition references unknown group or component",
+                ));
+            }
+            for value in [&step.operation, &step.expected_state, &step.expected_result] {
+                if serde_json::to_vec(value)?.len() > MAX_CONTRACT_BYTES / 4 {
+                    return Err(invalid("state transition JSON exceeds limit"));
+                }
+            }
+            if previous != Some(step.group_index) && visited.contains(&step.group_index) {
+                returns_across_groups = true;
+            }
+            visited.insert(step.group_index);
+            previous = Some(step.group_index);
+            covered.insert((step.group_index, step.component_index));
+        }
+    }
+    if !returns_across_groups || covered.len() != group_sizes.iter().sum::<usize>() {
+        return Err(invalid(
+            "state traces must cover every staged component and revisit a group after another group",
+        ));
+    }
+    Ok(())
+}
+
 /// Independently replay a pipeline spanning multiple staged polyglot output
 /// groups. Only already reviewed components may participate. Runtime bytes
 /// must match the staged and original verified capsules, with no extra files.
@@ -371,6 +449,15 @@ pub fn compose_verified_polyglot(
 pub fn verify_staged_application_pipeline(
     groups: &[(PathBuf, Vec<PolyglotComponent>)],
     cases: &[PolyglotPipelineCase],
+    parent: &Path,
+) -> Result<serde_json::Value, PolyglotError> {
+    verify_staged_application_workflows(groups, cases, &[], parent)
+}
+
+pub fn verify_staged_application_workflows(
+    groups: &[(PathBuf, Vec<PolyglotComponent>)],
+    cases: &[PolyglotPipelineCase],
+    traces: &[ApplicationStateTrace],
     parent: &Path,
 ) -> Result<serde_json::Value, PolyglotError> {
     use sha2::{Digest, Sha256};
@@ -392,6 +479,11 @@ pub fn verify_staged_application_pipeline(
             return Err(invalid("application contract exceeds JSON limit"));
         }
     }
+    let sizes = groups
+        .iter()
+        .map(|(_, components)| components.len())
+        .collect::<Vec<_>>();
+    validate_application_state_traces(&sizes, traces)?;
     let mut prepared = Vec::new();
     let mut identity = Vec::new();
     let mut roots = HashSet::new();
@@ -516,9 +608,47 @@ pub fn verify_staged_application_pipeline(
                 });
             }
         }
+        let mut transitions_passed = 0usize;
+        let mut traces_passed = 0usize;
+        for (trace_index, trace) in traces.iter().enumerate() {
+            let mut state = trace.initial_state.clone();
+            for (step_index, step) in trace.transitions.iter().enumerate() {
+                let index = sizes[..step.group_index].iter().sum::<usize>() + step.component_index;
+                let (id, component, runtime) = &prepared[index];
+                let request = serde_json::json!({"state":state,"operation":step.operation});
+                let actual = execute_component(
+                    id,
+                    component,
+                    runtime,
+                    &scratch.join(format!(
+                        "trace-{}-transition-{}",
+                        trace_index + 1,
+                        step_index + 1
+                    )),
+                    step_index + 1,
+                    &request,
+                )?;
+                let expected =
+                    serde_json::json!({"state":step.expected_state,"result":step.expected_result});
+                if actual != expected {
+                    return Err(PolyglotError::OutputMismatch {
+                        capability_id: "application-state-trace".into(),
+                        case_index: step_index + 1,
+                        reason: format!("state or result mismatch in trace {}", trace_index + 1),
+                    });
+                }
+                // Carry only the actual verified output into the next call.
+                state = actual["state"].clone();
+                transitions_passed += 1;
+            }
+            traces_passed += 1;
+        }
         Ok(
-            serde_json::json!({"schema_version":1,"scope":"cross-group staged JSON process pipeline",
+            serde_json::json!({"schema_version":1,"scope":"cross-group staged JSON process pipeline and explicit state transitions",
             "cases_passed":cases.len(),"contracts_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(cases)?)),
+            "state_traces_passed":traces_passed,"state_transitions_passed":transitions_passed,
+            "state_contracts_sha256":format!("{:x}",Sha256::digest(serde_json::to_vec(traces)?)),
+            "state_isolation":"fresh initial JSON state per trace; isolated process per transition",
             "steps":identity,"network":"none","runtime_bytes_verified":true}),
         )
     })();
