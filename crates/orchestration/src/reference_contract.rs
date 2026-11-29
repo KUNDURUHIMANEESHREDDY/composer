@@ -16,9 +16,9 @@ struct Reference {
     probes: Vec<Vec<String>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum Expr {
+pub(crate) enum Expr {
     Input {
         index: usize,
     },
@@ -27,6 +27,12 @@ enum Expr {
     },
     Boolean {
         value: bool,
+    },
+    Text {
+        value: String,
+    },
+    List {
+        values: Vec<i64>,
     },
     Unary {
         op: Unary,
@@ -43,15 +49,20 @@ enum Expr {
         else_value: Box<Expr>,
     },
 }
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Unary {
+pub(crate) enum Unary {
     Neg,
     Not,
+    Length,
+    AsciiLower,
+    Reverse,
+    Sum,
+    Sort,
 }
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Binary {
+pub(crate) enum Binary {
     Add,
     Sub,
     Mul,
@@ -65,22 +76,31 @@ enum Binary {
     Ge,
     And,
     Or,
+    Contains,
+    Concat,
+    Push,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Type {
+pub(crate) enum Type {
     Integer,
     Boolean,
+    Text,
+    List,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Scalar {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Scalar {
     Integer(i128),
     Boolean(bool),
+    Text(String),
+    List(Vec<i64>),
 }
 impl Scalar {
-    fn text(self) -> String {
+    pub(crate) fn text(&self) -> String {
         match self {
             Self::Integer(v) => v.to_string(),
             Self::Boolean(v) => v.to_string(),
+            Self::Text(v) => v.clone(),
+            Self::List(v) => serde_json::to_string(v).expect("integer array serializes"),
         }
     }
 }
@@ -97,23 +117,31 @@ fn bounds(ty: &str) -> Option<(i128, i128)> {
         _ => return None,
     })
 }
-fn scalar_type(ty: &str) -> Result<Type, String> {
+pub(crate) fn scalar_type(ty: &str) -> Result<Type, String> {
     if ty == "bool" {
         Ok(Type::Boolean)
+    } else if matches!(ty, "String" | "&str") {
+        Ok(Type::Text)
+    } else if ty == "Vec<i64>" {
+        Ok(Type::List)
     } else if bounds(ty).is_some() {
         Ok(Type::Integer)
     } else {
-        Err("reference oracle supports integer and boolean signatures only".into())
+        Err("unsupported reference oracle type".into())
     }
 }
-fn parse_scalar(s: &str, ty: &str) -> Result<Scalar, String> {
+pub(crate) fn parse_scalar(s: &str, ty: &str) -> Result<Scalar, String> {
     literal(s, ty)?; // enforces declared width, literal grammar and byte limits
     match scalar_type(ty)? {
         Type::Boolean => Ok(Scalar::Boolean(s == "true")),
         Type::Integer => Ok(Scalar::Integer(s.parse().map_err(|_| "invalid integer")?)),
+        Type::Text => Ok(Scalar::Text(s.into())),
+        Type::List => Ok(Scalar::List(
+            serde_json::from_str(s).map_err(|_| "invalid integer list")?,
+        )),
     }
 }
-fn expression_type(
+pub(crate) fn expression_type(
     expr: &Expr,
     params: &[Type],
     depth: usize,
@@ -131,10 +159,19 @@ fn expression_type(
             .ok_or("reference input index out of range".into()),
         Expr::Integer { .. } => Ok(Type::Integer),
         Expr::Boolean { .. } => Ok(Type::Boolean),
+        Expr::Text { value } if value.len() <= 256 => Ok(Type::Text),
+        Expr::List { values } if values.len() <= 32 => Ok(Type::List),
+        Expr::Text { .. } | Expr::List { .. } => Err("reference literal exceeds bounds".into()),
         Expr::Unary { op, value } => {
             let t = expression_type(value, params, depth + 1, nodes)?;
             match (op, t) {
                 (Unary::Neg, Type::Integer) | (Unary::Not, Type::Boolean) => Ok(t),
+                (Unary::Length, Type::Text | Type::List) | (Unary::Sum, Type::List) => {
+                    Ok(Type::Integer)
+                }
+                (Unary::AsciiLower, Type::Text)
+                | (Unary::Reverse, Type::Text | Type::List)
+                | (Unary::Sort, Type::List) => Ok(t),
                 _ => Err(mismatch()),
             }
         }
@@ -143,6 +180,14 @@ fn expression_type(
             let b = expression_type(right, params, depth + 1, nodes)?;
             match op {
                 Binary::Eq | Binary::Ne if a == b => Ok(Type::Boolean),
+                Binary::Contains
+                    if (a, b) == (Type::Text, Type::Text)
+                        || (a, b) == (Type::List, Type::Integer) =>
+                {
+                    Ok(Type::Boolean)
+                }
+                Binary::Concat if a == b && matches!(a, Type::Text | Type::List) => Ok(a),
+                Binary::Push if (a, b) == (Type::List, Type::Integer) => Ok(Type::List),
                 Binary::And | Binary::Or if a == Type::Boolean && b == a => Ok(Type::Boolean),
                 Binary::Lt | Binary::Le | Binary::Gt | Binary::Ge
                     if a == Type::Integer && b == a =>
@@ -173,17 +218,32 @@ fn expression_type(
         }
     }
 }
-fn evaluate(expr: &Expr, inputs: &[Scalar]) -> Result<Scalar, String> {
-    use Scalar::{Boolean as B, Integer as I};
+pub(crate) fn evaluate(expr: &Expr, inputs: &[Scalar]) -> Result<Scalar, String> {
+    use Scalar::{Boolean as B, Integer as I, List as L, Text as T};
     let bad = || "reference evaluation type mismatch".to_string();
     let arithmetic = || "reference arithmetic overflow or division by zero".to_string();
-    Ok(match expr {
-        Expr::Input { index } => *inputs.get(*index).ok_or("missing reference input")?,
+    let value = match expr {
+        Expr::Input { index } => inputs.get(*index).ok_or("missing reference input")?.clone(),
         Expr::Integer { value } => I(*value as i128),
         Expr::Boolean { value } => B(*value),
+        Expr::Text { value } => T(value.clone()),
+        Expr::List { values } => L(values.clone()),
         Expr::Unary { op, value } => match (op, evaluate(value, inputs)?) {
             (Unary::Neg, I(a)) => I(a.checked_neg().ok_or_else(arithmetic)?),
             (Unary::Not, B(a)) => B(!a),
+            (Unary::Length, T(a)) => I(a.chars().count() as i128),
+            (Unary::Length, L(a)) => I(a.len() as i128),
+            (Unary::AsciiLower, T(a)) => T(a.to_ascii_lowercase()),
+            (Unary::Reverse, T(a)) => T(a.chars().rev().collect()),
+            (Unary::Reverse, L(mut a)) => {
+                a.reverse();
+                L(a)
+            }
+            (Unary::Sort, L(mut a)) => {
+                a.sort_unstable();
+                L(a)
+            }
+            (Unary::Sum, L(a)) => I(a.into_iter().map(i128::from).sum()),
             _ => return Err(bad()),
         },
         Expr::If {
@@ -198,13 +258,27 @@ fn evaluate(expr: &Expr, inputs: &[Scalar]) -> Result<Scalar, String> {
         Expr::Binary { op, left, right } => {
             let a = evaluate(left, inputs)?;
             // Respect boolean short circuit semantics.
-            if matches!((op, a), (Binary::And, B(false)) | (Binary::Or, B(true))) {
+            if matches!((op, &a), (Binary::And, B(false)) | (Binary::Or, B(true))) {
                 return Ok(a);
             }
             let b = evaluate(right, inputs)?;
             match (op, a, b) {
                 (Binary::Eq, a, b) => B(a == b),
                 (Binary::Ne, a, b) => B(a != b),
+                (Binary::Contains, T(a), T(b)) => B(a.contains(&b)),
+                (Binary::Contains, L(a), I(b)) => B(i64::try_from(b).is_ok_and(|n| a.contains(&n))),
+                (Binary::Concat, T(mut a), T(b)) => {
+                    a.push_str(&b);
+                    T(a)
+                }
+                (Binary::Concat, L(mut a), L(b)) => {
+                    a.extend(b);
+                    L(a)
+                }
+                (Binary::Push, L(mut a), I(b)) => {
+                    a.push(i64::try_from(b).map_err(|_| arithmetic())?);
+                    L(a)
+                }
                 (Binary::And, B(a), B(b)) => B(a && b),
                 (Binary::Or, B(a), B(b)) => B(a || b),
                 (Binary::Lt, I(a), I(b)) => B(a < b),
@@ -219,7 +293,11 @@ fn evaluate(expr: &Expr, inputs: &[Scalar]) -> Result<Scalar, String> {
                 _ => return Err(bad()),
             }
         }
-    })
+    };
+    if matches!(&value,T(s) if s.len()>256) || matches!(&value,L(v) if v.len()>32) {
+        return Err("reference intermediate exceeds text/list bounds".into());
+    }
+    Ok(value)
 }
 fn constants(expr: &Expr, out: &mut BTreeSet<i128>) {
     match expr {
@@ -252,6 +330,16 @@ fn auto_probes(params: &[&str], expr: &Expr) -> Result<Vec<Vec<String>>, String>
     for ty in params {
         let values = if *ty == "bool" {
             vec!["false".into(), "true".into()]
+        } else if matches!(*ty, "String" | "&str") {
+            ["", "a", "ABC", "a B", "\u{e9}", "\u{1f642}"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
+        } else if *ty == "Vec<i64>" {
+            ["[]", "[0]", "[1,-1]", "[3,1,3]", "[-2,0,2]"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect()
         } else {
             let (lo, hi) = bounds(ty).ok_or("unsupported probe type")?;
             let mut values = BTreeSet::from([lo, hi, 0]);
@@ -273,6 +361,10 @@ fn auto_probes(params: &[&str], expr: &Expr) -> Result<Vec<Vec<String>>, String>
         .map(|t| {
             if *t == "bool" {
                 "false".into()
+            } else if matches!(*t, "String" | "&str") {
+                String::new()
+            } else if *t == "Vec<i64>" {
+                "[]".into()
             } else {
                 "0".into()
             }

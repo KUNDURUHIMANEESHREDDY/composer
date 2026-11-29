@@ -72,6 +72,7 @@ fn supported(t: &str, result: bool) -> bool {
             | "i64"
             | "isize"
             | "String"
+            | "Vec<i64>"
     ) || (!result && t == "&str")
 }
 pub(crate) fn parse_signature(s: &str) -> Result<(&str, Vec<&str>, &str), String> {
@@ -124,6 +125,20 @@ pub(crate) fn literal(value: &str, ty: &str) -> Result<String, String> {
         }
         "&str" => format!("{value:?}"),
         "String" => format!("String::from({value:?})"),
+        "Vec<i64>" => {
+            let values: Vec<i64> = serde_json::from_str(value).map_err(|_| invalid())?;
+            if values.len() > 32 {
+                return Err(invalid());
+            }
+            format!(
+                "vec![{}]",
+                values
+                    .iter()
+                    .map(|v| format!("{v}i64"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
         "u8" => number!(u8, "u8"),
         "u16" => number!(u16, "u16"),
         "u32" => number!(u32, "u32"),

@@ -17,9 +17,11 @@ mod glue_search;
 mod model;
 mod reference_contract;
 mod scheduler;
+mod spec_extract;
 pub use reference_contract::{
     ReferenceCase, ReferenceContract, ReferenceCorrection, derive_reference_contract,
 };
+pub use spec_extract::{ExtractedSpecification, extract_catalog_spec, extract_reference_spec};
 
 pub use model::{
     BindingManifest, BindingRule, BindingSelector, DecisionBinding, DecisionExecutionRecord,

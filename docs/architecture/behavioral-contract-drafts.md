@@ -39,7 +39,7 @@ Add --draft draft.json to check a prior model report with the same requirement
 and signature. Existing output files are refused. The report includes the
 reference SHA-256, recomputed cases, corrections and original uncertainties.
 
-The reference language supports 1-4 integer/boolean inputs, typed input
+The reference language supports 1-4 integer, Boolean, string (&str or String), or Vec<i64> inputs, typed input
 indices, signed i64 constants, booleans, unary neg/not, binary arithmetic
 (add/sub/mul/div/rem), comparisons (eq/ne/lt/le/gt/ge), boolean and/or, and
 conditional expressions (if with condition, then_value, else_value).
@@ -63,5 +63,49 @@ execution_authorized, independently_verified and
 specification_independently_verified are false. No candidate code executes,
 no test file is installed, and no existing acceptance test is changed.
 Unrestricted natural-language specification correctness, floating-point,
-string/collection, stateful and cross-language behavioral synthesis remain
-outside this reference evaluator's scope.
+general collection types, arbitrary stateful applications, and cross-language
+behavioral synthesis remain outside this evaluator's scope.
+
+## Model-extracted specifications with withheld evidence
+
+Use composer extract-reference-spec --evidence evidence.json --provider ollama
+--model lfm3:1.7b --output report.json. The evidence file is supplied by the
+caller, never sent to the model. Its requirement and exact signature are the
+only behavioral description sent, together with the pure/state_transition mode.
+The model proposes a restricted expression, not Rust code. A mismatched
+observation fails without publishing a report or feeding the expected answer
+back to the model. Unresolved ambiguity produces an advisory report and nonzero
+exit status. Evidence bytes are hashed. Passing observations is not a proof
+that the expression completely captures the requirement.
+
+For pure functions, evidence contains requirement, signature, and cases
+(an array of objects with inputs and expected, all string-valued literals).
+For a state transition, the signature's first input and return type must be
+identical, and traces contain initial state and steps (inputs for the remaining
+parameters, plus expected_state). Each evaluated next state becomes the
+next step's actual input. At least two distinct traces of two or more steps
+are required, with at most eight traces and 64 total steps. No persistent
+application state is modified or application code executed.
+
+Additional expression nodes text (value) and list (values of signed i64) are
+supported. Unary operations include length (Unicode scalar values, not UTF-8
+bytes or grapheme clusters, or element count), ascii_lower, reverse, sum
+and sort. Binary operations include contains (substring or integer membership),
+concat, and push (append integer to list). Lists have at most 32 elements;
+text is bounded at 256 UTF-8 bytes. List-valued argument and result literals
+are JSON arrays encoded as strings, with the existing 256-byte literal
+bound. Type checking also checks branches that are not evaluated. All
+operations remain bounded and side-effect-free. This is a finite transition
+interpreter, not a general application simulator.
+
+The live harness tests/test_live_spec_extract.py supplies three fixed
+independent evidence sets: Unicode scalar counting, sorted integer lists
+with duplicates, and queue append across evolving state. It reports actual
+provider success and never replaces a failed output with a scripted model.
+
+The optional --typed-catalog flag enumerates type-compatible primitive input,
+unary and binary expressions (1-64 candidates) and asks the model to choose
+an exact ID. Candidate construction uses signature types, not evidence or
+requirement keywords. Only descriptions and IDs are sent. Nested expressions
+and expressions requiring constants use the expression-tree mode instead.
+Set COMPOSER_SPEC_CATALOG=1 to run the same live harness in catalog mode.

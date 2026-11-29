@@ -105,6 +105,20 @@ enum Command {
         #[arg(long)]
         output: PathBuf,
     },
+    /// Extract a bounded specification and evaluate it against withheld caller evidence.
+    ExtractReferenceSpec {
+        /// Select from exact-type primitive expressions rather than generating a tree.
+        #[arg(long)]
+        typed_catalog: bool,
+        #[arg(long)]
+        evidence: PathBuf,
+        #[arg(long, value_parser = ["openai", "anthropic", "gemini", "ollama"])]
+        provider: String,
+        #[arg(long)]
+        model: String,
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// Derive and check contract examples against a caller-supplied reference expression.
     DeriveReferenceContract {
         #[arg(long)]
@@ -718,6 +732,42 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
                 serde_json::from_slice(&read_bounded_regular(&context, 1024 * 1024)?)?;
             let proof = composer_orchestration::compose_glue_search(&options, max_attempts)?;
             println!("{}", serde_json::to_string_pretty(&proof)?);
+        }
+        Command::ExtractReferenceSpec {
+            typed_catalog,
+            evidence,
+            provider,
+            model,
+            output,
+        } => {
+            use composer_orchestration::{
+                HttpCompositionModel, ModelProvider, extract_catalog_spec, extract_reference_spec,
+            };
+            if output.exists() {
+                return Err("specification output already exists".into());
+            }
+            let provider = match provider.as_str() {
+                "openai" => ModelProvider::OpenAi,
+                "anthropic" => ModelProvider::Anthropic,
+                "gemini" => ModelProvider::Gemini,
+                "ollama" => ModelProvider::Ollama,
+                _ => return Err("invalid provider".into()),
+            };
+            let bytes = read_bounded_regular(&evidence, 65536)?;
+            let model = HttpCompositionModel { provider, model };
+            let report = if typed_catalog {
+                extract_catalog_spec(&model, &bytes)?
+            } else {
+                extract_reference_spec(&model, &bytes)?
+            };
+            write_new_file(&output, &serde_json::to_vec_pretty(&report)?)?;
+            println!(
+                "Specification: {} independent cases and {} transitions checked. Execution not authorized.",
+                report.cases_checked, report.transition_steps_checked
+            );
+            if !report.evidence_matches {
+                return Err("specification remains unresolved".into());
+            }
         }
         Command::DeriveReferenceContract {
             reference,
