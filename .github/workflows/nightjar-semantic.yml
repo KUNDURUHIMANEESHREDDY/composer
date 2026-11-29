@@ -8,6 +8,8 @@ on:
       - crates/integration/src/semantic_retrieval.rs
       - crates/integration/src/semantic_encoder.py
       - crates/integration/src/semantic_nightjar.py
+      - crates/integration/src/semantic_memory.py
+      - tests/test_semantic_memory.py
       - crates/integration/src/contract_driven.rs
       - tests/test_semantic_multidomain_public.py
       - tests/test_semantic_nightjar_backend.py
@@ -94,7 +96,9 @@ jobs:
           echo "PASS pinned NightJar revision d53613dac376a7177fd7089664124200f1dfd5a3"
 
       - name: Run INT8 backend fail-closed tests
-        run: python tests/test_semantic_nightjar_backend.py
+        run: |
+          python tests/test_semantic_memory.py
+          python tests/test_semantic_nightjar_backend.py
 
       - name: Prepare digest-pinned offline Rust verifier image
         run: bash scripts/prefetch-pinned-rust-verifier.sh

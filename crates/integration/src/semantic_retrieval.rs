@@ -20,7 +20,11 @@ pub struct SemanticRank {
 }
 
 const ENCODER: &str = include_str!("semantic_encoder.py");
-const NIGHTJAR: &str = include_str!("semantic_nightjar.py");
+const NIGHTJAR: &str = concat!(
+    include_str!("semantic_memory.py"),
+    "\n",
+    include_str!("semantic_nightjar.py")
+);
 
 fn pinned_nightjar_requested(model: &Path) -> bool {
     model.is_absolute()

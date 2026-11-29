@@ -8,10 +8,13 @@ import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
 SCRIPT=ROOT/"crates/integration/src/semantic_nightjar.py"
+MEMORY=SCRIPT.with_name("semantic_memory.py")
+# Mirror the exact embedded source passed to Python by the Rust ranker.
+SOURCE=MEMORY.read_text(encoding="utf-8")+"\n"+SCRIPT.read_text(encoding="utf-8")
 
 class NightJarBackend(unittest.TestCase):
     def invoke(self,model,reranker=""):
-        return subprocess.run([sys.executable,"-I",str(SCRIPT),str(model),reranker,"docs",
+        return subprocess.run([sys.executable,"-I","-c",SOURCE,str(model),reranker,"docs",
             json.dumps(["query",["candidate"]])],capture_output=True,text=True,timeout=15)
     def test_rejects_unknown_path(self):
         with tempfile.TemporaryDirectory() as t:

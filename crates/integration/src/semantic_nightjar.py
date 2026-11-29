@@ -23,6 +23,7 @@ def pinned_bytes(relative, limit):
         raise ValueError("invalid pinned NightJar artifact: " + relative)
     return data
 
+require_nightjar_headroom()
 model_bytes = pinned_bytes("onnx/model_quantized.onnx", 110392861)
 manifest = json.loads(pinned_bytes("onnx/manifest.json", 65536))
 if (manifest["revision"], manifest["pooling"], manifest["normalize"], manifest["dimensions"]) != ("b9522c84bad8b17d61373e2ebd7cf53d80c406d4", "cls", True, 768):
