@@ -226,6 +226,7 @@ mod tests {
         assert!(!parse_lock_source(&exact).unwrap().2);
         assert!(parse_lock_source(&branch).unwrap().2);
         for source in [
+            "git+https://github.com/example/repo.git?branch=main#aaaaaaa".into(),
             format!("git+https://github.com/example/repo?rev=aaaaaaa#{rev}"),
             "git+https://github.com/example/repo?branch=../main#aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
             format!("git+https://github.com/example/repo?tag=v1#{rev}"),
