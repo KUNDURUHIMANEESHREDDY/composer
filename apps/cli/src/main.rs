@@ -1099,6 +1099,7 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             license_reviewed,
         } => {
             let report = compose_contract_batch(&ContractBatchOptions {
+                reviewed_stage_candidates: Default::default(),
                 target,
                 semantic_model,
                 semantic_reranker,

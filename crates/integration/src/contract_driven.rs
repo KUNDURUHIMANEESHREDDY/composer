@@ -259,7 +259,7 @@ fn load_inventory(path: &Path) -> Result<ReviewedApiInventory, VerifiedRustError
 pub fn compose_contract_driven(
     options: &ContractDrivenOptions,
 ) -> Result<ContractDrivenResult, VerifiedRustError> {
-    compose_contract_driven_inner(options, None)
+    compose_contract_driven_inner(options, None, None)
 }
 
 /// Consume a prior discovery result instead of searching again. Discovery remains
@@ -269,7 +269,16 @@ pub fn compose_contract_from_discovery(
     discovery: &ExternalDiscoveryResult,
 ) -> Result<ContractDrivenResult, VerifiedRustError> {
     validate_linked_discovery(options, discovery)?;
-    compose_contract_driven_inner(options, Some(discovery))
+    compose_contract_driven_inner(options, Some(discovery), None)
+}
+
+/// Explicit reviewed pool for transactional stage replay. No candidate can
+/// enter the pool unless its full identity occurs in the validated inventory.
+pub(crate) fn compose_contract_from_reviewed_pool(
+    options: &ContractDrivenOptions,
+    pool: &[UpstreamRecoveryCandidate],
+) -> Result<ContractDrivenResult, VerifiedRustError> {
+    compose_contract_driven_inner(options, None, Some(pool))
 }
 
 fn validate_linked_discovery(
@@ -293,6 +302,7 @@ fn validate_linked_discovery(
 fn compose_contract_driven_inner(
     options: &ContractDrivenOptions,
     prior_discovery: Option<&ExternalDiscoveryResult>,
+    reviewed_pool: Option<&[UpstreamRecoveryCandidate]>,
 ) -> Result<ContractDrivenResult, VerifiedRustError> {
     if !options.license_reviewed {
         return Err(VerifiedRustError::ReviewRequired);
@@ -323,13 +333,54 @@ fn compose_contract_driven_inner(
             "reranking requires a semantic encoder".into(),
         ));
     }
-    if options.api_kind == "trait" && options.semantic_model.is_none() {
+    if options.api_kind == "trait" && options.semantic_model.is_none() && reviewed_pool.is_none() {
         return Err(VerifiedRustError::Unsafe(
             "trait selection requires semantic mode and explicit reviewed method paths".into(),
         ));
     }
     let mut semantic_ranking = Vec::new();
-    let semantic_candidates = if let Some(model) = &options.semantic_model {
+    let semantic_candidates = if let Some(pool) = reviewed_pool {
+        if !options.strict_closure || !(1..=5).contains(&pool.len()) {
+            return Err(VerifiedRustError::Unsafe(
+                "explicit pool requires strict closure and 1-5 candidates".into(),
+            ));
+        }
+        let mut seen = BTreeSet::new();
+        for candidate in pool {
+            let version = semver::Version::parse(&candidate.version_requirement).ok();
+            if version
+                .as_ref()
+                .is_none_or(|v| !v.pre.is_empty() || v.to_string() != candidate.version_requirement)
+                || !inventory.archive_sha256.contains_key(&format!(
+                    "{}@{}",
+                    candidate.package, candidate.version_requirement
+                ))
+                || !inventory.approved_sources.iter().any(|c| {
+                    identity(c) == identity(candidate)
+                        && c.upstream_commit == candidate.upstream_commit
+                })
+                || !seen.insert(identity(candidate))
+                || composer_repository::GitHubRepository::parse(&candidate.upstream_repository)
+                    .ok()
+                    .is_none_or(|repo| {
+                        options
+                            .excluded_owners
+                            .iter()
+                            .any(|o| o.eq_ignore_ascii_case(&repo.owner))
+                    })
+                || !crate::external_discovery::cached_reviewed_api(
+                    &options.registry_cache,
+                    candidate,
+                    &options.api_kind,
+                )
+            {
+                return Err(VerifiedRustError::Unsafe(
+                    "explicit pool candidate is not exact, reviewed, cached and eligible".into(),
+                ));
+            }
+        }
+        Some(pool.to_vec())
+    } else if let Some(model) = &options.semantic_model {
         if !matches!(
             options.api_kind.as_str(),
             "scalar" | "generic" | "trait" | "macro"
@@ -369,7 +420,9 @@ fn compose_contract_driven_inner(
             query: options.query.clone(),
             function_name: None,
             api_kind: options.api_kind.clone(),
-            selection_mode: if options.semantic_reranker.is_some() {
+            selection_mode: if reviewed_pool.is_some() {
+                "explicit_reviewed_stage_pool"
+            } else if options.semantic_reranker.is_some() {
                 "offline_cross_encoder_reviewed_pool"
             } else {
                 "offline_embedding_reviewed_pool"
@@ -414,7 +467,8 @@ fn compose_contract_driven_inner(
     // Typed contracts may consider reviewed public functions even when their
     // names share no query words. Actual Rust compilation and independent
     // tests, not a name match, decide acceptance. Bound this pool to five.
-    if prior_discovery.is_none()
+    if reviewed_pool.is_none()
+        && prior_discovery.is_none()
         && options.semantic_model.is_none()
         && options.compiler_pool
         && options.target_signature.is_some()

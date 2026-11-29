@@ -292,6 +292,14 @@ fn retryable_repair_failure(binding: &DecisionBinding, failure: &EngineFailure) 
             && failure
                 .message
                 .starts_with("polyglot behavioral mismatch: "))
+        || (matches!(binding, DecisionBinding::RecoverUpstreamRust { .. })
+            && failure.class == composer_core::FailureClass::Contract
+            && failure.message == "reviewed upstream behavioral pool exhausted")
+        || (matches!(binding, DecisionBinding::ContractBatchRust { .. })
+            && failure.class == composer_core::FailureClass::Contract
+            && failure
+                .message
+                .starts_with("reviewed batch pool exhausted: "))
 }
 
 /// Only reviewed implementation capsules may change. Keep every independent
@@ -319,6 +327,105 @@ pub(crate) fn polyglot_repair_compatible(
     Ok(changed && serde_json::to_value(a)? == serde_json::to_value(normalized)?)
 }
 
+/// Upstream retry may change only the exact reviewed candidate pool; batch
+/// retry may change only selection strategy, never the plan or inventory.
+pub(crate) fn rust_repair_compatible(
+    primary: &DecisionBinding,
+    replacement: &DecisionBinding,
+) -> Result<bool, serde_json::Error> {
+    let mut a = serde_json::to_value(primary)?;
+    let mut b = serde_json::to_value(replacement)?;
+    match (primary, replacement) {
+        (
+            DecisionBinding::RecoverUpstreamRust {
+                candidates: old,
+                reviewed_archive_pins: Some(pins),
+                strict_closure: true,
+                license_reviewed: true,
+                ..
+            },
+            DecisionBinding::RecoverUpstreamRust {
+                candidates: new,
+                strict_closure: true,
+                license_reviewed: true,
+                ..
+            },
+        ) => {
+            if !(1..=5).contains(&old.len()) || !(1..=5).contains(&new.len()) {
+                return Ok(false);
+            }
+            let mut seen = std::collections::BTreeSet::new();
+            for candidate in old.iter().chain(new) {
+                let version = &candidate.version_requirement;
+                // Exact numeric stable releases only; no floating/range selectors.
+                let parts: Vec<_> = version.split('.').collect();
+                if parts.len() != 3
+                    || parts
+                        .iter()
+                        .any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+                    || !pins
+                        .get(&format!("{}@{}", candidate.package, version))
+                        .is_some_and(|p| {
+                            p.len() == 64
+                                && p.bytes()
+                                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                        })
+                    || !seen.insert((&candidate.package, version, &candidate.public_symbol))
+                {
+                    return Ok(false);
+                }
+            }
+            a.as_object_mut()
+                .expect("binding object")
+                .remove("candidates");
+            b.as_object_mut()
+                .expect("binding object")
+                .remove("candidates");
+            Ok(a == b)
+        }
+        (
+            DecisionBinding::ContractBatchRust {
+                discovery_decision_ids: old,
+                license_reviewed: true,
+                ..
+            },
+            DecisionBinding::ContractBatchRust {
+                discovery_decision_ids: new,
+                license_reviewed: true,
+                semantic_model: model,
+                semantic_reranker: reranker,
+                semantic_source_context: context,
+                reviewed_stage_candidates: pools,
+                ..
+            },
+        ) => {
+            if !old.is_empty()
+                || !new.is_empty()
+                || (model.is_none() && (reranker.is_some() || *context))
+                || pools.len() > 5
+                || pools.iter().any(|(i, pool)| {
+                    !matches!(i.as_str(), "1" | "2" | "3" | "4" | "5")
+                        || !(1..=5).contains(&pool.len())
+                })
+                || a == b
+            {
+                return Ok(false);
+            }
+            for k in [
+                "semantic_model",
+                "semantic_reranker",
+                "semantic_source_context",
+                "reviewed_stage_candidates",
+            ] {
+                a.as_object_mut().expect("binding object").remove(k);
+                b.as_object_mut().expect("binding object").remove(k);
+            }
+            Ok(a == b)
+        }
+        _ => Ok(false),
+    }
+}
+
 fn validate_repair_alternatives(
     plan: &ArchitecturePlan,
     manifest: &BindingManifest,
@@ -335,6 +442,16 @@ fn validate_repair_alternatives(
             .find(|d| &d.id == id)
             .ok_or_else(|| invalid(id))?;
         let primary = resolve_binding(decision, manifest)?.ok_or_else(|| invalid(id))?;
+        if matches!(
+            primary,
+            DecisionBinding::RecoverUpstreamRust { .. } | DecisionBinding::ContractBatchRust { .. }
+        ) {
+            // One fresh full-pool replay; bound the multiplied inner work.
+            if replacements.len() != 1 || !rust_repair_compatible(primary, &replacements[0])? {
+                return Err(invalid(id));
+            }
+            continue;
+        }
         if matches!(primary, DecisionBinding::VerifyPolyglot { .. }) {
             if replacements.is_empty() || replacements.len() > 3 {
                 return Err(invalid(id));
@@ -420,6 +537,338 @@ fn validate_repair_alternatives(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod rust_repair_tests {
+    use super::*;
+    use serde_json::json;
+    use std::path::Path;
+
+    fn upstream(root: &Path, symbol: &str) -> DecisionBinding {
+        serde_json::from_value(json!({
+            "engine": "recover_upstream_rust",
+            "target_root": root.join("target"),
+            "output_root": root.join("output"),
+            "target_alias": "ported_similarity",
+            "target_signature": "ported_similarity(&str,&str)->f64",
+            "contract_test": "tests/contract.rs",
+            "registry_cache": std::path::PathBuf::from(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).unwrap()).join(".cargo/registry"),
+            "candidates": [{
+                "package": "strsim", "version_requirement":"0.11.1", "public_symbol":symbol,
+                "upstream_repository":"https://github.com/rapidfuzz/strsim-rs",
+                "upstream_commit":"76c5a900e6e12cfc605eee5ab6e36300384c8682"
+            }],
+            "reviewed_archive_pins": {"strsim@0.11.1":"7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"},
+            "strict_closure":true,
+            "license_reviewed":true
+        })).unwrap()
+    }
+    fn batch() -> DecisionBinding {
+        serde_json::from_value(json!({
+            "engine":"contract_batch_rust", "target":"target","output":"output","plan":"plan.json",
+            "inventory":"inventory.json","registry_cache":"registry","license_reviewed":true
+        }))
+        .unwrap()
+    }
+    #[test]
+    fn rust_repairs_preserve_contracts_pins_and_linked_evidence() {
+        let a = upstream(Path::new("fixture"), "jaro");
+        let b = upstream(Path::new("fixture"), "jaro_winkler");
+        assert!(rust_repair_compatible(&a, &b).unwrap());
+        assert!(!rust_repair_compatible(&a, &a).unwrap());
+        for (key, value) in [
+            ("contract_test", json!("tests/changed.rs")),
+            ("strict_closure", json!(false)),
+            (
+                "reviewed_archive_pins",
+                json!({"strsim@0.11.1":"a".repeat(64)}),
+            ),
+            ("output_root", json!("another-output")),
+            ("license_reviewed", json!(false)),
+        ] {
+            let mut changed = serde_json::to_value(&b).unwrap();
+            changed[key] = value;
+            let replacement = serde_json::from_value(changed).unwrap();
+            assert!(!rust_repair_compatible(&a, &replacement).unwrap(), "{key}");
+        }
+        let a = batch();
+        let mut b = serde_json::to_value(&a).unwrap();
+        b["semantic_model"] = json!("reviewed.onnx");
+        assert!(rust_repair_compatible(&a, &serde_json::from_value(b.clone()).unwrap()).unwrap());
+        for key in ["plan", "inventory", "output", "target"] {
+            let mut altered = b.clone();
+            altered[key] = json!("different");
+            assert!(
+                !rust_repair_compatible(&a, &serde_json::from_value(altered).unwrap()).unwrap()
+            );
+        }
+        b["discovery_decision_ids"] = json!(["linked"]);
+        assert!(!rust_repair_compatible(&a, &serde_json::from_value(b).unwrap()).unwrap());
+        assert!(!retryable_repair_failure(
+            &a,
+            &EngineFailure {
+                class: composer_core::FailureClass::Contract,
+                message: "missing strict closure proof".into()
+            }
+        ));
+    }
+    #[test]
+    #[ignore = "requires Docker and pinned strsim archive/source cache"]
+    fn live_reviewed_batch_repair_replays_all_contracts() {
+        use std::fs;
+        let root =
+            std::env::temp_dir().join(format!("composer-batch-repair-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let target = root.join("target");
+        fs::create_dir_all(target.join("src")).unwrap();
+        fs::create_dir_all(target.join("tests")).unwrap();
+        let cargo = b"[package]\nname='batch_fixture'\nversion='0.1.0'\nedition='2024'\n";
+        let first = b"use batch_fixture::ported_similarity;\n#[test] fn first_oracle(){assert_eq!(ported_similarity(\"abc\",\"abc\"),1.0); assert!((ported_similarity(\"MARTHA\",\"MARHTA\")-17.0/18.0).abs()<1e-12);}\n";
+        let second = b"use batch_fixture::{ported_pairs,ported_similarity};\n#[test] fn second_oracle(){assert_eq!(ported_pairs(\"abc\",\"abx\"),0.5); assert!((ported_similarity(\"MARTHA\",\"MARHTA\")-17.0/18.0).abs()<1e-12);}\n";
+        fs::write(target.join("Cargo.toml"), cargo).unwrap();
+        fs::write(target.join("src/lib.rs"), "").unwrap();
+        fs::write(target.join("tests/first.rs"), first).unwrap();
+        fs::write(target.join("tests/second.rs"), second).unwrap();
+        let candidate = |symbol: &str| {
+            serde_json::to_value(upstream(&root, symbol)).unwrap()["candidates"][0].clone()
+        };
+        let jaro = candidate("jaro");
+        let dice = candidate("sorensen_dice");
+        let upstream_value = serde_json::to_value(upstream(&root, "jaro")).unwrap();
+        let inventory = json!({"schema_version":2,"approved_sources":[jaro.clone(),dice.clone()],"archive_sha256":upstream_value["reviewed_archive_pins"].clone()});
+        let plan_bytes = serde_json::to_vec(&json!([
+            {"query":"Jaro similarity","target_alias":"ported_similarity","target_signature":"ported_similarity(&str,&str)->f64","contract_test":"tests/first.rs","api_kind":"scalar"},
+            {"query":"Sorensen Dice pairs","target_alias":"ported_pairs","target_signature":"ported_pairs(&str,&str)->f64","contract_test":"tests/second.rs","api_kind":"scalar"}
+        ])).unwrap();
+        fs::write(root.join("plan.json"), &plan_bytes).unwrap();
+        let inventory_bytes = serde_json::to_vec(&inventory).unwrap();
+        fs::write(root.join("inventory.json"), &inventory_bytes).unwrap();
+        let initial = json!({"engine":"contract_batch_rust","target":target,"output":root.join("output"),"plan":root.join("plan.json"),"inventory":root.join("inventory.json"),"registry_cache":upstream_value["registry_cache"],"license_reviewed":true,"reviewed_stage_candidates":{"1":[jaro.clone()],"2":[jaro]}});
+        let mut repaired = initial.clone();
+        repaired["reviewed_stage_candidates"]["2"] = json!([dice]);
+        let primary: DecisionBinding = serde_json::from_value(initial).unwrap();
+        let alternate: DecisionBinding = serde_json::from_value(repaired).unwrap();
+        assert!(rust_repair_compatible(&primary, &alternate).unwrap());
+        let mut architecture =
+            composer_core::compile_architecture("build a local task app").unwrap();
+        let id = "product-contract-boundary".to_owned();
+        architecture
+            .decisions
+            .iter_mut()
+            .find(|d| d.id == id)
+            .unwrap()
+            .category = DecisionCategory::Verification;
+        let downstream = architecture
+            .decisions
+            .iter()
+            .find(|d| {
+                d.dependencies == vec![id.clone()]
+                    && crate::EngineKind::AnalyzeRepository.supports_category(d.category)
+            })
+            .unwrap()
+            .id
+            .clone();
+        let rule = |id: String, binding| BindingRule {
+            selector: crate::BindingSelector {
+                decision_id: Some(id),
+                subsystem: None,
+                category: None,
+            },
+            binding,
+        };
+        let manifest = BindingManifest {
+            schema_version: 1,
+            rules: vec![
+                rule(id.clone(), primary),
+                rule(
+                    downstream.clone(),
+                    DecisionBinding::AnalyzeRepository {
+                        repository: root.join("output"),
+                    },
+                ),
+            ],
+        };
+        let alternatives = BTreeMap::from([(id.clone(), vec![alternate])]);
+        let result = execute_architecture_with_repair(
+            &architecture,
+            &manifest,
+            &alternatives,
+            &SchedulerOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            result.repair_attempts.len(),
+            1,
+            "{:?}",
+            result.records.iter().find(|r| r.decision_id == id)
+        );
+        assert!(
+            result.repair_attempts[0]
+                .failure
+                .contains("batch step 2 failed")
+        );
+        assert_eq!(result.summary.engine_executions, 3);
+        assert_eq!(
+            result
+                .records
+                .iter()
+                .find(|r| r.decision_id == id)
+                .unwrap()
+                .status,
+            DecisionExecutionStatus::Verified
+        );
+        assert_eq!(
+            result
+                .records
+                .iter()
+                .find(|r| r.decision_id == downstream)
+                .unwrap()
+                .status,
+            DecisionExecutionStatus::Executed
+        );
+        let out = root.join("output");
+        let proof: serde_json::Value = serde_json::from_slice(
+            &fs::read(out.join("composer-contract-batch-evidence.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(proof["integrations_verified"], 2);
+        assert_eq!(
+            proof["steps"][1]["report"]["integration"]["selected_symbol"],
+            "sorensen_dice"
+        );
+        assert_eq!(proof["strict_registry_closure"], true);
+        for path in [
+            "Cargo.toml",
+            "src/lib.rs",
+            "tests/first.rs",
+            "tests/second.rs",
+        ] {
+            if path.starts_with("tests/") {
+                assert_eq!(
+                    fs::read(target.join(path)).unwrap(),
+                    fs::read(out.join(path)).unwrap()
+                );
+            }
+        }
+        assert_eq!(fs::read(target.join("Cargo.toml")).unwrap(), cargo);
+        assert_eq!(fs::read(target.join("src/lib.rs")).unwrap(), b"");
+        assert_eq!(fs::read(target.join("tests/first.rs")).unwrap(), first);
+        assert_eq!(fs::read(target.join("tests/second.rs")).unwrap(), second);
+        assert_eq!(fs::read(root.join("plan.json")).unwrap(), plan_bytes);
+        assert_eq!(
+            fs::read(root.join("inventory.json")).unwrap(),
+            inventory_bytes
+        );
+        assert!(!fs::read_dir(&root).unwrap().any(|e| {
+            e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".composer-contract-batch-")
+        }));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires Docker and pinned strsim archive/source cache"]
+    fn live_reviewed_upstream_repair_replays_dependent_decision() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!(
+            "composer-upstream-scheduler-repair-{}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
+        let target = root.join("target");
+        fs::create_dir_all(target.join("src")).unwrap();
+        fs::create_dir_all(target.join("tests")).unwrap();
+        let manifest_bytes = b"[package]\nname='repair_fixture'\nversion='0.1.0'\nedition='2024'\n";
+        let contract=b"use repair_fixture::ported_similarity;\n#[test] fn oracle() { assert_eq!(ported_similarity(\"abc\",\"xyz\"),0.0); assert_eq!(ported_similarity(\"abc\",\"abc\"),1.0); assert!(ported_similarity(\"MARTHA\",\"MARHTA\") > 0.96); assert!(ported_similarity(\"MARTHA\",\"MARHTA\") < 0.962); }\n";
+        fs::write(target.join("Cargo.toml"), manifest_bytes).unwrap();
+        fs::write(target.join("src/lib.rs"), "").unwrap();
+        fs::write(target.join("tests/contract.rs"), contract).unwrap();
+        let mut plan = composer_core::compile_architecture("build a local task app").unwrap();
+        let id = "product-contract-boundary".to_owned();
+        plan.decisions
+            .iter_mut()
+            .find(|d| d.id == id)
+            .unwrap()
+            .category = DecisionCategory::Verification;
+        let downstream = plan
+            .decisions
+            .iter()
+            .find(|d| {
+                d.dependencies == vec![id.clone()]
+                    && crate::EngineKind::AnalyzeRepository.supports_category(d.category)
+            })
+            .unwrap()
+            .id
+            .clone();
+        let rule = |id: String, binding| BindingRule {
+            selector: crate::BindingSelector {
+                decision_id: Some(id),
+                subsystem: None,
+                category: None,
+            },
+            binding,
+        };
+        let manifest = BindingManifest {
+            schema_version: 1,
+            rules: vec![
+                rule(id.clone(), upstream(&root, "jaro")),
+                rule(
+                    downstream.clone(),
+                    DecisionBinding::AnalyzeRepository {
+                        repository: root.join("output"),
+                    },
+                ),
+            ],
+        };
+        let alternatives = BTreeMap::from([(id.clone(), vec![upstream(&root, "jaro_winkler")])]);
+        let result = execute_architecture_with_repair(
+            &plan,
+            &manifest,
+            &alternatives,
+            &SchedulerOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            result.repair_attempts.len(),
+            1,
+            "{:?}",
+            result.records.iter().find(|r| r.decision_id == id)
+        );
+        assert_eq!(result.summary.engine_executions, 3);
+        assert_eq!(
+            result
+                .records
+                .iter()
+                .find(|r| r.decision_id == id)
+                .unwrap()
+                .status,
+            DecisionExecutionStatus::Verified
+        );
+        assert_eq!(
+            result
+                .records
+                .iter()
+                .find(|r| r.decision_id == downstream)
+                .unwrap()
+                .status,
+            DecisionExecutionStatus::Executed
+        );
+        assert_eq!(fs::read(target.join("Cargo.toml")).unwrap(), manifest_bytes);
+        assert_eq!(
+            fs::read(target.join("tests/contract.rs")).unwrap(),
+            contract
+        );
+        let proof: serde_json::Value = serde_json::from_slice(
+            &fs::read(root.join("output/composer-upstream-crate-evidence.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(!proof["strict_registry_closure"].is_null());
+        assert_eq!(proof["reviewed_archive_verified"], true);
+        fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[cfg(test)]

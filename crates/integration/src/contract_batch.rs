@@ -37,6 +37,8 @@ pub struct ContractBatchOptions {
     pub semantic_model: Option<PathBuf>,
     pub semantic_reranker: Option<PathBuf>,
     pub semantic_source_context: bool,
+    pub reviewed_stage_candidates:
+        std::collections::BTreeMap<String, Vec<crate::UpstreamRecoveryCandidate>>,
 }
 fn reject(message: impl Into<String>) -> VerifiedRustError {
     VerifiedRustError::Unsafe(message.into())
@@ -104,7 +106,8 @@ fn validate_selection_mode(
             "batch semantic reranking and source context require an encoder",
         ));
     }
-    if linked && options.semantic_model.is_some() {
+    if linked && (options.semantic_model.is_some() || !options.reviewed_stage_candidates.is_empty())
+    {
         return Err(reject(
             "linked batch cannot replace discovery evidence with independent semantic ranking",
         ));
@@ -121,6 +124,11 @@ fn compose_contract_batch_inner(
     }
     validate_selection_mode(options, discoveries.is_some())?;
     let steps = read_plan(&options.plan)?;
+    if options.reviewed_stage_candidates.iter().any(|(i, pool)| {
+        !((1..=steps.len()).any(|n| n.to_string() == *i)) || !(1..=5).contains(&pool.len())
+    }) {
+        return Err(reject("invalid explicit stage pool bounds"));
+    }
     if let Some(results) = discoveries
         && (results.len() != steps.len()
             || steps.iter().zip(results).any(|(step, result)| {
@@ -226,11 +234,31 @@ fn compose_contract_batch_inner(
                 target_member: options.target_member.clone(),
                 strict_git_cache: options.git_cache.clone(),
             };
-            let report = match discoveries {
-                Some(results) => compose_contract_from_discovery(&stage_options, &results[index]),
-                None => compose_contract_driven(&stage_options),
+            let report = if let Some(pool) = options
+                .reviewed_stage_candidates
+                .get(&(index + 1).to_string())
+            {
+                crate::contract_driven::compose_contract_from_reviewed_pool(&stage_options, pool)
+            } else {
+                match discoveries {
+                    Some(results) => {
+                        compose_contract_from_discovery(&stage_options, &results[index])
+                    }
+                    None => compose_contract_driven(&stage_options),
+                }
             }?;
             if !report.completed {
+                if report
+                    .integration
+                    .as_ref()
+                    .is_some_and(|r| r.behavioral_pool_exhausted())
+                    || (report.integration.is_none() && report.reviewed_candidates.is_empty())
+                {
+                    return Err(VerifiedRustError::ReviewedBatchExhausted {
+                        step: index + 1,
+                        details: serde_json::to_string(&report.integration)?,
+                    });
+                }
                 return Err(reject(format!(
                     "batch step {} failed; nothing published: {}",
                     index + 1,
@@ -271,6 +299,7 @@ fn compose_contract_batch_inner(
             proof["cleanup_warning"] = e.to_string().into();
             Ok(proof)
         }
+        (Err(VerifiedRustError::ReviewedBatchExhausted { .. }), Err(e)) => Err(e.into()),
         (result, _) => result,
     }
 }
@@ -293,6 +322,7 @@ mod tests {
             semantic_model: None,
             semantic_reranker: None,
             semantic_source_context: false,
+            reviewed_stage_candidates: Default::default(),
         };
         assert!(validate_selection_mode(&options, true).is_ok());
         options.semantic_source_context = true;

@@ -74,6 +74,24 @@ pub struct UpstreamRecoveryResult {
     pub limitation: String,
 }
 
+impl UpstreamRecoveryResult {
+    /// Only a fully rejected, unpublished pool of behavioral failures may
+    /// request another independently reviewed pool. Diagnostics never prove success.
+    pub fn behavioral_pool_exhausted(&self) -> bool {
+        !self.completed
+            && !self.tests_passed
+            && self.original_target_unchanged
+            && self.output_root.is_none()
+            && self.evidence_path.is_none()
+            && !self.attempts.is_empty()
+            && self.attempts.iter().all(|a| {
+                a.status == "rejected"
+                    && a.explanation
+                        .starts_with("docker_verification: behavioral_failure_reported: ")
+            })
+    }
+}
+
 fn version_constraint(input: &str) -> Result<VersionReq, VerifiedRustError> {
     if input == "latest" {
         return Ok(VersionReq::STAR);

@@ -418,6 +418,7 @@ pub(crate) fn execute_binding(
             semantic_model,
             semantic_reranker,
             semantic_source_context,
+            reviewed_stage_candidates,
         } => {
             let options = ContractBatchOptions {
                 target: target.clone(),
@@ -432,6 +433,7 @@ pub(crate) fn execute_binding(
                 semantic_model: semantic_model.clone(),
                 semantic_reranker: semantic_reranker.clone(),
                 semantic_source_context: *semantic_source_context,
+                reviewed_stage_candidates: reviewed_stage_candidates.clone(),
             };
             let mut result = if discovery_decision_ids.is_empty() {
                 compose_contract_batch(&options)
@@ -449,7 +451,19 @@ pub(crate) fn execute_binding(
                     .map_err(|error| EngineFailure::new(FailureClass::Dependency, error))?;
                 compose_contract_batch_linked(&options, prior)
             }
-            .map_err(|error| EngineFailure::new(FailureClass::Contract, error))?;
+            .map_err(|error| {
+                if matches!(
+                    error,
+                    composer_integration::VerifiedRustError::ReviewedBatchExhausted { .. }
+                ) {
+                    EngineFailure::new(
+                        FailureClass::Contract,
+                        format!("reviewed batch pool exhausted: {error}"),
+                    )
+                } else {
+                    EngineFailure::new(FailureClass::Contract, error)
+                }
+            })?;
             if result["completed"] != true
                 || result["integrations_verified"].as_u64().unwrap_or(0) < 2
             {
@@ -499,6 +513,12 @@ pub(crate) fn execute_binding(
                 license_reviewed: *license_reviewed,
             })
             .map_err(|error| EngineFailure::new(FailureClass::Integration, error))?;
+            if result.behavioral_pool_exhausted() {
+                return Err(EngineFailure::new(
+                    FailureClass::Contract,
+                    "reviewed upstream behavioral pool exhausted",
+                ));
+            }
             if !result.completed || !result.tests_passed || !result.original_target_unchanged {
                 return Err(EngineFailure::new(
                     FailureClass::Integration,

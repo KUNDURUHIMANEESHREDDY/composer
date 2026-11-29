@@ -506,6 +506,20 @@ pub(crate) fn approved_repairs(
         let Some(id) = &rule.selector.decision_id else {
             continue;
         };
+        if matches!(
+            &rule.binding,
+            DecisionBinding::RecoverUpstreamRust { .. } | DecisionBinding::ContractBatchRust { .. }
+        ) {
+            for c in catalog.iter().filter(|c| &c.decision_id == id) {
+                if crate::scheduler::rust_repair_compatible(&rule.binding, &c.binding)
+                    .map_err(|e| e.to_string())?
+                {
+                    result.insert(id.clone(), vec![c.binding.clone()]);
+                    break;
+                }
+            }
+            continue;
+        }
         if matches!(&rule.binding, DecisionBinding::VerifyPolyglot { .. }) {
             let mut seen = BTreeSet::new();
             let mut choices = Vec::new();

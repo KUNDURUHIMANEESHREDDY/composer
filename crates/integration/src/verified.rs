@@ -154,6 +154,10 @@ pub enum VerifiedRustError {
     Capsule(#[from] crate::VerificationError),
     #[error("Docker execution failed: {0}")]
     Docker(String),
+    #[error(
+        "batch step {step} failed; reviewed candidate pool exhausted; nothing published: {details}"
+    )]
+    ReviewedBatchExhausted { step: usize, details: String },
     #[error("filesystem operation failed: {0}")]
     Filesystem(#[from] io::Error),
     #[error("TOML operation failed: {0}")]

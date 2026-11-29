@@ -299,6 +299,8 @@ pub enum DecisionBinding {
         semantic_reranker: Option<PathBuf>,
         #[serde(default)]
         semantic_source_context: bool,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        reviewed_stage_candidates: BTreeMap<String, Vec<UpstreamRecoveryCandidate>>,
     },
     RecoverUpstreamRust {
         target_root: PathBuf,
