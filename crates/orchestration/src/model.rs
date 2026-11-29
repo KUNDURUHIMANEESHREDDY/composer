@@ -418,6 +418,15 @@ pub struct ExecutionSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct RepairAttempt {
+    pub decision_id: String,
+    pub binding_sha256: String,
+    pub failure_class: FailureClass,
+    pub failure: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ExecutionOutcome {
     pub schema_version: u32,
     pub source_plan_revision: u32,
@@ -426,6 +435,8 @@ pub struct ExecutionOutcome {
     pub records: Vec<DecisionExecutionRecord>,
     pub evidence: Vec<EngineEvidence>,
     pub summary: ExecutionSummary,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repair_attempts: Vec<RepairAttempt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repair: Option<ArchitectureRepair>,
 }

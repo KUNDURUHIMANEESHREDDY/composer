@@ -18,10 +18,11 @@ pub use model::{
     BindingManifest, BindingRule, BindingSelector, DecisionBinding, DecisionExecutionRecord,
     DecisionExecutionStatus, EXECUTION_SCHEMA_VERSION, EngineEvidence, EngineFamily, EngineKind,
     EvidenceAssurance, ExecutionOutcome, ExecutionSummary, MAX_BINDING_RULES,
-    MAX_ENGINE_EXECUTIONS, SchedulerOptions,
+    MAX_ENGINE_EXECUTIONS, RepairAttempt, SchedulerOptions,
 };
 pub use scheduler::{
-    BindingRequest, OrchestrationError, binding_requests, execute_architecture, route_family,
+    BindingRequest, OrchestrationError, binding_requests, execute_architecture,
+    execute_architecture_with_repair, route_family,
 };
 
 pub use assisted::{

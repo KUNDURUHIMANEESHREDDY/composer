@@ -176,23 +176,93 @@ mod tests {
         // Isolate a single verifier decision in this acceptance fixture.
         decision.category = composer_core::DecisionCategory::Verification;
         let id = decision.id.clone();
+        let downstream = plan
+            .decisions
+            .iter()
+            .find(|d| {
+                d.dependencies == vec![id.clone()]
+                    && crate::EngineKind::AnalyzeRepository.supports_category(d.category)
+            })
+            .expect("fixture needs one directly dependent source decision")
+            .id
+            .clone();
         let manifest = crate::BindingManifest {
             schema_version: 1,
-            rules: vec![crate::BindingRule {
-                selector: crate::BindingSelector {
-                    decision_id: Some(id.clone()),
-                    subsystem: None,
-                    category: None,
+            rules: vec![
+                crate::BindingRule {
+                    selector: crate::BindingSelector {
+                        decision_id: Some(id.clone()),
+                        subsystem: None,
+                        category: None,
+                    },
+                    binding: crate::DecisionBinding::ComposeGlueSearch {
+                        options: scheduled_options.clone(),
+                        max_attempts: 1,
+                    },
                 },
-                binding: crate::DecisionBinding::ComposeGlueSearch {
-                    options: scheduled_options.clone(),
-                    max_attempts: 16,
+                crate::BindingRule {
+                    selector: crate::BindingSelector {
+                        decision_id: Some(downstream.clone()),
+                        subsystem: None,
+                        category: None,
+                    },
+                    binding: crate::DecisionBinding::AnalyzeRepository {
+                        repository: scheduled_options.output.clone(),
+                    },
                 },
-            }],
+            ],
         };
-        let outcome =
-            crate::execute_architecture(&plan, &manifest, &crate::SchedulerOptions::default())
-                .unwrap();
+        let alternatives = BTreeMap::from([(
+            id.clone(),
+            vec![crate::DecisionBinding::ComposeGlueSearch {
+                options: scheduled_options.clone(),
+                max_attempts: 16,
+            }],
+        )]);
+        // A changed independent contract must be rejected before any engine runs.
+        let mut altered = scheduled_options.clone();
+        altered.contract_test = "tests/other.rs".into();
+        let unsafe_alternatives = BTreeMap::from([(
+            id.clone(),
+            vec![crate::DecisionBinding::ComposeGlueSearch {
+                options: altered,
+                max_attempts: 16,
+            }],
+        )]);
+        assert!(matches!(
+            crate::execute_architecture_with_repair(
+                &plan,
+                &manifest,
+                &unsafe_alternatives,
+                &crate::SchedulerOptions::default()
+            ),
+            Err(crate::OrchestrationError::InvalidRepairAlternatives(_))
+        ));
+        assert!(!scheduled_options.output.exists());
+        let outcome = crate::execute_architecture_with_repair(
+            &plan,
+            &manifest,
+            &alternatives,
+            &crate::SchedulerOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(outcome.repair_attempts.len(), 1);
+        assert_eq!(outcome.repair_attempts[0].decision_id, id);
+        assert!(
+            outcome.repair_attempts[0]
+                .failure
+                .starts_with("no verified glue within ")
+        );
+        assert_eq!(outcome.summary.engine_executions, 3);
+        assert_eq!(
+            outcome
+                .records
+                .iter()
+                .find(|r| r.decision_id == downstream)
+                .unwrap()
+                .status,
+            crate::DecisionExecutionStatus::Executed
+        );
         let record = outcome
             .records
             .iter()

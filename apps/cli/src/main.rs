@@ -21,7 +21,8 @@ use composer_intelligence::{
     CapsuleOptions, analyze_repository, create_feature_capsule, recommend_feature_seeds,
 };
 use composer_orchestration::{
-    BindingManifest, ExecutionOutcome, SchedulerOptions, binding_requests, execute_architecture,
+    BindingManifest, ExecutionOutcome, SchedulerOptions, binding_requests,
+    execute_architecture_with_repair,
 };
 
 #[derive(Debug, Parser)]
@@ -133,6 +134,9 @@ enum Command {
         /// New execution ledger. Existing files are never overwritten.
         #[arg(long)]
         output: PathBuf,
+        /// Optional reviewed repair alternatives JSON, keyed by decision ID.
+        #[arg(long)]
+        repair_bindings: Option<PathBuf>,
         /// Disable automatic architecture repair generation when an engine fails.
         #[arg(long)]
         no_auto_repair: bool,
@@ -802,6 +806,7 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             plan,
             bindings,
             output,
+            repair_bindings,
             no_auto_repair,
             max_engine_executions,
         } => {
@@ -809,9 +814,19 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             let binding_bytes = read_bounded_regular(&bindings, 8 * 1024 * 1024)?;
             let plan = parse_architecture_plan(&plan_bytes)?;
             let manifest: BindingManifest = serde_json::from_slice(&binding_bytes)?;
-            let outcome = execute_architecture(
+            let alternatives: std::collections::BTreeMap<
+                String,
+                Vec<composer_orchestration::DecisionBinding>,
+            > = match repair_bindings {
+                Some(path) => {
+                    serde_json::from_slice(&read_bounded_regular(&path, 8 * 1024 * 1024)?)?
+                }
+                None => std::collections::BTreeMap::new(),
+            };
+            let outcome = execute_architecture_with_repair(
                 &plan,
                 &manifest,
+                &alternatives,
                 &SchedulerOptions {
                     auto_repair: !no_auto_repair,
                     max_engine_executions,

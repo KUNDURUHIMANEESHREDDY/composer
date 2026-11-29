@@ -58,6 +58,8 @@ pub enum OrchestrationError {
     ExecutionLimitExceeded,
     #[error("could not serialize scheduler evidence: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("invalid reviewed repair alternatives: {0}")]
+    InvalidRepairAlternatives(String),
     #[error("automatic repair failed: {0}")]
     Repair(String),
 }
@@ -80,9 +82,21 @@ pub fn execute_architecture(
     manifest: &BindingManifest,
     options: &SchedulerOptions,
 ) -> Result<ExecutionOutcome, OrchestrationError> {
+    execute_architecture_with_repair(plan, manifest, &BTreeMap::new(), options)
+}
+
+/// Retry only explicitly reviewed alternatives with an unchanged verification
+/// boundary. Dependents remain blocked until the replacement passes.
+pub fn execute_architecture_with_repair(
+    plan: &ArchitecturePlan,
+    manifest: &BindingManifest,
+    alternatives: &BTreeMap<String, Vec<DecisionBinding>>,
+    options: &SchedulerOptions,
+) -> Result<ExecutionOutcome, OrchestrationError> {
     plan.validate()
         .map_err(|error| OrchestrationError::Architecture(error.to_string()))?;
     validate_manifest(plan, manifest)?;
+    validate_repair_alternatives(plan, manifest, alternatives)?;
     if !(1..=MAX_ENGINE_EXECUTIONS).contains(&options.max_engine_executions) {
         return Err(OrchestrationError::InvalidExecutionLimit);
     }
@@ -100,6 +114,7 @@ pub fn execute_architecture(
     let mut engine_executions = 0usize;
     let mut cached_evidence_reuses = 0usize;
     let mut failures = Vec::<FailureObservation>::new();
+    let mut repair_attempts = Vec::new();
 
     loop {
         let mut progressed = false;
@@ -181,7 +196,30 @@ pub fn execute_architecture(
                         .filter(|e| e.engine == crate::EngineKind::DiscoverExternalRust)
                 })
                 .collect();
-            match execute_binding(binding, &discovery) {
+            let mut result = execute_binding(binding, &discovery);
+            if options.auto_repair
+                && let Some(replacements) = alternatives.get(&decision.id)
+            {
+                for replacement in replacements {
+                    let Err(ref failure) = result else { break };
+                    if !retryable_repair_failure(binding, failure)
+                        || engine_executions >= options.max_engine_executions
+                    {
+                        break;
+                    }
+                    repair_attempts.push(crate::RepairAttempt {
+                        decision_id: decision.id.clone(),
+                        binding_sha256: fingerprint.clone(),
+                        failure_class: failure.class,
+                        failure: failure.message.clone(),
+                    });
+                    fingerprint = digest_json(&(digest_json(replacement)?, decision.id.as_str()))?;
+                    engine_executions += 1;
+                    // A retry is a fresh engine invocation, never cached proof.
+                    result = execute_binding(replacement, &discovery);
+                }
+            }
+            match result {
                 Ok(evidence) => {
                     let status = status_for_evidence(&evidence);
                     cache.insert(fingerprint, evidence.clone());
@@ -235,7 +273,66 @@ pub fn execute_architecture(
         evidence: evidence_by_sha.into_values().collect(),
         summary,
         repair,
+        repair_attempts,
     })
+}
+
+fn retryable_repair_failure(binding: &DecisionBinding, failure: &EngineFailure) -> bool {
+    // Infrastructure, policy and provenance failures must not become repairs.
+    matches!(binding, DecisionBinding::ComposeGlueSearch { .. })
+        && failure.message.starts_with("no verified glue within ")
+}
+
+fn validate_repair_alternatives(
+    plan: &ArchitecturePlan,
+    manifest: &BindingManifest,
+    alternatives: &BTreeMap<String, Vec<DecisionBinding>>,
+) -> Result<(), OrchestrationError> {
+    let invalid = |id: &str| OrchestrationError::InvalidRepairAlternatives(id.into());
+    if alternatives.values().map(Vec::len).sum::<usize>() > MAX_BINDING_RULES {
+        return Err(invalid("too many alternatives"));
+    }
+    for (id, replacements) in alternatives {
+        let decision = plan
+            .decisions
+            .iter()
+            .find(|d| &d.id == id)
+            .ok_or_else(|| invalid(id))?;
+        let primary = resolve_binding(decision, manifest)?.ok_or_else(|| invalid(id))?;
+        let DecisionBinding::ComposeGlueSearch {
+            options,
+            max_attempts,
+        } = primary
+        else {
+            return Err(invalid(id));
+        };
+        if replacements.is_empty()
+            || replacements.len() > 3
+            || !options.license_reviewed
+            || !(1..=crate::glue_search::MAX_GLUE_ATTEMPTS).contains(max_attempts)
+        {
+            return Err(invalid(id));
+        }
+        let mut budget = *max_attempts;
+        let original = digest_json(options)?;
+        for replacement in replacements {
+            let DecisionBinding::ComposeGlueSearch {
+                options,
+                max_attempts,
+            } = replacement
+            else {
+                return Err(invalid(id));
+            };
+            if digest_json(options)? != original
+                || *max_attempts <= budget
+                || *max_attempts > crate::glue_search::MAX_GLUE_ATTEMPTS
+            {
+                return Err(invalid(id));
+            }
+            budget = *max_attempts;
+        }
+    }
+    Ok(())
 }
 
 pub fn binding_requests(
