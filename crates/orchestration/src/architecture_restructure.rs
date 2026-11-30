@@ -15,7 +15,7 @@ struct EdgeSet { subsystem:String,depends_on:Vec<String> }
 #[serde(deny_unknown_fields)]
 struct Proposal { graph:Option<Vec<EdgeSet>> }
 
-fn products(plan:&ArchitecturePlan)->Vec<SubsystemPlan>{
+pub(crate) fn products(plan:&ArchitecturePlan)->Vec<SubsystemPlan>{
     let mut nodes=plan.subsystems.iter().filter(|s|s.id.starts_with("inferred-")).cloned().collect::<Vec<_>>();
     for n in &mut nodes{
         n.depends_on.retain(|d|d.starts_with("inferred-"));
@@ -24,15 +24,15 @@ fn products(plan:&ArchitecturePlan)->Vec<SubsystemPlan>{
     nodes.sort_by(|a,b|a.id.cmp(&b.id));
     nodes
 }
-fn graph_key(nodes:&[SubsystemPlan])->BTreeMap<String,Vec<String>>{
+pub(crate) fn graph_key(nodes:&[SubsystemPlan])->BTreeMap<String,Vec<String>>{
     nodes.iter().map(|n|(n.id.clone(),n.depends_on.clone())).collect()
 }
-fn boundaries(nodes:&[SubsystemPlan])->(BTreeSet<String>,BTreeSet<String>){
+pub(crate) fn boundaries(nodes:&[SubsystemPlan])->(BTreeSet<String>,BTreeSet<String>){
     let parents=nodes.iter().flat_map(|n|n.depends_on.iter().cloned()).collect::<BTreeSet<_>>();
     (nodes.iter().filter(|n|n.depends_on.is_empty()).map(|n|n.id.clone()).collect(),
      nodes.iter().filter(|n|!parents.contains(&n.id)).map(|n|n.id.clone()).collect())
 }
-fn intent(nodes:&[SubsystemPlan])->IntentProposal{
+pub(crate) fn intent(nodes:&[SubsystemPlan])->IntentProposal{
     IntentProposal{capabilities:nodes.iter().map(|n|IntentCapability{
         id:n.id.strip_prefix("inferred-").unwrap_or(&n.id).into(),description:n.purpose.clone(),
         search_queries:vec!["reviewed subsystem".into()],

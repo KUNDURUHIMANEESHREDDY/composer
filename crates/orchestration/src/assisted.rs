@@ -98,6 +98,12 @@ fn structured_schema(system: &str) -> Value {
         crate::inferred_interfaces::schema()
     } else if system == crate::semantic_inference::SYSTEM {
         crate::semantic_inference::schema()
+    } else if system == crate::architecture_expansion::SYSTEM {
+        json!({"type":"object","additionalProperties":false,"required":["expansion"],"properties":{
+            "expansion":{"anyOf":[{"type":"object","additionalProperties":false,"required":["candidate_id","graph"],
+                "properties":{"candidate_id":{"type":"string"},"graph":{"type":"array","minItems":3,"maxItems":8,
+                "items":{"type":"object","additionalProperties":false,"required":["subsystem","depends_on"],
+                    "properties":{"subsystem":{"type":"string"},"depends_on":{"type":"array","maxItems":7,"items":{"type":"string"}}}}}}},{"type":"null"}]}}})
     } else if system == crate::architecture_restructure::SYSTEM {
         json!({"type":"object","additionalProperties":false,"required":["graph"],
             "properties":{"graph":{"anyOf":[{"type":"array","minItems":2,"maxItems":8,"items":{
@@ -286,7 +292,7 @@ impl CompositionModel for HttpCompositionModel {
             body["format"]=schema;
         }
         if matches!(self.provider, ModelProvider::Ollama)
-            && (system == crate::architecture_restructure::SYSTEM || system == crate::http_pipeline::SELECT_ROUTE || system == crate::unified_construction::SELECT_STAGE || system == CAPABILITY_INVENTORY || system == NAMED_CAPABILITY || system == crate::inferred_interfaces::SYSTEM || system == crate::glue::SYSTEM || system == crate::semantic_inference::SYSTEM || system == crate::relational::RELATIONAL_LINK_SYSTEM || system == crate::relational::RELATIONAL_SYSTEM || system == INTENT || system == FULLSTACK || system == FULLSTACK_OPERATION || system == FULLSTACK_TYPED_OPERATION || system == CHOOSE_SOURCE || system == REGENERATE
+            && (system == crate::architecture_expansion::SYSTEM || system == crate::architecture_restructure::SYSTEM || system == crate::http_pipeline::SELECT_ROUTE || system == crate::unified_construction::SELECT_STAGE || system == CAPABILITY_INVENTORY || system == NAMED_CAPABILITY || system == crate::inferred_interfaces::SYSTEM || system == crate::glue::SYSTEM || system == crate::semantic_inference::SYSTEM || system == crate::relational::RELATIONAL_LINK_SYSTEM || system == crate::relational::RELATIONAL_SYSTEM || system == INTENT || system == FULLSTACK || system == FULLSTACK_OPERATION || system == FULLSTACK_TYPED_OPERATION || system == CHOOSE_SOURCE || system == REGENERATE
                 || system == crate::contract_draft::SYSTEM
                 || system == crate::spec_extract::SYSTEM
                 || system == crate::spec_extract::CATALOG_SYSTEM

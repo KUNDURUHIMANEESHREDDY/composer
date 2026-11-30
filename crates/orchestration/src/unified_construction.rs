@@ -78,11 +78,20 @@ fn validate_catalog(catalog:&[StageCandidate])->Result<(),String>{
 /// The model only receives opaque IDs, descriptions, kinds and graph metadata.
 pub fn select_construction_stages(provider:&dyn CompositionModel,plan:&ArchitecturePlan,catalog:&[StageCandidate])
     ->Result<(Vec<UnifiedStage>,BTreeMap<String,String>),String>{
+    select_stages_with_assignments(provider,plan,catalog,&BTreeMap::new())
+}
+fn select_stages_with_assignments(provider:&dyn CompositionModel,plan:&ArchitecturePlan,catalog:&[StageCandidate],
+    fixed:&BTreeMap<String,String>)->Result<(Vec<UnifiedStage>,BTreeMap<String,String>),String>{
     plan.validate().map_err(|e|e.to_string())?;
     validate_catalog(catalog)?;
     let nodes=plan.subsystems.iter().filter(|s|s.id.starts_with("inferred-"))
         .map(|s|(s.id.as_str(),s)).collect::<BTreeMap<_,_>>();
     if nodes.is_empty() || nodes.len()>catalog.len(){return Err("insufficient reviewed stage candidates".into());}
+    if fixed.keys().any(|id|!nodes.contains_key(id.as_str())) ||
+        fixed.values().any(|id|!catalog.iter().any(|c|&c.id==id)) ||
+        fixed.values().collect::<BTreeSet<_>>().len()!=fixed.len(){
+        return Err("invalid reserved stage assignments".into());
+    }
     let mut selected:Vec<UnifiedStage>=Vec::new();
     let mut assignments=BTreeMap::new();
     let mut used=BTreeSet::new();
@@ -93,7 +102,8 @@ pub fn select_construction_stages(provider:&dyn CompositionModel,plan:&Architect
         if ready.is_empty(){return Err("construction graph has no eligible subsystem".into());}
         for (id,node) in ready{
             provider.construction_scope(&format!("selection:{id}"));
-            let eligible=catalog.iter().filter(|c|!used.contains(&c.id)).filter(|c|{
+            let eligible=catalog.iter().filter(|c|!used.contains(&c.id)).filter(|c|
+                fixed.get(id).map_or_else(||!fixed.values().any(|v|v==&c.id),|v|v==&c.id)).filter(|c|{
                 if let UnifiedBuild::Scalar{initial,upstream_inputs,..}=&c.build{
                     let Some(fields)=initial.as_object() else{return false;};
                     let mut seen=BTreeSet::new();
@@ -109,7 +119,7 @@ pub fn select_construction_stages(provider:&dyn CompositionModel,plan:&Architect
             if eligible.is_empty(){return Err(format!("no eligible reviewed stage for {id}"));}
             let candidates=eligible.iter().map(|c|json!({"candidate_id":c.id,"description":c.description,
                 "builder":build_kind(&c.build)})).collect::<Vec<_>>();
-            let choice=crate::assisted::retry_json::<StageChoice,_>(provider,SELECT_STAGE,
+            let choice=if let Some(id)=fixed.get(id){id.clone()}else{crate::assisted::retry_json::<StageChoice,_>(provider,SELECT_STAGE,
                 json!({"subsystem":id,"purpose":node.purpose,"dependencies":node.depends_on,
                     "candidates":candidates}),|choice|{
                     match choice.candidate_id{
@@ -117,7 +127,7 @@ pub fn select_construction_stages(provider:&dyn CompositionModel,plan:&Architect
                         Some(candidate_id) if eligible.iter().any(|c|c.id==candidate_id)=>Ok(Some(candidate_id)),
                         _=>Err("unknown or ineligible construction candidate ID".into())
                     }
-                })?.ok_or_else(||format!("model found no suitable reviewed stage for {id}"))?;
+                })?.ok_or_else(||format!("model found no suitable reviewed stage for {id}"))?};
             let c=eligible.into_iter().find(|c|c.id==choice).ok_or("missing selected stage")?;
             used.insert(choice.clone());
             assignments.insert(id.to_string(),choice);
@@ -285,24 +295,29 @@ pub fn construct_verified_unified(provider:&dyn CompositionModel,requirement:&st
 /// Infer architecture and choose reviewed construction stages inside the same
 /// publication transaction. The catalog digest and selected IDs bind evidence.
 pub fn construct_verified_auto(provider:&dyn CompositionModel,requirement:&str,catalog:&[StageCandidate],destination:&Path)->Result<Value,String>{
-    construct_auto(provider,requirement,catalog,destination,None,0,false)
+    construct_auto(provider,requirement,catalog,destination,None,0,false,false)
 }
 
 /// Infer routes and mappings, then require independent end-to-end HTTP results
 /// before publishing the complete native construction bundle.
 pub fn construct_verified_http(provider:&dyn CompositionModel,requirement:&str,catalog:&[StageCandidate],oracle:&Value,destination:&Path)->Result<Value,String>{
-    construct_auto(provider,requirement,catalog,destination,Some(oracle),0,false)
+    construct_auto(provider,requirement,catalog,destination,Some(oracle),0,false,false)
 }
 /// Repair only reviewed catalog proposals, with an immutable end-to-end oracle.
 pub fn construct_verified_repair(provider:&dyn CompositionModel,requirement:&str,catalog:&[StageCandidate],oracle:&Value,destination:&Path,limit:usize)->Result<Value,String>{
     if !(1..=3).contains(&limit){return Err("repair limit must be 1-3".into());}
-    construct_auto(provider,requirement,catalog,destination,Some(oracle),limit,false)
+    construct_auto(provider,requirement,catalog,destination,Some(oracle),limit,false,false)
 }
 pub fn construct_verified_restructure(provider:&dyn CompositionModel,requirement:&str,catalog:&[StageCandidate],oracle:&Value,destination:&Path,limit:usize)->Result<Value,String>{
     if !(1..=3).contains(&limit){return Err("repair limit must be 1-3".into());}
-    construct_auto(provider,requirement,catalog,destination,Some(oracle),limit,true)
+    construct_auto(provider,requirement,catalog,destination,Some(oracle),limit,true,false)
 }
-fn construct_auto(provider:&dyn CompositionModel,requirement:&str,catalog:&[StageCandidate],destination:&Path,http:Option<&Value>,repair_limit:usize,restructure:bool)->Result<Value,String>{
+/// Expand missing internal capabilities only using unused reviewed HTTP stages.
+pub fn construct_verified_expand(provider:&dyn CompositionModel,requirement:&str,catalog:&[StageCandidate],oracle:&Value,destination:&Path,limit:usize)->Result<Value,String>{
+    if !(1..=3).contains(&limit){return Err("repair limit must be 1-3".into());}
+    construct_auto(provider,requirement,catalog,destination,Some(oracle),limit,true,true)
+}
+fn construct_auto(provider:&dyn CompositionModel,requirement:&str,catalog:&[StageCandidate],destination:&Path,http:Option<&Value>,repair_limit:usize,restructure:bool,expand:bool)->Result<Value,String>{
     validate_catalog(catalog)?;
     let mut acceptance=json!({"catalog":catalog.iter().map(|c|json!({"candidate_id":c.id,"acceptance":c.acceptance})).collect::<Vec<_>>()});
     if let Some(oracle)=http{acceptance["http_pipeline"]=oracle.clone();}
@@ -310,10 +325,14 @@ fn construct_auto(provider:&dyn CompositionModel,requirement:&str,catalog:&[Stag
     crate::native_construction::construct_native(provider,requirement,&acceptance,destination,
         "unified-auto","unified-model.json",|root,plan|{
             let current=std::cell::RefCell::new(plan.clone());
+            let fixed=std::cell::RefCell::new(BTreeMap::new());
+            let selected=std::cell::RefCell::new(BTreeMap::new());
             let build=|provider:&dyn CompositionModel,root:&Path|{
             let graph=current.borrow();
             let plan=&*graph;
-            let (stages,assignments)=select_construction_stages(provider,plan,catalog)?;
+            selected.borrow_mut().clear();
+            let (stages,assignments)=select_stages_with_assignments(provider,plan,catalog,&fixed.borrow())?;
+            *selected.borrow_mut()=assignments.clone();
             let (mut model,mut proof)=execute_stages(provider,root,plan,&stages,true)?;
             model["stage_assignments"]=json!(assignments);
             proof["stage_assignments"]=json!(assignments);
@@ -334,6 +353,14 @@ fn construct_auto(provider:&dyn CompositionModel,requirement:&str,catalog:&[Stag
                 crate::construction_repair::run_repair_with_hook(provider,root,repair_limit,build,|event|{
                     if !matches!(event["failure_class"].as_str(),Some("interface_rejected"|"integration_contract_rejected")){
                         return Ok(None);
+                    }
+                    if expand{
+                        let proposal=crate::architecture_expansion::propose(provider,&current.borrow(),catalog,&selected.borrow(),event,&mut seen)?;
+                        if let Some((next,assignments,record))=proposal{
+                            *current.borrow_mut()=next;
+                            *fixed.borrow_mut()=assignments;
+                            return Ok(Some(record));
+                        }
                     }
                     let proposed=crate::architecture_restructure::propose(provider,&current.borrow(),catalog,event,&mut seen)?;
                     if let Some((next,record))=proposed{
@@ -739,6 +766,87 @@ mod live_tests{
             assert_eq!(fs::read_dir(&root).unwrap().count(),1);
             let mut bad=oracle.clone();bad["cases"][1]["response"]["units"]=json!(987654321);
             assert!(construct_verified_restructure(&Replanner,requirement,&catalog,&bad,&root.join("bad"),1).is_err());
+            assert_eq!(fs::read_dir(&root).unwrap().count(),1);
+        });
+        fs::remove_dir_all(root).unwrap();
+        if let Err(e)=result{std::panic::resume_unwind(e);}
+    }
+    #[test]
+    #[ignore = "requires Windows and local Python"]
+    fn live_expand_discovers_missing_service_and_rebuilds(){
+        struct Expander;
+        impl CompositionModel for Expander{
+            fn complete(&self,system:&str,input:&Value)->Result<String,String>{
+                let x=&input["input"];
+                assert!(!input.to_string().contains("expected_state"));
+                assert!(!input.to_string().contains("987654321"));
+                if system==crate::architecture_expansion::SYSTEM{
+                    assert_eq!(x["failure_class"],"integration_contract_rejected");
+                    let eligible=x["eligible_additions"].as_array().unwrap();
+                    assert_eq!(eligible.len(),1);
+                    assert_eq!(eligible[0]["candidate_id"],"adjuster");
+                    return Ok(json!({"expansion":{"candidate_id":"adjuster","graph":[
+                        {"subsystem":"inferred-producer","depends_on":[]},
+                        {"subsystem":"inferred-adjuster","depends_on":["inferred-producer"]},
+                        {"subsystem":"inferred-consumer","depends_on":["inferred-adjuster"]}]}}).to_string());
+                }
+                if system==SELECT_STAGE{
+                    let id=x["subsystem"].as_str().unwrap().strip_prefix("inferred-").unwrap();
+                    assert_ne!(id,"adjuster","new service should use reserved contract");
+                    return Ok(json!({"candidate_id":id}).to_string());
+                }
+                if system==crate::http_pipeline::SELECT_ROUTE{
+                    let c=x["candidates"].as_array().unwrap().iter().find(|c|c["route"]["path"]=="/api/add_units").unwrap();
+                    return Ok(json!({"candidate_id":c["candidate_id"]}).to_string());
+                }
+                if system==crate::semantic_inference::SYSTEM{
+                    let c=x["candidates"].as_array().unwrap().iter().find(|c|c["pairs"][0]["source"]["name"]=="result").unwrap();
+                    return Ok(json!({"candidate_id":c["candidate_id"]}).to_string());
+                }
+                if system.starts_with("Infer 2-8 scalar-state operations"){return Model.complete(system,input);}
+                Ok(json!({"capabilities":[
+                    {"id":"producer","description":"Produce quantity","search_queries":["counter"],"depends_on":[]},
+                    {"id":"consumer","description":"Consume adjusted quantity","search_queries":["counter"],"depends_on":["producer"]}],
+                    "glue":"Quantity processing"}).to_string())
+            }
+        }
+        let root=std::env::temp_dir().join(format!("composer-live-expand-{}",std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let result=std::panic::catch_unwind(||{
+            let make=|id:&str,n:i64|StageCandidate{id:id.into(),description:format!("{id} quantity counter"),
+                build:UnifiedBuild::Scalar{requirement:"Build an inventory counter with integer units, add_units to increase it by amount, and read_units to read it.".into(),
+                    initial:json!({"units":n}),upstream_inputs:vec![]},
+                acceptance:json!({"cases":[{"path":"/api/read_units","request":{},"status":200,"response":{"units":n,"result":n}},
+                    {"path":"/api/add_units","request":{"amount":3},"status":200,"response":{"units":n+3,"result":n+3}}],
+                    "restart_cases":[{"path":"/api/read_units","request":{},"status":200,"response":{"units":n+3,"result":n+3}}],
+                    "expected_state":{"units":n+3}})};
+            let catalog=vec![make("consumer",100),make("producer",2),make("adjuster",10)];
+            let requirement="Build a quantity adjustment application. Produce a quantity, adjust it, then consume the adjusted quantity.";
+            let oracle=json!({"cases":[{"request":{"amount":3},"response":{"units":115,"result":115}},
+                {"request":{"amount":2},"response":{"units":137,"result":137}}]});
+            let dest=root.join("result");
+            assert!(construct_verified_http(&Expander,requirement,&catalog,&oracle,&root.join("unexpanded")).is_err());
+            assert_eq!(fs::read_dir(&root).unwrap().count(),0);
+            let proof=construct_verified_expand(&Expander,requirement,&catalog,&oracle,&dest,1).unwrap();
+            let revision=&proof["runtime"]["autonomous_repair"]["history"][0]["graph_restructure"];
+            assert_eq!(revision["kind"],"missing_internal_capability");
+            assert_eq!(revision["added_subsystem"],"inferred-adjuster");
+            assert_eq!(revision["selected_candidate"],"adjuster");
+            assert_eq!(proof["runtime"]["autonomous_repair"]["attempts"],2);
+            assert_eq!(proof["runtime"]["http_pipeline"]["http_calls"],6);
+            assert_eq!(proof["runtime"]["stage_assignments"],json!({"inferred-producer":"producer","inferred-adjuster":"adjuster","inferred-consumer":"consumer"}));
+            let bytes=fs::read(dest.join("architecture-plan.json")).unwrap();
+            let published:ArchitecturePlan=serde_json::from_slice(&bytes).unwrap();
+            published.validate().unwrap();
+            assert_eq!(published.revision,2);
+            assert_eq!(proof["architecture_sha256"],format!("{:x}",Sha256::digest(&bytes)));
+            assert!(published.decisions.iter().find(|d|d.id=="testing-acceptance").unwrap().dependencies.contains(&"inferred-adjuster-acceptance".into()));
+            assert!(published.subsystems.iter().find(|n|n.id=="inferred-adjuster").unwrap().depends_on.contains(&"security".into()));
+            assert!(dest.join("inferred-adjuster/scalar-application/server.py").is_file());
+            assert_eq!(fs::read_dir(&root).unwrap().count(),1);
+            assert_eq!(proof["whole_architecture_verified"],false);
+            let mut bad=oracle.clone();bad["cases"][1]["response"]["units"]=json!(987654321);
+            assert!(construct_verified_expand(&Expander,requirement,&catalog,&bad,&root.join("bad"),1).is_err());
             assert_eq!(fs::read_dir(&root).unwrap().count(),1);
         });
         fs::remove_dir_all(root).unwrap();
