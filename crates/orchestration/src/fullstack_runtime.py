@@ -1,6 +1,7 @@
 # Fixed loopback-only runtime for Composer's generated scalar applications.
 # No production credentials, arbitrary SQL, user-provided code or external network.
 import argparse
+import re
 import json
 import sqlite3
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -33,10 +34,18 @@ def ident(name):
         raise ValueError("invalid identifier")
     return '"' + name + '"'
 
-def catalog(db):
+LEDGER_DDL = "CREATE TABLE composer_requests (request_key TEXT PRIMARY KEY NOT NULL, route TEXT NOT NULL, request TEXT NOT NULL, response TEXT NOT NULL) STRICT"
+
+def catalog(db, durable=False):
     table_list = db.execute("PRAGMA main.table_list").fetchall()
     tables = {r[1]: (r[2], r[5]) for r in table_list if not r[1].startswith("sqlite_")}
-    if tables != {"application_state": ("table", 1)}:
+    wanted_tables = {"application_state": ("table", 1)}
+    if durable:
+        wanted_tables["composer_requests"] = ("table", 1)
+        ledger = db.execute("SELECT sql FROM sqlite_schema WHERE name='composer_requests' AND type='table'").fetchone()
+        if ledger != (LEDGER_DDL,):
+            raise ValueError("request ledger catalog drift")
+    if tables != wanted_tables:
         raise ValueError("unexpected database tables or strictness")
     cols = db.execute("PRAGMA main.table_xinfo('application_state')").fetchall()
     expected = CONFIG["schema"]["tables"]["application_state"]
@@ -61,7 +70,7 @@ def read_state(db):
     validate(state, CONFIG["fields"])
     return state
 
-def initialize(path):
+def initialize(path, durable=False):
     new = not path.exists()
     with sqlite3.connect(path, timeout=5) as db:
         if new:
@@ -70,7 +79,9 @@ def initialize(path):
             db.execute("INSERT INTO application_state(composer_id," + ",".join(map(ident,names)) +
                        ") VALUES (" + ",".join("?" for _ in range(len(names)+1)) + ")",
                        [1] + [CONFIG["initial"][n] for n in names])
-        catalog(db)
+        if durable and new:
+            db.execute(LEDGER_DDL)
+        catalog(db, durable)
         read_state(db)
 
 class Handler(BaseHTTPRequestHandler):
@@ -103,8 +114,27 @@ class Handler(BaseHTTPRequestHandler):
             raw=self.rfile.read(int(lengths[0]))
             op=json.loads(raw,object_pairs_hook=unique_object)
             validate(op,route["fields"])
+            key_headers = self.headers.get_all("Idempotency-Key") or []
+            durable = self.server.durable
+            if durable:
+                if len(key_headers) != 1 or not re.fullmatch(r"[0-9a-f]{64}", key_headers[0]):
+                    raise ValueError("durable request key required")
+                key = key_headers[0]
+                request = json.dumps(op,sort_keys=True,separators=(",",":"),ensure_ascii=True)
+            elif key_headers:
+                raise ValueError("idempotency not enabled")
             with sqlite3.connect(self.server.database,timeout=5) as db:
+                if durable:
+                    db.execute("PRAGMA synchronous=FULL")
                 db.execute("BEGIN IMMEDIATE")
+                if durable:
+                    saved = db.execute("SELECT route,request,response FROM composer_requests WHERE request_key=?",(key,)).fetchone()
+                    if saved is not None:
+                        if saved[:2] != (self.path,request):
+                            return self.reply(409,{"error":"request key conflict"})
+                        return self.reply(200,json.loads(saved[2],object_pairs_hook=unique_object))
+                    if db.execute("SELECT count(*) FROM composer_requests").fetchone()[0]>=4096:
+                        raise ValueError("request ledger capacity reached")
                 state=read_state(db)
                 output=HANDLERS[route["index"]]({"state":state,"operation":op})
                 next_state=output["state"]
@@ -117,6 +147,8 @@ class Handler(BaseHTTPRequestHandler):
                 if cursor.rowcount!=1:
                     raise ValueError("invalid update")
                 result={**next_state,"result":output["result"]}
+                if durable:
+                    db.execute("INSERT INTO composer_requests VALUES (?,?,?,?)",(key,self.path,request,json.dumps(result,sort_keys=True,separators=(",",":"),ensure_ascii=True)))
             return self.reply(200,result)
         except (ValueError,ArithmeticError,UnicodeError):
             return self.reply(400,{"error":"operation rejected"})
@@ -127,9 +159,11 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--database",type=Path,required=True)
     parser.add_argument("--port",type=int,default=0)
+    parser.add_argument("--durable-workflow",action="store_true")
     args=parser.parse_args()
-    initialize(args.database)
+    initialize(args.database,args.durable_workflow)
     with HTTPServer(("127.0.0.1",args.port),Handler) as server:
         server.database=args.database
+        server.durable=args.durable_workflow
         print(server.server_port,flush=True)
         server.serve_forever()
