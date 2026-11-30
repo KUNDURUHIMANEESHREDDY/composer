@@ -126,3 +126,6 @@ pub use unified_construction::{UnifiedStage, UnifiedBuild, UpstreamStateInput, S
 
 mod local_deployment;
 pub use local_deployment::{run_local_deployment,deploy_verified_bundle};
+
+mod oci_deployment;
+pub use oci_deployment::run_oci_deployment;

@@ -622,6 +622,7 @@ mod live_tests{
             let second=root.join("second");
             construct_verified_http(&HttpModel,&format!("{req} Revised release."),&catalog,&oracle,&second).unwrap();
             crate::local_deployment::tests::exercise_release_store(&root,&dest,&second,&oracle);
+            crate::oci_deployment::tests::exercise_package(&root,&dest,&oracle);
         });
         fs::remove_dir_all(root).unwrap();
         if let Err(e)=result{std::panic::resume_unwind(e);}
