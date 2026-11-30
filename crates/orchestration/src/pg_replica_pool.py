@@ -179,6 +179,10 @@ def launch(root,count,dsn,stack,start_index=0):
     allowed={"SYSTEMROOT","WINDIR","TEMP","TMP","SYSTEMDRIVE","COMSPEC","PATH"}
     env={k:v for k,v in os.environ.items() if k.upper() in allowed}
     env["COMPOSER_POSTGRES_DSN"]=dsn
+    identity=os.environ.get("COMPOSER_POSTGRES_CLUSTER_ID")
+    if identity is not None:
+        if not re.fullmatch(r"[1-9][0-9]{0,19}",identity):raise ValueError("invalid HA cluster identity")
+        env["COMPOSER_POSTGRES_CLUSTER_ID"]=identity
     replicas=[]
     for i in range(count):
         p=subprocess.Popen([sys.executable,"-I","-B",str(root/"server.py")],env=env,

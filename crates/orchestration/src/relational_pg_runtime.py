@@ -2,7 +2,9 @@
 # Provision schema with schema.sql using an administrator before launching.
 # The service uses a separately granted, non-owner role; DSN is environment-only.
 import os
+import re
 import psycopg
+from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
 
 INTEGRITY_ERRORS=(psycopg.IntegrityError,)
@@ -15,11 +17,54 @@ class PgAdapter:
         # All values are separately bound by psycopg.
         return self.db.execute(sql.replace("?", "%s"),args)
 
+def ha_config(dsn,expected):
+    """Opt-in physical-cluster client failover, never server promotion."""
+    if expected is None:return None
+    if not re.fullmatch(r"[1-9][0-9]{0,19}",expected):
+        raise ValueError("invalid PostgreSQL cluster identity")
+    cfg=conninfo_to_dict(dsn)
+    if not cfg.get("dbname") or not cfg.get("user") or cfg.get("service") or cfg.get("hostaddr"):
+        raise ValueError("HA requires explicit database, user and host list")
+    hosts=cfg.get("host","").split(",")
+    ports=cfg.get("port","5432").split(",")
+    if len(ports)==1:ports=ports*len(hosts)
+    if not 2<=len(hosts)<=3 or len(ports)!=len(hosts) or any(not h or h.startswith(("/", "@")) for h in hosts):
+        raise ValueError("HA requires two or three explicit TCP endpoints")
+    if any(not p.isdecimal() or not 1<=int(p)<=65535 for p in ports) or len(set(zip(hosts,ports)))!=len(hosts):
+        raise ValueError("invalid HA endpoint list")
+    if any(h not in ("127.0.0.1","localhost","::1") for h in hosts) and cfg.get("sslmode")!="verify-full":
+        raise ValueError("non-loopback HA requires TLS verify-full")
+    if os.environ.get("COMPOSER_2PC_TOKEN") or os.environ.get("COMPOSER_2PC_SERVICE"):
+        raise ValueError("HA client mode does not yet support 2PC participants")
+    return expected
+
+def pg_assert_primary(db):
+    expected=os.environ.get("COMPOSER_POSTGRES_CLUSTER_ID")
+    if expected is None:return
+    row=db.execute("""SELECT system_identifier::text AS cluster_id,
+        pg_is_in_recovery() AS recovery,
+        current_setting('transaction_read_only') AS read_only
+        FROM pg_catalog.pg_control_system()""").fetchone()
+    if row!={"cluster_id":expected,"recovery":False,"read_only":"off"}:
+        raise psycopg.OperationalError("database primary identity or writability rejected")
+
 def pg_connect():
     dsn=os.environ.get("COMPOSER_POSTGRES_DSN")
     if not dsn: raise ValueError("COMPOSER_POSTGRES_DSN required")
-    return psycopg.connect(dsn,connect_timeout=5,row_factory=dict_row,
-        options="-c search_path=pg_catalog,public -c statement_timeout=5000 -c lock_timeout=3000")
+    identity=ha_config(dsn,os.environ.get("COMPOSER_POSTGRES_CLUSTER_ID"))
+    options="-c search_path=pg_catalog,public -c statement_timeout=5000 -c lock_timeout=3000"
+    if identity is None:
+        return psycopg.connect(dsn,connect_timeout=5,row_factory=dict_row,options=options)
+    db=psycopg.connect(dsn,connect_timeout=2,row_factory=dict_row,options=options,
+        target_session_attrs="read-write")
+    try:
+        with db.transaction():
+            pg_assert_primary(db)
+            pg_catalog(db)
+    except BaseException:
+        db.close()
+        raise
+    return db
 
 def pg_catalog(db):
     role=db.execute("""SELECT r.rolsuper,r.rolcreaterole,r.rolcreatedb,
@@ -63,7 +108,7 @@ def pg_catalog(db):
 # enough. Control/2PC operations retain dedicated fresh connections.
 from contextlib import contextmanager
 class PgSession:
-    def __init__(self,connect):self.connect=connect;self.db=None
+    def __init__(self,connect,guard=None):self.connect=connect;self.db=None;self.guard=guard
     def close(self):
         if self.db is not None:
             db,self.db=self.db,None
@@ -75,13 +120,14 @@ class PgSession:
             self.db=self.connect()
         try:
             with self.db.transaction():
+                if self.guard is not None:self.guard(self.db)
                 yield self.db
         except BaseException:
             # Do not retry a failed transaction or ambiguous commit.
             # Discard the connection even after an ordinary constraint error.
             self.close()
             raise
-PG_SESSION=PgSession(pg_connect)
+PG_SESSION=PgSession(pg_connect,pg_assert_primary)
 def database_health(_database):
     with PG_SESSION.transaction() as db:
         if db.execute("SELECT 1 AS ready").fetchone()!={"ready":1}:raise ValueError("database unavailable")
