@@ -1,4 +1,6 @@
 # Appended to the two existing trusted transport and runner modules.
+class IndependentRecordMismatch(ValueError): pass
+
 def verify_native_reviewed(bundle, request):
     import hashlib
     oracle=request["acceptance"]
@@ -28,7 +30,13 @@ def verify_native_reviewed(bundle, request):
     inventory=json.loads(inventory_path.read_text(encoding="utf-8"))
     rows=run_reviewed_rust(bundle,Path(request["cache"]),inventory,encoded,request["image"])
     if json.dumps(rows,sort_keys=True)!=json.dumps(expected,sort_keys=True):
-        raise ValueError("independent Rust runtime records differ")
+        raise IndependentRecordMismatch("independent Rust runtime records differ")
     return {"independent_records_verified":True,"records":len(rows),"contracts":len(aliases),
             "transport_sha256":hashlib.sha256(bridge.read_bytes()).hexdigest(),"observed_records":rows}
-print(json.dumps(verify_native_reviewed(Path(__import__("sys").argv[1]),json.load(__import__("sys").stdin))))
+def main_reviewed():
+    import sys
+    try:
+        print(json.dumps(verify_native_reviewed(Path(sys.argv[1]),json.load(sys.stdin))))
+    except IndependentRecordMismatch:
+        sys.exit(42)
+main_reviewed()

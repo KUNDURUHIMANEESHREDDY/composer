@@ -123,7 +123,14 @@ impl CompositionModel for RepairModel<'_>{
 }
 pub(crate) fn run_repair(
     provider:&dyn CompositionModel,root:&Path,limit:usize,
-    mut build:impl FnMut(&dyn CompositionModel,&Path)->Result<(Value,Value),String>
+    build:impl FnMut(&dyn CompositionModel,&Path)->Result<(Value,Value),String>
+)->Result<(Value,Value),String>{
+    run_repair_with_hook(provider,root,limit,build,|_|Ok(None))
+}
+pub(crate) fn run_repair_with_hook(
+    provider:&dyn CompositionModel,root:&Path,limit:usize,
+    mut build:impl FnMut(&dyn CompositionModel,&Path)->Result<(Value,Value),String>,
+    mut on_failure:impl FnMut(&Value)->Result<Option<Value>,String>
 )->Result<(Value,Value),String>{
     if !(1..=3).contains(&limit){return Err("repair limit must be 1-3".into());}
     let repair=RepairModel::new(provider);
@@ -149,7 +156,13 @@ pub(crate) fn run_repair(
             Err(error)=>{
                 fs::remove_dir_all(&dir).map_err(|e|e.to_string())?;
                 if attempt==limit{return Err(format!("construction repair budget exhausted: {error}"));}
-                let Some(event)=repair.prepare_repair(&error)else{return Err(error);};
+                let Some(mut event)=repair.prepare_repair(&error)else{return Err(error);};
+                if let Some(revision)=on_failure(&event)?{
+                    event["graph_restructure"]=revision;
+                    // New topology invalidates all cached choices and evidence.
+                    *repair.state.borrow_mut()=State::default();
+                }
+                event["attempt"]=json!(attempt+1);
                 history.push(event);
             }
         }

@@ -7,7 +7,7 @@ def load():
     for name in ("compile_reviewed_transport.py","run_reviewed_rust_batch.py"):
         exec(compile((ROOT/"scripts"/name).read_text(encoding="utf-8-sig"),name,"exec"),scope)
     code=(ROOT/"crates/orchestration/src/verify_reviewed_construction.py").read_text(encoding="utf-8-sig")
-    exec(compile(code.rsplit("print(json.dumps(verify_native_reviewed",1)[0],"verify_reviewed_construction.py","exec"),scope)
+    exec(compile(code.rsplit("\nmain_reviewed()",1)[0],"verify_reviewed_construction.py","exec"),scope)
     return scope
 class Control(unittest.TestCase):
     def check(self,wrong=False,invalid=False):
@@ -23,7 +23,9 @@ class Control(unittest.TestCase):
                 calls.append(encoded);return [{"n":3,"ok":True}]
             scope["run_reviewed_rust"]=fake
             if wrong or invalid:
-                with self.assertRaises(ValueError):scope["verify_native_reviewed"](root,req)
+                error=scope["IndependentRecordMismatch"] if wrong and not invalid else ValueError
+                with self.assertRaises(error) as caught:scope["verify_native_reviewed"](root,req)
+                if invalid:self.assertNotIsInstance(caught.exception,scope["IndependentRecordMismatch"])
                 self.assertEqual(len(calls),0 if invalid else 1)
             else:
                 self.assertTrue(scope["verify_native_reviewed"](root,req)["independent_records_verified"])

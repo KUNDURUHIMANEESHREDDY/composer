@@ -285,27 +285,34 @@ pub fn construct_verified_unified(provider:&dyn CompositionModel,requirement:&st
 /// Infer architecture and choose reviewed construction stages inside the same
 /// publication transaction. The catalog digest and selected IDs bind evidence.
 pub fn construct_verified_auto(provider:&dyn CompositionModel,requirement:&str,catalog:&[StageCandidate],destination:&Path)->Result<Value,String>{
-    construct_auto(provider,requirement,catalog,destination,None,0)
+    construct_auto(provider,requirement,catalog,destination,None,0,false)
 }
 
 /// Infer routes and mappings, then require independent end-to-end HTTP results
 /// before publishing the complete native construction bundle.
 pub fn construct_verified_http(provider:&dyn CompositionModel,requirement:&str,catalog:&[StageCandidate],oracle:&Value,destination:&Path)->Result<Value,String>{
-    construct_auto(provider,requirement,catalog,destination,Some(oracle),0)
+    construct_auto(provider,requirement,catalog,destination,Some(oracle),0,false)
 }
 /// Repair only reviewed catalog proposals, with an immutable end-to-end oracle.
 pub fn construct_verified_repair(provider:&dyn CompositionModel,requirement:&str,catalog:&[StageCandidate],oracle:&Value,destination:&Path,limit:usize)->Result<Value,String>{
     if !(1..=3).contains(&limit){return Err("repair limit must be 1-3".into());}
-    construct_auto(provider,requirement,catalog,destination,Some(oracle),limit)
+    construct_auto(provider,requirement,catalog,destination,Some(oracle),limit,false)
 }
-fn construct_auto(provider:&dyn CompositionModel,requirement:&str,catalog:&[StageCandidate],destination:&Path,http:Option<&Value>,repair_limit:usize)->Result<Value,String>{
+pub fn construct_verified_restructure(provider:&dyn CompositionModel,requirement:&str,catalog:&[StageCandidate],oracle:&Value,destination:&Path,limit:usize)->Result<Value,String>{
+    if !(1..=3).contains(&limit){return Err("repair limit must be 1-3".into());}
+    construct_auto(provider,requirement,catalog,destination,Some(oracle),limit,true)
+}
+fn construct_auto(provider:&dyn CompositionModel,requirement:&str,catalog:&[StageCandidate],destination:&Path,http:Option<&Value>,repair_limit:usize,restructure:bool)->Result<Value,String>{
     validate_catalog(catalog)?;
     let mut acceptance=json!({"catalog":catalog.iter().map(|c|json!({"candidate_id":c.id,"acceptance":c.acceptance})).collect::<Vec<_>>()});
     if let Some(oracle)=http{acceptance["http_pipeline"]=oracle.clone();}
     let digest=format!("{:x}",Sha256::digest(serde_json::to_vec(catalog).map_err(|e|e.to_string())?));
     crate::native_construction::construct_native(provider,requirement,&acceptance,destination,
         "unified-auto","unified-model.json",|root,plan|{
+            let current=std::cell::RefCell::new(plan.clone());
             let build=|provider:&dyn CompositionModel,root:&Path|{
+            let graph=current.borrow();
+            let plan=&*graph;
             let (stages,assignments)=select_construction_stages(provider,plan,catalog)?;
             let (mut model,mut proof)=execute_stages(provider,root,plan,&stages,true)?;
             model["stage_assignments"]=json!(assignments);
@@ -322,8 +329,22 @@ fn construct_auto(provider:&dyn CompositionModel,requirement:&str,catalog:&[Stag
             }
             Ok((model,proof))
             };
-            if repair_limit>0{crate::construction_repair::run_repair(provider,root,repair_limit,build)}
-            else{build(provider,root)}
+            let result=if restructure{
+                let mut seen=BTreeSet::new();
+                crate::construction_repair::run_repair_with_hook(provider,root,repair_limit,build,|event|{
+                    if !matches!(event["failure_class"].as_str(),Some("interface_rejected"|"integration_contract_rejected")){
+                        return Ok(None);
+                    }
+                    let proposed=crate::architecture_restructure::propose(provider,&current.borrow(),catalog,event,&mut seen)?;
+                    if let Some((next,record))=proposed{
+                        *current.borrow_mut()=next;
+                        Ok(Some(record))
+                    }else{Ok(None)}
+                })
+            }else if repair_limit>0{crate::construction_repair::run_repair(provider,root,repair_limit,build)}
+            else{build(provider,root)};
+            if result.is_ok(){*plan=current.into_inner();}
+            result
         })
 }
 
@@ -642,6 +663,82 @@ mod live_tests{
             let bad_dest=root.join("bad");
             assert!(construct_verified_repair(&RepairFixture,"Build a producer and consumer application.",&catalog,&bad,&bad_dest,1).is_err());
             assert!(!bad_dest.exists());
+            assert_eq!(fs::read_dir(&root).unwrap().count(),1);
+        });
+        fs::remove_dir_all(root).unwrap();
+        if let Err(e)=result{std::panic::resume_unwind(e);}
+    }
+    #[test]
+    #[ignore = "requires Windows and local Python"]
+    fn live_restructure_recompiles_graph_and_publishes_revised_plan(){
+        struct Replanner;
+        impl CompositionModel for Replanner{
+            fn complete(&self,system:&str,input:&Value)->Result<String,String>{
+                let x=&input["input"];
+                assert!(!input.to_string().contains("expected_state"));
+                assert!(!input.to_string().contains("987654321"));
+                if system==crate::architecture_restructure::SYSTEM{
+                    assert_eq!(x["failure_class"],"interface_rejected");
+                    assert_eq!(x["failed_scope"],"route:inferred-consumer");
+                    return Ok(json!({"graph":[{"subsystem":"inferred-producer","depends_on":[]},
+                        {"subsystem":"inferred-relay","depends_on":["inferred-producer"]},
+                        {"subsystem":"inferred-consumer","depends_on":["inferred-relay"]}]}).to_string());
+                }
+                if system==SELECT_STAGE{
+                    let id=x["subsystem"].as_str().unwrap().strip_prefix("inferred-").unwrap();
+                    return Ok(json!({"candidate_id":format!("{id}-builder")}).to_string());
+                }
+                if system==crate::http_pipeline::SELECT_ROUTE{
+                    let c=x["candidates"].as_array().unwrap().iter().find(|c|c["route"]["path"]=="/api/add_units").unwrap();
+                    return Ok(json!({"candidate_id":c["candidate_id"]}).to_string());
+                }
+                if system==crate::semantic_inference::SYSTEM{
+                    let c=x["candidates"].as_array().unwrap().iter().find(|c|c["pairs"][0]["source"]["name"]=="result").unwrap();
+                    return Ok(json!({"candidate_id":c["candidate_id"]}).to_string());
+                }
+                if system.starts_with("Infer 2-8 scalar-state operations"){return Model.complete(system,input);}
+                Ok(json!({"capabilities":[
+                    {"id":"producer","description":"Produce quantity","search_queries":["counter"],"depends_on":[]},
+                    {"id":"relay","description":"Relay cumulative quantity","search_queries":["counter"],"depends_on":["producer"]},
+                    {"id":"consumer","description":"Consume relay output","search_queries":["counter"],"depends_on":["producer","relay"]}],
+                    "glue":"Quantity relay"}).to_string())
+            }
+        }
+        let root=std::env::temp_dir().join(format!("composer-live-restructure-{}",std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let result=std::panic::catch_unwind(||{
+            let make=|id:&str,n:i64|StageCandidate{id:format!("{id}-builder"),description:id.into(),
+                build:UnifiedBuild::Scalar{requirement:"Build an inventory counter with integer units, add_units to increase it by amount, and read_units to read it.".into(),
+                    initial:json!({"units":n}),upstream_inputs:vec![]},
+                acceptance:json!({"cases":[{"path":"/api/read_units","request":{},"status":200,"response":{"units":n,"result":n}},
+                    {"path":"/api/add_units","request":{"amount":3},"status":200,"response":{"units":n+3,"result":n+3}}],
+                    "restart_cases":[{"path":"/api/read_units","request":{},"status":200,"response":{"units":n+3,"result":n+3}}],
+                    "expected_state":{"units":n+3}})};
+            let catalog=vec![make("consumer",100),make("producer",2),make("relay",10)];
+            let requirement="Build a quantity relay application. The relay depends on the producer. The consumer depends on the relay.";
+            let oracle=json!({"cases":[{"request":{"amount":3},"response":{"units":115,"result":115}},
+                {"request":{"amount":2},"response":{"units":137,"result":137}}]});
+            let dest=root.join("result");
+            let proof=construct_verified_restructure(&Replanner,requirement,&catalog,&oracle,&dest,1).unwrap();
+            assert_eq!(proof["runtime"]["autonomous_repair"]["attempts"],2);
+            let revision=&proof["runtime"]["autonomous_repair"]["history"][0]["graph_restructure"];
+            assert_eq!(revision["revision"],2);
+            assert_eq!(revision["changed_subsystems"],json!(["inferred-consumer"]));
+            assert_eq!(proof["runtime"]["http_pipeline"]["http_calls"],6);
+            let bytes=fs::read(dest.join("architecture-plan.json")).unwrap();
+            let published:ArchitecturePlan=serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(published.revision,2);
+            assert_eq!(proof["architecture_sha256"],format!("{:x}",Sha256::digest(&bytes)));
+            published.validate().unwrap();
+            let consumer=published.subsystems.iter().find(|s|s.id=="inferred-consumer").unwrap();
+            assert!(!consumer.depends_on.contains(&"inferred-producer".into()));
+            assert!(consumer.depends_on.contains(&"security".into()));
+            assert!(consumer.depends_on.contains(&"inferred-relay".into()));
+            assert!(published.decisions.iter().find(|d|d.id=="testing-acceptance").unwrap().dependencies.contains(&"inferred-consumer-acceptance".into()));
+            assert_eq!(proof["whole_architecture_verified"],false);
+            assert_eq!(fs::read_dir(&root).unwrap().count(),1);
+            let mut bad=oracle.clone();bad["cases"][1]["response"]["units"]=json!(987654321);
+            assert!(construct_verified_restructure(&Replanner,requirement,&catalog,&bad,&root.join("bad"),1).is_err());
             assert_eq!(fs::read_dir(&root).unwrap().count(),1);
         });
         fs::remove_dir_all(root).unwrap();

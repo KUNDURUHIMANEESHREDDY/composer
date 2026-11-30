@@ -98,6 +98,11 @@ fn structured_schema(system: &str) -> Value {
         crate::inferred_interfaces::schema()
     } else if system == crate::semantic_inference::SYSTEM {
         crate::semantic_inference::schema()
+    } else if system == crate::architecture_restructure::SYSTEM {
+        json!({"type":"object","additionalProperties":false,"required":["graph"],
+            "properties":{"graph":{"anyOf":[{"type":"array","minItems":2,"maxItems":8,"items":{
+                "type":"object","additionalProperties":false,"required":["subsystem","depends_on"],
+                "properties":{"subsystem":{"type":"string"},"depends_on":{"type":"array","maxItems":7,"items":{"type":"string"}}}}},{"type":"null"}]}}})
     } else if system == CHOOSE_SOURCE || system == crate::unified_construction::SELECT_STAGE || system == crate::http_pipeline::SELECT_ROUTE {
         json!({"type":"object","additionalProperties":false,"required":["candidate_id"],
             "properties":{"candidate_id":{"anyOf":[{"type":"string"},{"type":"null"}]}}})
@@ -281,7 +286,7 @@ impl CompositionModel for HttpCompositionModel {
             body["format"]=schema;
         }
         if matches!(self.provider, ModelProvider::Ollama)
-            && (system == crate::http_pipeline::SELECT_ROUTE || system == crate::unified_construction::SELECT_STAGE || system == CAPABILITY_INVENTORY || system == NAMED_CAPABILITY || system == crate::inferred_interfaces::SYSTEM || system == crate::glue::SYSTEM || system == crate::semantic_inference::SYSTEM || system == crate::relational::RELATIONAL_LINK_SYSTEM || system == crate::relational::RELATIONAL_SYSTEM || system == INTENT || system == FULLSTACK || system == FULLSTACK_OPERATION || system == FULLSTACK_TYPED_OPERATION || system == CHOOSE_SOURCE || system == REGENERATE
+            && (system == crate::architecture_restructure::SYSTEM || system == crate::http_pipeline::SELECT_ROUTE || system == crate::unified_construction::SELECT_STAGE || system == CAPABILITY_INVENTORY || system == NAMED_CAPABILITY || system == crate::inferred_interfaces::SYSTEM || system == crate::glue::SYSTEM || system == crate::semantic_inference::SYSTEM || system == crate::relational::RELATIONAL_LINK_SYSTEM || system == crate::relational::RELATIONAL_SYSTEM || system == INTENT || system == FULLSTACK || system == FULLSTACK_OPERATION || system == FULLSTACK_TYPED_OPERATION || system == CHOOSE_SOURCE || system == REGENERATE
                 || system == crate::contract_draft::SYSTEM
                 || system == crate::spec_extract::SYSTEM
                 || system == crate::spec_extract::CATALOG_SYSTEM
@@ -704,7 +709,7 @@ pub fn infer_architecture(
 /// graph. This is a conservative guard, not a natural-language correctness oracle.
 /// Concise affirmative named clauses require unique matching endpoints;
 /// complex prose remains subject to independent acceptance.
-fn explicit_dependency_edges(requirement: &str, intent: &IntentProposal) -> Result<BTreeSet<(String, String)>, String> {
+pub(crate) fn explicit_dependency_edges(requirement: &str, intent: &IntentProposal) -> Result<BTreeSet<(String, String)>, String> {
     fn tokens(s: &str) -> BTreeSet<String> {
         s.split(|c: char| !c.is_ascii_alphanumeric())
             .filter(|s| !s.is_empty())
@@ -764,7 +769,7 @@ fn explicit_dependency_edges(requirement: &str, intent: &IntentProposal) -> Resu
     Ok(edges)
 }
 
-fn check_explicit_dependencies(requirement: &str, intent: &IntentProposal) -> Result<(), String> {
+pub(crate) fn check_explicit_dependencies(requirement: &str, intent: &IntentProposal) -> Result<(), String> {
     for (source,target) in explicit_dependency_edges(requirement,intent)? {
         if !intent.capabilities.iter().any(|c| c.id == source && c.depends_on.contains(&target)) {
             return Err(format!("explicit dependency missing: {source} depends on {target}"));
@@ -794,7 +799,7 @@ fn named_capability_list(requirement: &str) -> Vec<String> {
     if names.len() < 2 || names.iter().collect::<BTreeSet<_>>().len()!=names.len(){return Vec::new();}
     names
 }
-fn check_named_capability_coverage(requirement:&str,intent:&IntentProposal)->Result<(),String>{
+pub(crate) fn check_named_capability_coverage(requirement:&str,intent:&IntentProposal)->Result<(),String>{
     let names=named_capability_list(requirement);
     if names.is_empty(){return Ok(());}
     // Match explicit name words rather than requiring exact ID spelling.
@@ -817,6 +822,14 @@ fn check_named_capability_coverage(requirement:&str,intent:&IntentProposal)->Res
         }
     }
     Ok(())
+}
+
+pub(crate) fn fully_declared_dependency_graph(requirement:&str,intent:&IntentProposal)->bool{
+    let names=named_capability_list(requirement);
+    let actual=intent.capabilities.iter().map(|c|c.id.as_str()).collect::<BTreeSet<_>>();
+    let clauses=requirement.split(['.',';','\n']).filter(|s|!s.trim().is_empty()).collect::<Vec<_>>();
+    !names.is_empty() && names.iter().map(String::as_str).collect::<BTreeSet<_>>()==actual &&
+        clauses.len()>1 && clauses.iter().skip(1).all(|c|explicit_dependency_edges(c,intent).is_ok_and(|e|e.len()==1))
 }
 
 #[derive(Deserialize)]

@@ -16,6 +16,14 @@ pub fn compose_interface_batch(
         || !(2..=5).contains(&contracts.len()){
         return Err("reviewed inventory and two to five independent contracts required".into());
     }
+    let (draft,slots)=reviewed_interface_slots(model,requirement,contracts)?;
+    let result=compose_inferred_batch(model,&slots,options)?;
+    Ok(json!({"interface_draft":draft,"composition":result,"scope":"independent reviewed contracts; stateless scalar Rust components"}))
+}
+
+pub(crate) fn reviewed_interface_slots(
+    model:&dyn CompositionModel,requirement:&str,contracts:&BTreeMap<String,PathBuf>
+)->Result<(crate::InterfaceDraft,Vec<InferredBatchSlot>),String>{
     let draft=infer_component_interfaces(model,requirement)?;
     if draft.components.len()!=contracts.len(){
         return Err("inferred interfaces do not cover exactly the independent contract set".into());
@@ -32,6 +40,5 @@ pub fn compose_interface_batch(
             disable_default_features:false,
         });
     }
-    let result=compose_inferred_batch(model,&slots,options)?;
-    Ok(json!({"interface_draft":draft,"composition":result,"scope":"independent reviewed contracts; stateless scalar Rust components"}))
+    Ok((draft,slots))
 }

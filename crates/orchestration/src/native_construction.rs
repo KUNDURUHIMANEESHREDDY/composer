@@ -103,7 +103,7 @@ pub(crate) fn construct_native(
     destination: &Path,
     kind: &str,
     model_file: &str,
-    build: impl FnOnce(&Path, &composer_core::ArchitecturePlan) -> Result<(Value, Value), String>,
+    build: impl FnOnce(&Path, &mut composer_core::ArchitecturePlan) -> Result<(Value, Value), String>,
 ) -> Result<Value, String> {
     if !cfg!(windows) {
         return Err("Windows no-replacement directory publication required".into());
@@ -129,7 +129,7 @@ pub(crate) fn construct_native(
     if acceptance_bytes.len() > 1024 * 1024 || !acceptance.is_object() {
         return Err("invalid independent acceptance contract".into());
     }
-    let architecture = infer_architecture(provider, requirement)?;
+    let mut architecture = infer_architecture(provider, requirement)?;
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|e| e.to_string())?
@@ -140,7 +140,8 @@ pub(crate) fn construct_native(
     ));
     fs::create_dir(&stage).map_err(|e| e.to_string())?;
     let result = (|| {
-        let (model, proof) = build(&stage, &architecture)?;
+        let (model, proof) = build(&stage, &mut architecture)?;
+        architecture.validate().map_err(|e|e.to_string())?;
         let plan_bytes = serde_json::to_vec_pretty(&architecture).map_err(|e| e.to_string())?;
         let model_bytes = serde_json::to_vec_pretty(&model).map_err(|e| e.to_string())?;
         let unresolved = architecture

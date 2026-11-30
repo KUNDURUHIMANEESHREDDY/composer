@@ -117,7 +117,8 @@ mod reviewed_construction;
 pub use reviewed_construction::ReviewedConstruction;
 pub use native_construction::construct_verified_upstream;
 
+mod architecture_restructure;
 mod construction_repair;
 mod http_pipeline;
 mod unified_construction;
-pub use unified_construction::{UnifiedStage, UnifiedBuild, UpstreamStateInput, StageCandidate, construct_verified_unified, construct_verified_auto, construct_verified_http, construct_verified_repair, select_construction_stages};
+pub use unified_construction::{UnifiedStage, UnifiedBuild, UpstreamStateInput, StageCandidate, construct_verified_unified, construct_verified_auto, construct_verified_http, construct_verified_repair, construct_verified_restructure, select_construction_stages};
