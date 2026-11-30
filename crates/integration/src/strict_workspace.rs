@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 const MAX_WORKSPACE_MEMBERS: usize = 128;
-const MAX_METADATA_PACKAGES: usize = 2048;
+const MAX_METADATA_PACKAGES: usize = crate::registry_provenance::MAX_CLOSURE_PACKAGES;
 #[derive(Debug, Clone)]
 pub(crate) struct StrictWorkspace {
     pub target_dir: PathBuf,

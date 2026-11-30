@@ -277,6 +277,99 @@ pub(crate) fn exact_dependency_matches(
             })
 }
 
+// Preserve the target edition, including workspace-inherited declarations.
+fn requires_extern_crate(
+    manifest: &toml::Value,
+    workspace_root: &Path,
+) -> Result<bool, VerifiedRustError> {
+    let edition = manifest.get("package").and_then(|p| p.get("edition"));
+    let inherited;
+    let value = match edition {
+        None => "2015",
+        Some(v) if v.as_str().is_some() => v.as_str().unwrap(),
+        Some(v) if v.get("workspace").and_then(toml::Value::as_bool) == Some(true) => {
+            inherited = toml::from_str::<toml::Value>(&fs::read_to_string(
+                workspace_root.join("Cargo.toml"),
+            )?)
+            .map_err(|e| VerifiedRustError::Toml(e.to_string()))?;
+            inherited
+                .get("workspace")
+                .and_then(|w| w.get("package"))
+                .and_then(|p| p.get("edition"))
+                .and_then(toml::Value::as_str)
+                .ok_or_else(|| {
+                    VerifiedRustError::Unsafe("missing inherited workspace edition".into())
+                })?
+        }
+        _ => {
+            return Err(VerifiedRustError::Unsafe(
+                "unsupported package edition declaration".into(),
+            ));
+        }
+    };
+    match value {
+        "2015" => Ok(true),
+        "2018" | "2021" | "2024" => Ok(false),
+        _ => Err(VerifiedRustError::Unsafe("unsupported Rust edition".into())),
+    }
+}
+
+fn legacy_dependency_binding(
+    source: &str,
+    dependency_key: &str,
+) -> Result<String, VerifiedRustError> {
+    let name = dependency_key.replace('-', "_");
+    if !rust_identifier(&name) {
+        return Err(VerifiedRustError::Unsafe(
+            "invalid Rust 2015 dependency identifier".into(),
+        ));
+    }
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&tree_sitter_rust::LANGUAGE.into())
+        .map_err(|e| VerifiedRustError::Unsafe(format!("Rust source parser: {e}")))?;
+    let tree = parser.parse(source, None).ok_or_else(|| {
+        VerifiedRustError::Unsafe("invalid Rust source for legacy dependency binding".into())
+    })?;
+    let root = tree.root_node();
+    if root.has_error() {
+        return Err(VerifiedRustError::Unsafe(
+            "invalid Rust source for legacy dependency binding".into(),
+        ));
+    }
+    let mut cursor = root.walk();
+    let mut attributed = false;
+    for item in root.named_children(&mut cursor) {
+        if item.kind() == "attribute_item" {
+            attributed = true;
+            continue;
+        }
+        if matches!(item.kind(), "line_comment" | "block_comment") {
+            continue;
+        }
+        if item.kind() == "extern_crate_declaration" {
+            let original = item
+                .child_by_field_name("name")
+                .and_then(|n| n.utf8_text(source.as_bytes()).ok());
+            let alias = item
+                .child_by_field_name("alias")
+                .and_then(|n| n.utf8_text(source.as_bytes()).ok());
+            if alias.or(original) == Some(name.as_str()) {
+                if original == Some(name.as_str()) && !attributed {
+                    return Ok(String::new());
+                }
+                return Err(VerifiedRustError::Unsafe(
+                    "ambiguous legacy crate binding".into(),
+                ));
+            }
+        }
+        attributed = false;
+    }
+    Ok(format!(
+        "\n// Composer: Rust 2015 dependency binding.\nextern crate {name};\n"
+    ))
+}
+
 /// Publish a new target copy ONLY after Cargo's offline sandbox has compiled
 /// the exact released upstream crate and run target-owned behavioral tests.
 /// Caller must independently review licenses and selected upstream capabilities.
@@ -367,6 +460,7 @@ pub fn verify_upstream_crate(
             "upstream crate adoption requires a standalone Cargo package".into(),
         ));
     }
+    let needs_extern_crate = requires_extern_crate(&cargo, &source)?;
     let reuse_dependency = options.strict_closure_pins.is_some()
         && options.expected_archive_sha256.is_some()
         && cargo
@@ -493,6 +587,9 @@ pub fn verify_upstream_crate(
             fs::write(staged_member.join("Cargo.toml"), edited)?;
         }
         let mut updated_lib = lib_source.clone();
+        if needs_extern_crate {
+            updated_lib.push_str(&legacy_dependency_binding(&lib_source, dependency_key)?);
+        }
         if let Some(adapter) = &string_adapter {
             updated_lib.push_str(adapter);
         } else {
@@ -705,6 +802,44 @@ pub fn verify_upstream_crate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserves_legacy_and_inherited_rust_editions() {
+        let root = std::env::temp_dir().join(format!("composer-edition-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace.package]\nedition='2015'\n",
+        )
+        .unwrap();
+        for (declaration, expected) in [
+            ("", true),
+            ("edition='2015'", true),
+            ("edition='2024'", false),
+            ("edition.workspace=true", true),
+        ] {
+            let manifest: toml::Value =
+                toml::from_str(&format!("[package]\nname='example'\n{declaration}\n")).unwrap();
+            assert_eq!(requires_extern_crate(&manifest, &root).unwrap(), expected);
+        }
+        let bad: toml::Value = toml::from_str("[package]\nedition='9999'\n").unwrap();
+        assert!(requires_extern_crate(&bad, &root).is_err());
+        assert!(
+            legacy_dependency_binding("", "foo-bar")
+                .unwrap()
+                .contains("extern crate foo_bar;")
+        );
+        assert!(
+            legacy_dependency_binding("extern crate foo_bar;", "foo-bar")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(legacy_dependency_binding("extern crate other as foo_bar;", "foo-bar").is_err());
+        assert!(
+            legacy_dependency_binding("#[cfg(test)] extern crate foo_bar;", "foo-bar").is_err()
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn rejects_non_pinned_or_injected_upstream_inputs() {
