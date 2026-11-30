@@ -49,7 +49,7 @@ pub use model::{
 };
 pub use scheduler::{
     ApplicationPipelineContract, AtomicArchitectureResult, BindingRequest, OrchestrationError,
-    RegeneratedExecution, binding_requests, execute_architecture,
+    RegeneratedExecution, binding_requests, execute_architecture, execute_architecture_with_model,
     execute_architecture_with_regeneration, execute_architecture_with_repair,
     execute_atomic_architecture, execute_atomic_architecture_with_pipeline, route_family,
 };

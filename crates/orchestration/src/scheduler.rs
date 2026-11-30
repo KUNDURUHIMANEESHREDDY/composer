@@ -13,7 +13,7 @@ use crate::{
     DecisionExecutionStatus, EXECUTION_SCHEMA_VERSION, EngineEvidence, EngineFamily,
     EvidenceAssurance, ExecutionOutcome, ExecutionSummary, MAX_BINDING_RULES,
     MAX_ENGINE_EXECUTIONS, SchedulerOptions,
-    executor::{EngineFailure, execute_binding},
+    executor::{EngineFailure, execute_binding_with_model},
 };
 
 #[derive(Debug, Error)]
@@ -92,6 +92,33 @@ pub fn execute_architecture_with_repair(
     manifest: &BindingManifest,
     alternatives: &BTreeMap<String, Vec<DecisionBinding>>,
     options: &SchedulerOptions,
+) -> Result<ExecutionOutcome, OrchestrationError> {
+    execute_architecture_internal(plan, manifest, alternatives, options, None)
+}
+
+/// Run model-proposed typed glue inside the same reviewed scheduler boundary.
+pub fn execute_architecture_with_model(
+    model: &dyn crate::CompositionModel,
+    plan: &ArchitecturePlan,
+    manifest: &BindingManifest,
+    alternatives: &BTreeMap<String, Vec<DecisionBinding>>,
+    options: &SchedulerOptions,
+    memory_dir: Option<&std::path::Path>,
+) -> Result<ExecutionOutcome, OrchestrationError> {
+    if memory_dir.is_some() {
+        return Err(OrchestrationError::Repair(
+            "engineering memory is not available in this revision".into(),
+        ));
+    }
+    execute_architecture_internal(plan, manifest, alternatives, options, Some(model))
+}
+
+fn execute_architecture_internal(
+    plan: &ArchitecturePlan,
+    manifest: &BindingManifest,
+    alternatives: &BTreeMap<String, Vec<DecisionBinding>>,
+    options: &SchedulerOptions,
+    model: Option<&dyn crate::CompositionModel>,
 ) -> Result<ExecutionOutcome, OrchestrationError> {
     plan.validate()
         .map_err(|error| OrchestrationError::Architecture(error.to_string()))?;
@@ -196,7 +223,11 @@ pub fn execute_architecture_with_repair(
                         .filter(|e| e.engine == crate::EngineKind::DiscoverExternalRust)
                 })
                 .collect();
-            let mut result = execute_binding(binding, &discovery);
+            let mut result = execute_binding_with_model(
+                binding,
+                &discovery,
+                model.map(|m| (m, plan.requirement.as_str())),
+            );
             if options.auto_repair
                 && let Some(replacements) = alternatives.get(&decision.id)
             {
@@ -219,7 +250,11 @@ pub fn execute_architecture_with_repair(
                     }
                     engine_executions += 1;
                     // A retry is a fresh engine invocation, never cached proof.
-                    result = execute_binding(replacement, &discovery);
+                    result = execute_binding_with_model(
+                        replacement,
+                        &discovery,
+                        model.map(|m| (m, plan.requirement.as_str())),
+                    );
                 }
             }
             match result {

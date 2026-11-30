@@ -35,6 +35,14 @@ pub(crate) fn execute_binding(
     binding: &DecisionBinding,
     discoveries: &[&EngineEvidence],
 ) -> Result<EngineEvidence, EngineFailure> {
+    execute_binding_with_model(binding, discoveries, None)
+}
+
+pub(crate) fn execute_binding_with_model(
+    binding: &DecisionBinding,
+    discoveries: &[&EngineEvidence],
+    model: Option<(&dyn crate::CompositionModel, &str)>,
+) -> Result<EngineEvidence, EngineFailure> {
     let discovery = discoveries.first().copied();
     let kind = binding.engine_kind();
     let family = binding.family();
@@ -277,8 +285,13 @@ pub(crate) fn execute_binding(
             options,
             max_attempts,
         } => {
-            let result = crate::compose_glue_search(options, *max_attempts)
-                .map_err(|error| EngineFailure::new(FailureClass::Contract, error))?;
+            let result = match model {
+                Some((model, requirement)) => {
+                    crate::glue::compose_glue_bounded(model, requirement, options, *max_attempts)
+                }
+                None => crate::compose_glue_search(options, *max_attempts),
+            }
+            .map_err(|error| EngineFailure::new(FailureClass::Contract, error))?;
             if result["completed"] != true || result["verification"]["completed"] != true {
                 return Err(EngineFailure::new(
                     FailureClass::Contract,

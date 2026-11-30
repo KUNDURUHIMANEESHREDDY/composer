@@ -78,6 +78,43 @@ pub fn compose_glue(
     requirement: &str,
     options: &GlueOptions,
 ) -> Result<Value, String> {
+    compose_glue_inner(
+        model,
+        requirement,
+        options,
+        3,
+        crate::glue_search::MAX_GLUE_ATTEMPTS,
+    )
+}
+
+/// The existing scheduler's reviewed budget is a hard upper bound across
+/// model proposals and deterministic fallback attempts.
+pub(crate) fn compose_glue_bounded(
+    model: &dyn CompositionModel,
+    requirement: &str,
+    options: &GlueOptions,
+    budget: usize,
+) -> Result<Value, String> {
+    if !(1..=crate::glue_search::MAX_GLUE_ATTEMPTS).contains(&budget) {
+        return Err("invalid assisted glue budget".into());
+    }
+    let model_attempts = if budget == 1 { 1 } else { (budget - 1).min(3) };
+    compose_glue_inner(
+        model,
+        requirement,
+        options,
+        model_attempts,
+        budget - model_attempts,
+    )
+}
+
+fn compose_glue_inner(
+    model: &dyn CompositionModel,
+    requirement: &str,
+    options: &GlueOptions,
+    model_attempts: usize,
+    fallback_attempts: usize,
+) -> Result<Value, String> {
     if requirement.trim().is_empty() || requirement.len() > 8000 || !options.license_reviewed {
         return Err("invalid glue requirement or unreviewed source".into());
     }
@@ -87,7 +124,7 @@ pub fn compose_glue(
     let mut feedback = "first proposal".to_owned();
     let mut history = Vec::new();
     let mut previous = std::collections::BTreeSet::new();
-    for attempt in 1..=3 {
+    for attempt in 1..=model_attempts {
         // Never send local paths, source, test bytes, credentials or build logs.
         let response = match model.complete(SYSTEM,&json!({"requirement":requirement,"contract":options.contract,"feedback":feedback,"previous_proposals":history})) {
             Ok(response) => response,
@@ -134,12 +171,10 @@ pub fn compose_glue(
         }
     }
     history.push(json!({"status":"model_proposals_exhausted","reason":feedback}));
-    crate::glue_search::search_with_history(
-        options,
-        crate::glue_search::MAX_GLUE_ATTEMPTS,
-        &mut previous,
-        history,
-    )
+    if fallback_attempts == 0 {
+        return Err("model glue budget exhausted; no output published".into());
+    }
+    crate::glue_search::search_with_history(options, fallback_attempts, &mut previous, history)
 }
 
 #[cfg(test)]
@@ -430,6 +465,60 @@ mod tests {
         println!(
             "scheduled deterministic glue verified after {} attempts",
             proof.payload["attempts"]
+        );
+
+        // New model-assisted route: same scheduler and immutable test, fresh output.
+        let mut model_options = scheduled_options.clone();
+        model_options.output = root.join("scheduled-model");
+        let mut model_manifest = manifest.clone();
+        for rule in &mut model_manifest.rules {
+            match &mut rule.binding {
+                crate::DecisionBinding::ComposeGlueSearch {
+                    options,
+                    max_attempts,
+                } => {
+                    *options = model_options.clone();
+                    *max_attempts = 4;
+                }
+                crate::DecisionBinding::AnalyzeRepository { repository } => {
+                    *repository = model_options.output.clone();
+                }
+                _ => {}
+            }
+        }
+        let script = Script {
+            calls: Cell::new(0),
+            output: model_options.output.clone(),
+        };
+        let model_outcome = crate::execute_architecture_with_model(
+            &script,
+            &plan,
+            &model_manifest,
+            &BTreeMap::new(),
+            &crate::SchedulerOptions::default(),
+            None,
+        )
+        .unwrap();
+        let record = model_outcome
+            .records
+            .iter()
+            .find(|r| r.decision_id == id)
+            .unwrap();
+        assert_eq!(
+            record.status,
+            crate::DecisionExecutionStatus::Verified,
+            "{:?}",
+            record.failure
+        );
+        assert_eq!(script.calls.get(), 2);
+        assert!(!model_outcome.summary.verification_complete);
+        assert_eq!(
+            fs::read(model_options.output.join("tests/contract.rs")).unwrap(),
+            test
+        );
+        assert_eq!(fs::read(target.join("src/lib.rs")).unwrap(), lib);
+        println!(
+            "MODEL_SCHEDULER_GLUE: two proposals, independently verified output, original test unchanged"
         );
     }
 }
