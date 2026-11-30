@@ -625,6 +625,13 @@ pub struct AtomicArchitectureResult {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApplicationPipelineContract {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distributed_relational: Option<crate::DistributedRelationalBuild>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relational_build: Option<crate::RelationalBuildContract>,
+    /// Optional independent schema-only verification on an isolated PostgreSQL instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub postgres_schema: Option<composer_integration::PostgresSchemaContract>,
     pub group_decision_ids: Vec<String>,
     pub cases: Vec<composer_integration::PolyglotPipelineCase>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -956,6 +963,72 @@ pub fn execute_atomic_architecture_with_pipeline(
                 Ok(proof) => result.application_verification = Some(proof),
                 Err(error) => {
                     result.application_failure = Some(error.to_string());
+                    return Ok(result);
+                }
+            }
+        }
+        if let Some(schema) = application.and_then(|c| c.postgres_schema.as_ref()) {
+            let proof = match composer_integration::verify_postgres_schema(schema) {
+                Ok(proof) => proof,
+                Err(error) => {
+                    result.application_failure = Some(error.to_string());
+                    return Ok(result);
+                }
+            };
+            // The gate runs after component verification but before publication.
+            // Files are created by the verifier, never by generated applications.
+            fs::write(
+                scratch.join("composer-schema-evidence.json"),
+                serde_json::to_vec_pretty(&proof)?,
+            )
+            .map_err(atomic_error)?;
+            let migration = proof["migration_sql"]
+                .as_str()
+                .ok_or_else(|| atomic_error("missing migration SQL"))?;
+            let initial = proof["initial_sql"]
+                .as_str()
+                .ok_or_else(|| atomic_error("missing initial SQL"))?;
+            fs::write(scratch.join("composer-schema-initial.sql"), initial)
+                .map_err(atomic_error)?;
+            fs::write(scratch.join("composer-schema-migration.sql"), migration)
+                .map_err(atomic_error)?;
+            let application_proof = result
+                .application_verification
+                .as_mut()
+                .and_then(serde_json::Value::as_object_mut)
+                .ok_or_else(|| atomic_error("missing application workflow evidence"))?;
+            application_proof.insert("postgres_schema".into(), proof);
+        }
+        if let Some(contract) = application.and_then(|c| c.relational_build.as_ref()) {
+            match crate::relational_publication::stage_verified_relational(&scratch, contract) {
+                Ok(proof) => {
+                    let object = result
+                        .application_verification
+                        .as_mut()
+                        .and_then(serde_json::Value::as_object_mut)
+                        .ok_or_else(|| atomic_error("missing application workflow evidence"))?;
+                    object.insert("relational_build".into(), proof);
+                }
+                Err(error) => {
+                    result.application_failure = Some(error);
+                    return Ok(result);
+                }
+            }
+        }
+        if let Some(contract) = application.and_then(|c| c.distributed_relational.as_ref()) {
+            match crate::distributed_relational_publication::stage_distributed_relational(
+                &scratch, contract,
+            ) {
+                Ok(proof) => {
+                    result
+                        .application_verification
+                        .as_mut()
+                        .and_then(serde_json::Value::as_object_mut)
+                        .ok_or_else(|| atomic_error("missing application workflow evidence"))?
+                        .insert("distributed_relational".into(), proof);
+                }
+                Err(error) => {
+                    result.application_failure = Some(error);
                     return Ok(result);
                 }
             }
@@ -1715,6 +1788,9 @@ mod rust_repair_tests {
             expected_result: json!(expected),
         };
         let application = ApplicationPipelineContract {
+            distributed_relational: None,
+            relational_build: None,
+            postgres_schema: None,
             group_decision_ids: ids,
             cases: vec![PolyglotPipelineCase {
                 input: json!({"value":4}),
@@ -1976,6 +2052,9 @@ process.stdout.write(JSON.stringify(transform(JSON.parse(fs.readFileSync(0,'utf8
             expected_result: json!(expected),
         };
         let application = ApplicationPipelineContract {
+            distributed_relational: None,
+            relational_build: None,
+            postgres_schema: None,
             group_decision_ids: ids,
             cases: vec![PolyglotPipelineCase {
                 input: json!({"value":4}),
@@ -2437,6 +2516,9 @@ runSession().catch(error=>{console.error(error);process.exitCode=1;});
             expected_result: json!(expected),
         };
         let mut application = ApplicationPipelineContract {
+            distributed_relational: None,
+            relational_build: None,
+            postgres_schema: None,
             group_decision_ids: ids,
             cases: vec![PolyglotPipelineCase {
                 input: json!({"value":4}),
@@ -3057,6 +3139,9 @@ fn main(){
             ],
         };
         let application = ApplicationPipelineContract {
+            distributed_relational: None,
+            relational_build: None,
+            postgres_schema: None,
             state_traces: vec![],
             group_decision_ids: ids.clone(),
             cases: vec![case(4, 25), case(-2, -11)],
@@ -3120,6 +3205,48 @@ fn main(){
         }));
         group_b.components[0].capsule_root = identity;
         manifest.rules[1] = rule(ids[1].clone(), group_b.clone());
+        let mut application = application;
+        application.relational_build = Some(crate::relational_publication::tests::fixture());
+        let mut bad = application.clone();
+        bad.relational_build.as_mut().unwrap().acceptance["cases"][1]["response"]["label"] =
+            json!("incorrect independent expectation");
+        let rejected = execute_atomic_architecture_with_pipeline(
+            &plan,
+            &manifest,
+            &final_root,
+            &budget,
+            Some(&bad),
+        )
+        .unwrap();
+        assert!(rejected.execution.summary.verification_complete);
+        assert!(!rejected.published);
+        assert!(
+            rejected
+                .application_failure
+                .as_deref()
+                .unwrap()
+                .contains("relational runtime acceptance failed")
+        );
+        assert!(!final_root.exists());
+        assert!(!fs::read_dir(&root).unwrap().any(|e| {
+            e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".composer-atomic-")
+        }));
+
+        if let Ok(image_id) = std::env::var("COMPOSER_DISTRIBUTED_IMAGE_ID") {
+            application.distributed_relational = Some(
+                crate::distributed_relational_publication::tests::fixture(&image_id),
+            );
+        }
+        if let Ok(image_id) = std::env::var("COMPOSER_POSTGRES_IMAGE_ID") {
+            application.postgres_schema = Some(serde_json::from_value(json!({
+                "image_id":image_id,
+                "current":{"tables":{}},
+                "desired":{"tables":{"items":{"columns":{"id":{"kind":"integer"}},"primary_key":["id"]}}}
+            })).unwrap());
+        }
         let passed = execute_atomic_architecture_with_pipeline(
             &plan,
             &manifest,
@@ -3133,6 +3260,36 @@ fn main(){
         assert_eq!(proof["cases_passed"], 2);
         assert_eq!(proof["steps"].as_array().unwrap().len(), 4);
         assert_eq!(proof["runtime_bytes_verified"], true);
+        assert_eq!(proof["relational_build"]["runtime"]["http_cases_passed"], 4);
+        assert!(
+            final_root
+                .join("relational-application/composer-relational-evidence.json")
+                .is_file()
+        );
+        if application.postgres_schema.is_some() {
+            assert!(final_root.join("composer-schema-initial.sql").is_file());
+            assert!(
+                fs::read_to_string(final_root.join("composer-schema-migration.sql"))
+                    .unwrap()
+                    .contains("CREATE TABLE")
+            );
+            let schema_evidence: serde_json::Value = serde_json::from_slice(
+                &fs::read(final_root.join("composer-schema-evidence.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(proof["postgres_schema"], schema_evidence);
+        }
+        if application.distributed_relational.is_some() {
+            assert_eq!(
+                proof["distributed_relational"]["runtime"]["participants"],
+                3
+            );
+            assert!(
+                final_root
+                    .join("distributed-relational/composer-distributed-evidence.json")
+                    .is_file()
+            );
+        }
         let ledger: serde_json::Value = serde_json::from_slice(
             &fs::read(final_root.join("composer-architecture-evidence.json")).unwrap(),
         )

@@ -78,3 +78,10 @@ pub use relational::{
     RelationalModel, compile_relational_evolution, draft_inferred_relational,
     draft_postgres_relational_application, draft_relational_application,
 };
+
+mod relational_publication;
+pub use relational_publication::RelationalBuildContract;
+mod distributed_relational_publication;
+pub use distributed_relational_publication::{
+    DistributedRelationalBuild, DistributedRelationalParticipant,
+};
