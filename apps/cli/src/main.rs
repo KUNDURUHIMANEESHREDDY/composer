@@ -156,6 +156,13 @@ enum Command {
         #[arg(long)]
         output: PathBuf,
     },
+    /// Draft executable Python components from controlled requirements; no execution.
+    DraftApplicationSources {
+        #[arg(long)]
+        requirement: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// Compile controlled written requirements with no calibration or model calls.
     CompileApplicationRequirement {
         #[arg(long)]
@@ -906,6 +913,22 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             println!(
                 "Application model matches caller acceptance; {} effect selections. No execution authorized.",
                 report.model_selections
+            );
+        }
+        Command::DraftApplicationSources {
+            requirement,
+            output,
+        } => {
+            if output.exists() {
+                return Err("source draft output already exists".into());
+            }
+            let bytes = read_bounded_regular(&requirement, 8192)?;
+            let report =
+                composer_orchestration::draft_application_sources(std::str::from_utf8(&bytes)?)?;
+            write_new_file(&output, &serde_json::to_vec_pretty(&report)?)?;
+            println!(
+                "Drafted {} components. No execution authorized.",
+                report.components.len()
             );
         }
         Command::CompileApplicationRequirement {

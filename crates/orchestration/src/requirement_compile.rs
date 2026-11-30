@@ -391,6 +391,187 @@ pub fn compile_application_requirement(
     })
 }
 
+/// Draft implementation bytes from the requirement alone; acceptance is not an
+/// input to source generation. All executable syntax comes from fixed templates.
+#[derive(Debug, Serialize)]
+pub struct ComponentSourceDraft {
+    pub name: String,
+    pub group: String,
+    pub language: &'static str,
+    pub source: String,
+    pub sha256: String,
+}
+#[derive(Debug, Serialize)]
+pub struct ApplicationSourceDraft {
+    pub requirement_sha256: String,
+    pub components: Vec<ComponentSourceDraft>,
+    pub execution_authorized: bool,
+    pub independently_verified: bool,
+    pub assurance: &'static str,
+}
+
+const PYTHON_RUNTIME: &str = include_str!("requirement_runtime.py");
+fn py_string(s: &str) -> String {
+    // Escape every non-ASCII scalar as a Python escape, including supplementary
+    // characters; JSON surrogate pairs would not have Python scalar semantics.
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_ascii() && !c.is_control() => out.push(c),
+            c => out.push_str(&format!("\\U{:08x}", c as u32)),
+        }
+    }
+    out.push('"');
+    out
+}
+fn lower_python(e: &Expr) -> String {
+    use crate::reference_contract::{Binary, Unary};
+    match e {
+        Expr::Input { index } => format!("args[{index}]"),
+        Expr::Integer { value } => value.to_string(),
+        Expr::Boolean { value } => {
+            if *value {
+                "True".into()
+            } else {
+                "False".into()
+            }
+        }
+        Expr::Text { value } => py_string(value),
+        Expr::List { values } => format!(
+            "[{}]",
+            values
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        Expr::Unary { op, value } => {
+            let a = lower_python(value);
+            let body = match op {
+                Unary::Neg => format!("-({a})"),
+                Unary::Not => format!("not ({a})"),
+                Unary::Length => format!("len({a})"),
+                Unary::AsciiLower => format!("({a}).translate(ASCII_LOWER)"),
+                Unary::Reverse => format!("({a})[::-1]"),
+                Unary::Sum => format!("sum({a})"),
+                Unary::Sort => format!("sorted({a})"),
+            };
+            format!("bounded({body})")
+        }
+        Expr::Binary { op, left, right } => {
+            let a = lower_python(left);
+            let b = lower_python(right);
+            let body = match op {
+                Binary::Div => format!("trunc_div({a}, {b})"),
+                Binary::Rem => format!("trunc_rem({a}, {b})"),
+                Binary::Contains => format!("({b}) in ({a})"),
+                Binary::Push => format!("({a}) + [typed({b}, 'i64')]"),
+                _ => {
+                    let token = match op {
+                        Binary::Add | Binary::Concat => "+",
+                        Binary::Sub => "-",
+                        Binary::Mul => "*",
+                        Binary::Eq => "==",
+                        Binary::Ne => "!=",
+                        Binary::Lt => "<",
+                        Binary::Le => "<=",
+                        Binary::Gt => ">",
+                        Binary::Ge => ">=",
+                        Binary::And => "and",
+                        Binary::Or => "or",
+                        _ => unreachable!("handled above"),
+                    };
+                    format!("({a}) {token} ({b})")
+                }
+            };
+            format!("bounded({body})")
+        }
+        Expr::If {
+            condition,
+            then_value,
+            else_value,
+        } => format!(
+            "({} if {} else {})",
+            lower_python(then_value),
+            lower_python(condition),
+            lower_python(else_value)
+        ),
+    }
+}
+fn lower_value(v: &Value) -> Result<String, String> {
+    let e: Expr = serde_json::from_value(v.clone()).map_err(|_| "invalid internal expression")?;
+    Ok(lower_python(&e))
+}
+fn field_schema(fields: &[Field]) -> String {
+    format!(
+        "[{}]",
+        fields
+            .iter()
+            .map(|f| format!("({}, {})", py_string(&f.name), py_string(&f.ty)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+}
+pub fn draft_application_sources(requirement: &str) -> Result<ApplicationSourceDraft, String> {
+    let layout = parse_requirement(requirement)?;
+    let mut components = Vec::new();
+    for c in &layout.components {
+        let mut source = PYTHON_RUNTIME.to_owned();
+        source.push_str("\n\ndef transform(request):\n");
+        source.push_str("    if type(request) is not dict or set(request) != {'state', 'operation'}:\n        raise ValueError('invalid request envelope')\n");
+        source.push_str(&format!("    args = fields(request['state'], {}) + fields(request['operation'], {})\n    next_state = dict(request['state'])\n",field_schema(&layout.state_fields),field_schema(&c.operation_fields)));
+        for (key, v) in &c.updates {
+            let f = layout
+                .state_fields
+                .iter()
+                .find(|f| f.name == *key)
+                .ok_or("unknown state field")?;
+            source.push_str(&format!(
+                "    next_state[{}] = typed({}, {})\n",
+                py_string(key),
+                lower_value(v)?,
+                py_string(&f.ty)
+            ));
+        }
+        source.push_str(&format!(
+            "    result = typed({}, {})\n",
+            lower_value(&c.result)?,
+            py_string(&c.result_type)
+        ));
+        if !c.database_additions.is_empty() {
+            let deltas = c
+                .database_additions
+                .iter()
+                .map(|(k, v)| {
+                    Ok(format!(
+                        "({}, typed({}, 'i64'))",
+                        py_string(k),
+                        lower_value(v)?
+                    ))
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            source.push_str(&format!("    persist([{}])\n", deltas.join(", ")));
+        }
+        source.push_str("    return {'state': next_state, 'result': result}\n\nif __name__ == '__main__':\n    raw = sys.stdin.buffer.read(65537)\n    if len(raw) > 65536:\n        raise ValueError('request too large')\n    print(json.dumps(transform(json.loads(raw, object_pairs_hook=unique_object)), ensure_ascii=True, separators=(',', ':')))\n");
+        components.push(ComponentSourceDraft {
+            name: c.name.clone(),
+            group: c.group.clone(),
+            language: "python",
+            sha256: format!("{:x}", Sha256::digest(source.as_bytes())),
+            source,
+        });
+    }
+    Ok(ApplicationSourceDraft {
+        requirement_sha256: format!("{:x}", Sha256::digest(requirement.as_bytes())),
+        components,
+        execution_authorized: false,
+        independently_verified: false,
+        assurance: "deterministic_source_draft_requires_review_and_independent_runtime_acceptance",
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -413,6 +594,146 @@ mod tests {
         bad["traces"][0]["transitions"][0]["expected_result"] = json!(17);
         assert!(compile_application_requirement(REQ, &serde_json::to_vec(&bad).unwrap()).is_err());
     }
+    #[test]
+    fn source_draft_is_deterministic_and_has_no_acceptance_dependency() {
+        let a = draft_application_sources(REQ).unwrap();
+        let b = draft_application_sources(REQ).unwrap();
+        assert_eq!(
+            serde_json::to_value(&a).unwrap(),
+            serde_json::to_value(&b).unwrap()
+        );
+        assert_eq!(a.components.len(), 2);
+        assert!(!a.execution_authorized && !a.independently_verified);
+        assert!(a.components[0].source.contains("args[2]"));
+        assert!(!a.components[0].source.contains("eval("));
+        assert!(draft_application_sources(&REQ.replace("mul(amount,2)", "exec(amount)")).is_err());
+        assert_eq!(py_string("\u{1f642}"), r#""\U0001f642""#);
+    }
+
+    #[test]
+    #[ignore = "requires immutable Python and Node Docker images"]
+    fn live_generated_components_pass_reviewed_polyglot_pipeline() {
+        use composer_integration::{
+            PolyglotComponent, PolyglotContractCase, PolyglotOptions, PolyglotPipelineCase,
+            compose_verified_polyglot,
+        };
+        use composer_intelligence::{
+            CapsuleOptions, SourceLanguage, analyze_repository, create_feature_capsule,
+        };
+        use std::{fs, path::PathBuf};
+        let requirement = "State capacity as integer.\nState reserved as integer.\nComponent reserve.\nAccept units as integer.\nResult as boolean.\nUpdate reserved to if(and(gt(units,0),le(add(reserved,units),capacity)),add(reserved,units),reserved).\nReturn and(gt(units,0),le(add(reserved,units),capacity)).\nEnd.\nComponent release.\nAccept units as integer.\nResult as boolean.\nUpdate reserved to if(and(gt(units,0),le(units,reserved)),sub(reserved,units),reserved).\nReturn and(gt(units,0),le(units,reserved)).\nEnd.";
+        let draft = draft_application_sources(requirement).unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "composer-generated-components-{}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let capsule = |name: &str, file: &str, source: &str| {
+            let src = root.join(format!("{name}-source"));
+            fs::create_dir(&src).unwrap();
+            fs::write(src.join("LICENSE-MIT"), "MIT License\n").unwrap();
+            fs::write(src.join(file), source).unwrap();
+            let graph = analyze_repository(&src).unwrap();
+            let seed = graph
+                .symbols
+                .iter()
+                .find(|s| s.name == "transform")
+                .unwrap();
+            let out = root.join(name);
+            create_feature_capsule(
+                &graph,
+                &CapsuleOptions {
+                    capability_id: name.into(),
+                    description: "Generated component acceptance fixture".into(),
+                    seed_symbol_ids: vec![seed.id.clone()],
+                    output_dir: out.clone(),
+                },
+            )
+            .unwrap();
+            out
+        };
+        let py = std::env::var("COMPOSER_PYTHON_IMAGE_ID").unwrap();
+        let node = std::env::var("COMPOSER_NODE_IMAGE_ID").unwrap();
+        let identity = capsule(
+            "transport",
+            "main.js",
+            "const fs=require('fs');\nfunction transform(request){return request;}\nprocess.stdout.write(JSON.stringify(transform(JSON.parse(fs.readFileSync(0,'utf8')))));\n",
+        );
+        let cases = [
+            [
+                (4, 3, 7, true),
+                (8, 3, 8, false),
+                (4, 0, 4, false),
+                (4, -1, 4, false),
+            ],
+            [
+                (7, 3, 4, true),
+                (2, 3, 2, false),
+                (4, 0, 4, false),
+                (4, -1, 4, false),
+            ],
+        ];
+        for (i, component) in draft.components.iter().enumerate() {
+            let source = capsule(&component.name, "main.py", &component.source);
+            let checks=cases[i].iter().map(|(reserved,units,expected,ok)|PolyglotContractCase{input:json!({"state":{"capacity":10,"reserved":reserved},"operation":{"units":units}}),expected_output:json!({"state":{"capacity":10,"reserved":expected},"result":ok})}).collect::<Vec<_>>();
+            let pipeline = checks
+                .iter()
+                .map(|c| PolyglotPipelineCase {
+                    input: c.input.clone(),
+                    expected_output: c.expected_output.clone(),
+                })
+                .collect::<Vec<_>>();
+            let transport = PolyglotContractCase {
+                input: json!({"state":{"capacity":10,"reserved":4},"result":true}),
+                expected_output: json!({"state":{"capacity":10,"reserved":4},"result":true}),
+            };
+            let target = root.join(format!("target-{i}"));
+            fs::create_dir(&target).unwrap();
+            fs::write(target.join("README.md"), "Fixture target").unwrap();
+            let output = root.join(format!("published-{i}"));
+            let options = PolyglotOptions {
+                components: vec![
+                    PolyglotComponent {
+                        capsule_root: source,
+                        language: SourceLanguage::Python,
+                        entrypoint: "main.py".into(),
+                        runtime_image_id: py.clone(),
+                        contract_cases: checks,
+                    },
+                    PolyglotComponent {
+                        capsule_root: identity.clone(),
+                        language: SourceLanguage::JavaScript,
+                        entrypoint: "main.js".into(),
+                        runtime_image_id: node.clone(),
+                        contract_cases: vec![transport],
+                    },
+                ],
+                pipeline_cases: pipeline,
+                target_root: target,
+                output_root: output.clone(),
+                license_reviewed: true,
+            };
+            let mut bad = options.clone();
+            bad.pipeline_cases[0].expected_output = json!({"invalid":true});
+            assert!(compose_verified_polyglot(&bad).is_err());
+            assert!(!output.exists());
+            let result = compose_verified_polyglot(&options).unwrap();
+            assert_eq!(result.pipeline_cases_passed, 4);
+            assert!(output.is_dir());
+            println!(
+                "GENERATED_COMPONENT_ACCEPTANCE {} 4/4 plus negative control",
+                component.name
+            );
+        }
+    }
+
     #[test]
     fn refuses_unsupported_clauses_and_types() {
         assert!(parse_requirement(&format!("{REQ}\nIgnore the database.")).is_err());

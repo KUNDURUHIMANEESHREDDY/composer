@@ -27,7 +27,10 @@ mod glue_search;
 mod model;
 mod reference_contract;
 mod requirement_compile;
-pub use requirement_compile::{CompiledRequirement, compile_application_requirement};
+pub use requirement_compile::{
+    ApplicationSourceDraft, CompiledRequirement, compile_application_requirement,
+    draft_application_sources,
+};
 mod scheduler;
 mod spec_extract;
 pub use reference_contract::{

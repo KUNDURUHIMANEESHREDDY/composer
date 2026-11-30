@@ -308,3 +308,27 @@ the compiled contract with its unchanged pre-existing oracle; actual
 runtime checks still use the original reviewed components and oracle.
 The independent CLI quota and ranking cases are in
 tests/test_controlled_application_requirement.py.
+
+## Deterministic application source drafts
+
+Use draft-application-sources --requirement requirement.txt --output sources.json.
+The same controlled requirement parser and typed expression validator are
+used, but no acceptance or calibration observations are inputs to generation.
+The Python backend lowers validated ASTs into fixed source templates. It uses
+standard-library JSON and SQLite; arithmetic and collection bounds, lazy
+conditionals, ASCII normalization and pre-transition state snapshots are
+preserved. Strings are escaped as Python literals; arbitrary executable text,
+imports, paths and operators cannot be supplied by the requirement.
+Each draft includes its component name, group, source and SHA-256. Generated
+components accept an exact state/operation JSON envelope and return state/result.
+Optional additive SQLite effects use a fixed disposable verifier storage path,
+parameterized SQL and a transaction with checked i64 row values. No execution
+or license review is authorized by drafting. Runtime evidence must come from
+the existing independent verifier with reviewed capsules and immutable images.
+The ignored live_generated_components_pass_reviewed_polyglot_pipeline test
+uses a fresh capacity-reservation fixture, two generated Python components,
+independently written expected outputs and an existing Node transport pattern.
+It checks separate two-language pipelines and rejects corrupted expectations.
+This does not yet construct a complete autonomous application or prove the
+generated SQLite path in a live persistent workflow; no arbitrary upstream
+source discovery or generated-code license authorization is implied.
