@@ -101,6 +101,10 @@ fn structured_schema(system: &str) -> Value {
         crate::spec_extract::schema()
     } else if system == crate::contract_draft::SYSTEM {
         crate::contract_draft::schema()
+    } else if system == crate::relational::RELATIONAL_LINK_SYSTEM {
+        crate::relational::relational_link_schema(&json!({}))
+    } else if system == crate::relational::RELATIONAL_SYSTEM {
+        crate::relational::relational_proposal_schema()
     } else if system == crate::glue::SYSTEM {
         glue_schema()
     } else {
@@ -156,12 +160,19 @@ impl CompositionModel for HttpCompositionModel {
         // before the subsequent Docker verification phase.
         let mut body = body;
         if matches!(self.provider, ModelProvider::Ollama)
+            && system == crate::relational::RELATIONAL_LINK_SYSTEM
+        {
+            body["format"] = crate::relational::relational_link_schema(input);
+        }
+        if matches!(self.provider, ModelProvider::Ollama)
             && system == crate::application_layout::COMPONENT_SYSTEM
         {
             body["format"] = crate::application_layout::component_schema_for(input);
         }
         if matches!(self.provider, ModelProvider::Ollama)
-            && (system == crate::glue::SYSTEM
+            && (system == crate::relational::RELATIONAL_SYSTEM
+                || system == crate::relational::RELATIONAL_LINK_SYSTEM
+                || system == crate::glue::SYSTEM
                 || system == REGENERATE
                 || system == crate::contract_draft::SYSTEM
                 || system == crate::spec_extract::SYSTEM

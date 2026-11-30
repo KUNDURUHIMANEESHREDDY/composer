@@ -142,6 +142,20 @@ fn expression(raw: &str, fields: &[Field], expected: &str) -> Result<Value, Stri
     Ok(v)
 }
 fn parse_requirement(requirement: &str) -> Result<Layout, String> {
+    parse_requirement_with_minimum(requirement, 2)
+}
+
+/// Validate one proposed operation with the same typed compiler, without
+/// relaxing the public application compiler's two-component minimum.
+pub(crate) fn validate_draft_operation(requirement: &str) -> Result<(), String> {
+    let layout = parse_requirement_with_minimum(requirement, 1)?;
+    if layout.components.len() != 1 {
+        return Err("expected one isolated operation".into());
+    }
+    Ok(())
+}
+
+fn parse_requirement_with_minimum(requirement: &str, minimum: usize) -> Result<Layout, String> {
     if requirement.len() > 8192 || requirement.lines().count() > 128 {
         return Err("requirement exceeds bounds".into());
     }
@@ -259,8 +273,8 @@ fn parse_requirement(requirement: &str) -> Result<Layout, String> {
             database_additions,
         });
     }
-    if components.len() < 2 {
-        return Err("requirement needs at least two components".into());
+    if components.len() < minimum {
+        return Err(format!("requirement needs at least {minimum} components"));
     }
     Ok(Layout {
         state_fields,
@@ -747,3 +761,11 @@ mod tests {
         );
     }
 }
+
+#[path = "fullstack.rs"]
+mod fullstack;
+pub use fullstack::{FullstackDraft,draft_fullstack_application};
+
+#[path = "relational_rules.rs"]
+mod relational_rules;
+pub(crate) use relational_rules::compile_row_rule;

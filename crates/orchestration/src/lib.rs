@@ -70,3 +70,11 @@ pub use glue_search::{compose_glue_search, synthesize_glue};
 pub use core_import::{CorePlanImport, import_core_plan};
 
 pub use core_sources::{CoreSourceReport, acquire_core_sources, derive_core_source_candidates};
+
+pub use requirement_compile::{FullstackDraft, draft_fullstack_application};
+mod relational;
+pub use relational::{
+    ForeignKey, InferredRelationalDraft, RelationalEvolution, RelationalEvolutionPlan,
+    RelationalModel, compile_relational_evolution, draft_inferred_relational,
+    draft_postgres_relational_application, draft_relational_application,
+};

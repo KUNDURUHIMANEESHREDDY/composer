@@ -1,0 +1,79 @@
+# PostgreSQL storage adapter for the fixed relational HTTP runtime.
+# Provision schema with schema.sql using an administrator before launching.
+# The service uses a separately granted, non-owner role; DSN is environment-only.
+import os
+import psycopg
+from psycopg.rows import dict_row
+
+INTEGRITY_ERRORS=(psycopg.IntegrityError,)
+DATABASE_ERRORS=(psycopg.Error,)
+
+class PgAdapter:
+    def __init__(self,db): self.db=db
+    def execute(self,sql,args=()):
+        # The shared runtime builds SQL only from compiler-validated identifiers.
+        # All values are separately bound by psycopg.
+        return self.db.execute(sql.replace("?", "%s"),args)
+
+def pg_connect():
+    dsn=os.environ.get("COMPOSER_POSTGRES_DSN")
+    if not dsn: raise ValueError("COMPOSER_POSTGRES_DSN required")
+    return psycopg.connect(dsn,connect_timeout=5,row_factory=dict_row,
+        options="-c search_path=pg_catalog,public -c statement_timeout=5000 -c lock_timeout=3000")
+
+def pg_catalog(db):
+    role=db.execute("""SELECT r.rolsuper,r.rolcreaterole,r.rolcreatedb,
+        has_schema_privilege(current_user,'public','CREATE') AS schema_create
+        FROM pg_roles r WHERE r.rolname=current_user""").fetchone()
+    if not role or any(role.values()):raise ValueError("service database role is too privileged")
+    actual={r["relname"] for r in db.execute("""SELECT c.relname FROM pg_class c
+        JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','f')""")}
+    if actual!=set(CONFIG["schema"]["tables"]):raise ValueError("table drift")
+    for name,table in CONFIG["schema"]["tables"].items():
+        columns=db.execute("""SELECT a.attname, a.atttypid, a.atttypmod,a.attnotnull,
+            a.attgenerated,a.attidentity,pg_has_role(c.relowner,'MEMBER') AS owner
+            FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid
+            JOIN pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname='public' AND c.relname=%s AND a.attnum>0 AND NOT a.attisdropped""",(name,)).fetchall()
+        types={"integer":20,"text":25,"boolean":16}
+        observed={r["attname"]:(r["atttypid"],r["atttypmod"],r["attnotnull"],r["attgenerated"],r["attidentity"],r["owner"]) for r in columns}
+        expected={k:(types[v["kind"]],-1,True,"","",False) for k,v in table["columns"].items()}
+        if observed!=expected:raise ValueError("column or ownership drift")
+        pk=db.execute("""SELECT a.attname FROM pg_index i JOIN pg_class c ON c.oid=i.indrelid
+            JOIN pg_namespace n ON n.oid=c.relnamespace
+            CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(num,ord)
+            JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=k.num
+            WHERE n.nspname='public' AND c.relname=%s AND i.indisprimary AND k.ord<=i.indnkeyatts ORDER BY k.ord""",(name,)).fetchall()
+        if [r["attname"] for r in pk]!=table["primary_key"]:raise ValueError("primary key drift")
+        fks=db.execute("""SELECT a.attname AS col,p.relname AS parent,b.attname AS target,
+            pn.nspname AS parent_schema,k.confdeltype,k.confupdtype,k.convalidated,k.condeferrable,
+            cardinality(k.conkey) AS count
+            FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid
+            JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_class p ON p.oid=k.confrelid
+            JOIN pg_namespace pn ON pn.oid=p.relnamespace
+            JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=k.conkey[1]
+            JOIN pg_attribute b ON b.attrelid=p.oid AND b.attnum=k.confkey[1]
+            WHERE n.nspname='public' AND c.relname=%s AND k.contype='f'""",(name,)).fetchall()
+        observed_fk={(r["col"],r["parent"],r["target"],r["parent_schema"],r["confdeltype"],r["confupdtype"],r["convalidated"],r["condeferrable"],r["count"]) for r in fks}
+        expected_fk={(f["column"],f["references"],"id","public","r","a",True,False,1) for f in CONFIG["foreign_keys"] if f["table"]==name}
+        if observed_fk!=expected_fk or len(fks)!=len(expected_fk):raise ValueError("foreign key drift")
+
+def execute_request(_database,route,data):
+    if route.get("control"):
+        return tx_request(route["control"],data)
+    with pg_connect() as db:
+        if route.get("batch"):
+            return run_batch(db,data)
+        check(data,route["request"])
+        return perform(PgAdapter(db),route,data)
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--port",type=int,default=0)
+    args=parser.parse_args()
+    with pg_connect() as db: pg_catalog(db); tx_startup(db)
+    with HTTPServer(("127.0.0.1",args.port),Handler) as server:
+        server.database=None
+        print(server.server_port,flush=True)
+        server.serve_forever()
