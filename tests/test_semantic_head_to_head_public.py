@@ -127,6 +127,9 @@ def run_model(label: str, model: Path, source_context: bool, inventory: Path, ca
     if len(evidence) != 1:
         raise RuntimeError(f"{label} emitted {len(evidence)} evidence rows")
     result = json.loads(evidence[0])
+    for line in proc.stdout.splitlines():
+        if "SEMANTIC_SESSION_EVIDENCE " in line:
+            print(line[line.index("SEMANTIC_SESSION_EVIDENCE "):], flush=True)
     print(f"{label.upper()}_EVIDENCE " + json.dumps(result, sort_keys=True), flush=True)
     return result
 

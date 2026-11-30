@@ -10,7 +10,7 @@ ROOT=Path(__file__).resolve().parents[1]
 SCRIPT=ROOT/"crates/integration/src/semantic_nightjar.py"
 MEMORY=SCRIPT.with_name("semantic_memory.py")
 # Mirror the exact embedded source passed to Python by the Rust ranker.
-SOURCE=MEMORY.read_text(encoding="utf-8")+"\n"+SCRIPT.read_text(encoding="utf-8")
+SOURCE=MEMORY.read_text(encoding="utf-8")+"\nrequire_nightjar_headroom = lambda: None\n"+SCRIPT.read_text(encoding="utf-8")
 
 class NightJarBackend(unittest.TestCase):
     def invoke(self,model,reranker=""):

@@ -20,6 +20,11 @@ pub struct SemanticRank {
 }
 
 const ENCODER: &str = include_str!("semantic_encoder.py");
+const PAIR_RERANKER: &str = concat!(
+    include_str!("semantic_memory.py"),
+    "\n",
+    include_str!("semantic_pair_reranker.py")
+);
 const NIGHTJAR: &str = concat!(
     include_str!("semantic_memory.py"),
     "\n",
@@ -527,6 +532,44 @@ pub(crate) struct RankingModel<'a> {
     pub source_context: bool,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Scores {
+    embedding: Vec<f64>,
+    reranker: Option<Vec<f64>>,
+}
+
+struct PreparedRank {
+    candidates: Vec<UpstreamRecoveryCandidate>,
+    documents: Vec<String>,
+    lexical_documents: Vec<String>,
+    pair_documents: Vec<String>,
+    sibling_documents: Vec<String>,
+    candidate_roots: Vec<std::path::PathBuf>,
+}
+
+fn validate_complete_scores(
+    scores: &Scores,
+    count: usize,
+    reranked: bool,
+) -> Result<(), VerifiedRustError> {
+    if scores.embedding.len() != count
+        || scores
+            .embedding
+            .iter()
+            .any(|s| !s.is_finite() || !(-1.001..=1.001).contains(s))
+        || scores.reranker.is_some() != reranked
+        || scores.reranker.as_ref().is_some_and(|v| {
+            v.len() != count || v.iter().any(|s| !s.is_finite() || s.abs() > 100.0)
+        })
+    {
+        return Err(VerifiedRustError::Unsafe(
+            "incomplete or invalid semantic scores".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn rank(
     query: &str,
     signature: Option<&str>,
@@ -536,21 +579,36 @@ pub(crate) fn rank(
     inventory: &ReviewedApiInventory,
     excluded: &[String],
 ) -> Result<(Vec<UpstreamRecoveryCandidate>, Vec<SemanticRank>), VerifiedRustError> {
+    let prepared = prepare_rank(
+        query, signature, kind, &ranking, registry, inventory, excluded,
+    )?;
+    if prepared.candidates.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let scores = score_rank(query, &ranking, &prepared)?;
+    finish_rank(query, kind, &ranking, prepared, scores)
+}
+
+fn prepare_rank(
+    query: &str,
+    signature: Option<&str>,
+    kind: &str,
+    ranking: &RankingModel<'_>,
+    registry: &Path,
+    inventory: &ReviewedApiInventory,
+    excluded: &[String],
+) -> Result<PreparedRank, VerifiedRustError> {
     let RankingModel {
         model,
         reranker,
         source_context,
-    } = ranking;
+    } = *ranking;
     if query.trim().is_empty() || query.chars().count() > 512 || query.chars().any(char::is_control)
     {
         return Err(VerifiedRustError::Unsafe("invalid semantic query".into()));
     }
     let nightjar = pinned_nightjar_requested(model);
-    if nightjar && reranker.is_some() {
-        return Err(VerifiedRustError::Unsafe(
-            "pinned NightJar INT8 cannot be combined with a reranker".into(),
-        ));
-    }
+
     if !nightjar
         && (!model.is_absolute() || !model.is_dir() || !model.join("model.safetensors").is_file())
     {
@@ -572,6 +630,7 @@ pub(crate) fn rank(
     let mut candidates = Vec::new();
     let mut documents = Vec::new();
     let mut lexical_documents = Vec::new();
+    let mut pair_documents = Vec::new();
     let mut sibling_documents = Vec::new();
     let mut candidate_roots = Vec::new();
     for c in &inventory.approved_sources {
@@ -661,22 +720,44 @@ pub(crate) fn rank(
         } else {
             desc.chars().take(350).collect::<String>()
         };
+        if nightjar && reranker.is_some() {
+            // A learned second stage sees candidate-owned documentation,
+            // not helper tokens or benchmark-specific term mappings.
+            pair_documents.push(format!(
+                "{}: {}",
+                c.package,
+                desc.chars().take(900).collect::<String>()
+            ));
+        }
         documents.push(document);
         sibling_documents.push(format!("{} {}", lexical_document, helper));
         lexical_documents.push(lexical_document);
         candidate_roots.push(roots[0].clone());
         candidates.push(c.clone());
     }
-    if candidates.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
-    }
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Scores {
-        embedding: Vec<f64>,
-        reranker: Option<Vec<f64>>,
-    }
+    Ok(PreparedRank {
+        candidates,
+        documents,
+        lexical_documents,
+        pair_documents,
+        sibling_documents,
+        candidate_roots,
+    })
+}
 
+fn score_rank(
+    query: &str,
+    ranking: &RankingModel<'_>,
+    prepared: &PreparedRank,
+) -> Result<Scores, VerifiedRustError> {
+    let RankingModel {
+        model,
+        reranker,
+        source_context,
+    } = *ranking;
+    let nightjar = pinned_nightjar_requested(model);
+    let documents = &prepared.documents;
+    let pair_documents = &prepared.pair_documents;
     // NightJar's reviewed INT8 export is deliberately evaluated in small
     // batches. The final ordering is computed only after every candidate has
     // a score, so batching cannot silently truncate the reviewed pool.
@@ -696,7 +777,11 @@ pub(crate) fn rank(
         command
             .args(["-I", "-c", if nightjar { NIGHTJAR } else { ENCODER }])
             .arg(model)
-            .arg(reranker.unwrap_or_else(|| Path::new("")))
+            .arg(if nightjar {
+                Path::new("")
+            } else {
+                reranker.unwrap_or_else(|| Path::new(""))
+            })
             .arg(if source_context { "source" } else { "docs" })
             .arg(payload)
             .env("HF_HUB_OFFLINE", "1")
@@ -716,7 +801,7 @@ pub(crate) fn rank(
                 .embedding
                 .iter()
                 .any(|s| !s.is_finite() || !(-1.001..=1.001).contains(s))
-            || part.reranker.is_some() != reranker.is_some()
+            || part.reranker.is_some() != (!nightjar && reranker.is_some())
             || part.reranker.as_ref().is_some_and(|v| {
                 v.len() != batch.len() || v.iter().any(|s| !s.is_finite() || s.abs() > 100.0)
             })
@@ -730,32 +815,96 @@ pub(crate) fn rank(
             all.extend(current);
         }
     }
-    if scores.embedding.len() != candidates.len()
+    if nightjar && let Some(reranker_path) = reranker {
+        let mut pair_scores = Vec::with_capacity(documents.len());
+        // Separate subprocesses: the INT8 session has already exited
+        // before the cross-encoder is admitted. No overlapping model loads.
+        for batch in pair_documents.chunks(8) {
+            let payload = serde_json::to_string(&(query, batch))?;
+            if payload.encode_utf16().count() > 16000 {
+                return Err(VerifiedRustError::Unsafe(
+                    "semantic pair payload too large".into(),
+                ));
+            }
+            let mut command = Command::new("python");
+            command
+                .args(["-I", "-c", PAIR_RERANKER])
+                .arg(reranker_path)
+                .arg(payload)
+                .env("HF_HUB_OFFLINE", "1")
+                .env("TRANSFORMERS_OFFLINE", "1")
+                .env("HF_HUB_DISABLE_TELEMETRY", "1")
+                .env("TOKENIZERS_PARALLELISM", "false")
+                .env("OMP_NUM_THREADS", "2")
+                .env("MKL_NUM_THREADS", "2");
+            let raw = bounded_command_with_timeout(
+                &mut command,
+                "offline semantic pair reranker",
+                std::time::Duration::from_secs(180),
+            )?;
+            let part: Vec<f64> = serde_json::from_str(&raw)?;
+            if part.len() != batch.len() || part.iter().any(|s| !s.is_finite() || s.abs() > 100.0) {
+                return Err(VerifiedRustError::Unsafe(
+                    "invalid semantic pair scores".into(),
+                ));
+            }
+            pair_scores.extend(part);
+        }
+        scores.reranker = Some(pair_scores);
+    }
+    if scores.embedding.len() != documents.len()
         || scores
             .reranker
             .as_ref()
-            .is_some_and(|values| values.len() != candidates.len())
+            .is_some_and(|values| values.len() != documents.len())
     {
         return Err(VerifiedRustError::Unsafe(
             "incomplete batched semantic scores".into(),
         ));
     }
+    Ok(scores)
+}
+
+fn finish_rank(
+    query: &str,
+    kind: &str,
+    ranking: &RankingModel<'_>,
+    prepared: PreparedRank,
+    scores: Scores,
+) -> Result<(Vec<UpstreamRecoveryCandidate>, Vec<SemanticRank>), VerifiedRustError> {
+    let PreparedRank {
+        candidates,
+        lexical_documents,
+        sibling_documents,
+        candidate_roots,
+        ..
+    } = prepared;
+    let nightjar = pinned_nightjar_requested(ranking.model);
+    let RankingModel {
+        reranker,
+        source_context,
+        ..
+    } = *ranking;
+    if candidates.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    validate_complete_scores(&scores, candidates.len(), reranker.is_some())?;
     let cross_package = candidates
         .iter()
         .map(|candidate| candidate.package.as_str())
         .collect::<BTreeSet<_>>()
         .len()
         > 1;
-    let static_rerank = nightjar && kind == "scalar" && cross_package;
+    let static_rerank = nightjar && reranker.is_none() && kind == "scalar" && cross_package;
     // Same-package API descriptions often differ by a domain concept rather
     // than package-specific vocabulary. Keep this separate from the existing
     // cross-package contrast scorer; only archive-derived descriptions count.
-    let concept_scores = if nightjar && kind == "scalar" && !cross_package {
+    let concept_scores = if nightjar && reranker.is_none() && kind == "scalar" && !cross_package {
         unique_ngram_evidence(query, &lexical_documents)
     } else {
         vec![0.0; candidates.len()]
     };
-    let sibling_scores = if nightjar && kind == "scalar" && !cross_package {
+    let sibling_scores = if nightjar && reranker.is_none() && kind == "scalar" && !cross_package {
         sibling_evidence_scores(query, &sibling_documents)
     } else {
         vec![0.0; candidates.len()]
@@ -1012,6 +1161,157 @@ mod replay_tests {
         );
     }
 
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SessionOutput<T> {
+        batches: Vec<T>,
+        model_loads: usize,
+        elapsed_seconds: f64,
+        peak_working_set_bytes: Option<u64>,
+    }
+
+    // Session inputs are generated from the prepared reviewed candidate list,
+    // never from expected benchmark answers. One bounded subprocess per stage.
+    fn run_session<T: serde::de::DeserializeOwned>(
+        script: &str,
+        model: &Path,
+        requests: &[(&str, &[String])],
+        pair: bool,
+        source_context: bool,
+    ) -> Result<Vec<T>, VerifiedRustError> {
+        use std::io::Write;
+        let data = serde_json::to_vec(requests)?;
+        if requests.is_empty() || requests.len() > 512 || data.len() > 4 * 1024 * 1024 {
+            return Err(VerifiedRustError::Unsafe(
+                "semantic session exceeds bounds".into(),
+            ));
+        }
+        struct InputFile(PathBuf);
+        impl Drop for InputFile {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(&self.0);
+            }
+        }
+        let file =
+            std::env::temp_dir().join(format!("composer-semantic-{}.json", uuid::Uuid::new_v4()));
+        let mut writer = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&file)?;
+        let input = InputFile(file);
+        writer.write_all(&data)?;
+        drop(writer);
+        let mut payload = std::ffi::OsString::from("@session:");
+        payload.push(&input.0);
+        let mut command = Command::new("python");
+        command.args(["-I", "-c", script]).arg(model);
+        if !pair {
+            command
+                .arg("")
+                .arg(if source_context { "source" } else { "docs" });
+        }
+        command
+            .arg(payload)
+            .env("HF_HUB_OFFLINE", "1")
+            .env("TRANSFORMERS_OFFLINE", "1")
+            .env("HF_HUB_DISABLE_TELEMETRY", "1")
+            .env("TOKENIZERS_PARALLELISM", "false")
+            .env("OMP_NUM_THREADS", "2")
+            .env("MKL_NUM_THREADS", "2");
+        let raw = bounded_command_with_timeout(
+            &mut command,
+            "offline semantic session",
+            std::time::Duration::from_secs(600),
+        )?;
+        let report: SessionOutput<T> = serde_json::from_str(&raw)?;
+        if report.batches.len() != requests.len()
+            || report.model_loads != 1
+            || !report.elapsed_seconds.is_finite()
+            || report.elapsed_seconds < 0.0
+        {
+            return Err(VerifiedRustError::Unsafe(
+                "invalid semantic session response".into(),
+            ));
+        }
+        println!(
+            "SEMANTIC_SESSION_EVIDENCE {}",
+            serde_json::json!({
+                "stage": if pair { "cross_encoder" } else { "nightjar" },
+                "batches": requests.len(),
+                "model_loads": report.model_loads,
+                "elapsed_seconds": report.elapsed_seconds,
+                "peak_working_set_bytes": report.peak_working_set_bytes,
+            })
+        );
+        Ok(report.batches)
+    }
+
+    fn score_replay_session(
+        cases: &[ReplayCase],
+        ranking: &RankingModel<'_>,
+        prepared: &[PreparedRank],
+    ) -> Result<Vec<Scores>, VerifiedRustError> {
+        let mut requests = Vec::new();
+        let mut owners = Vec::new();
+        for (i, (case, plan)) in cases.iter().zip(prepared).enumerate() {
+            for batch in plan.documents.chunks(8) {
+                requests.push((case.query.as_str(), batch));
+                owners.push(i);
+            }
+        }
+        let mut result = prepared
+            .iter()
+            .map(|p| Scores {
+                embedding: Vec::with_capacity(p.documents.len()),
+                reranker: None,
+            })
+            .collect::<Vec<_>>();
+        let embeddings: Vec<Scores> = run_session(
+            NIGHTJAR,
+            ranking.model,
+            &requests,
+            false,
+            ranking.source_context,
+        )?;
+        for ((part, owner), (_, batch)) in embeddings.into_iter().zip(owners).zip(&requests) {
+            validate_complete_scores(&part, batch.len(), false)?;
+            result[owner].embedding.extend(part.embedding);
+        }
+        // No overlapping resident model allocations: the first subprocess
+        // exited before a separate cross-encoder stage is admitted.
+        if let Some(model) = ranking.reranker {
+            let mut pairs = Vec::new();
+            let mut owners = Vec::new();
+            for (i, (case, plan)) in cases.iter().zip(prepared).enumerate() {
+                result[i].reranker = Some(Vec::with_capacity(plan.documents.len()));
+                for batch in plan.pair_documents.chunks(8) {
+                    pairs.push((case.query.as_str(), batch));
+                    owners.push(i);
+                }
+            }
+            let logits: Vec<Vec<f64>> =
+                run_session(PAIR_RERANKER, model, &pairs, true, ranking.source_context)?;
+            for ((part, owner), (_, batch)) in logits.into_iter().zip(owners).zip(&pairs) {
+                if part.len() != batch.len()
+                    || part.iter().any(|s| !s.is_finite() || s.abs() > 100.0)
+                {
+                    return Err(VerifiedRustError::Unsafe(
+                        "invalid semantic session logits".into(),
+                    ));
+                }
+                result[owner]
+                    .reranker
+                    .as_mut()
+                    .expect("initialized")
+                    .extend(part);
+            }
+        }
+        for (scores, plan) in result.iter().zip(prepared) {
+            validate_complete_scores(scores, plan.documents.len(), ranking.reranker.is_some())?;
+        }
+        Ok(result)
+    }
+
     #[test]
     #[ignore = "requires explicit local semantic model, reviewed inventory, registry cache and replay cases"]
     fn semantic_rank_replay_from_env() {
@@ -1031,6 +1331,7 @@ mod replay_tests {
         );
         let source_context =
             std::env::var("COMPOSER_SEMANTIC_EVAL_SOURCE_CONTEXT").as_deref() == Ok("1");
+        let reranker = std::env::var_os("COMPOSER_SEMANTIC_EVAL_RERANKER").map(PathBuf::from);
         let inventory: ReviewedApiInventory =
             serde_json::from_slice(&fs::read(inventory_path).unwrap()).unwrap();
         let cases: Vec<ReplayCase> =
@@ -1045,21 +1346,67 @@ mod replay_tests {
         let mut domain_counts = BTreeMap::<String, (usize, usize)>::new();
         let mut split_counts = BTreeMap::<String, (usize, usize)>::new();
 
-        for case in cases {
-            let (_, ranking) = rank(
-                &case.query,
-                Some(&case.signature),
-                "scalar",
-                RankingModel {
-                    model: &model,
-                    reranker: None,
-                    source_context,
-                },
-                &registry,
-                &inventory,
-                &[],
-            )
-            .unwrap();
+        let ranking_model = RankingModel {
+            model: &model,
+            reranker: reranker.as_deref(),
+            source_context,
+        };
+        let use_session = pinned_nightjar_requested(&model)
+            && std::env::var("COMPOSER_SEMANTIC_EVAL_SESSION").as_deref() != Ok("0");
+        let ranked = if use_session {
+            let plans = cases
+                .iter()
+                .map(|case| {
+                    prepare_rank(
+                        &case.query,
+                        Some(&case.signature),
+                        "scalar",
+                        &ranking_model,
+                        &registry,
+                        &inventory,
+                        &[],
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert!(
+                plans.iter().all(|plan| !plan.candidates.is_empty()),
+                "empty prepared ranking"
+            );
+            let scores = score_replay_session(&cases, &ranking_model, &plans).unwrap();
+            cases
+                .iter()
+                .zip(plans)
+                .zip(scores)
+                .map(|((case, plan), scores)| {
+                    finish_rank(&case.query, "scalar", &ranking_model, plan, scores)
+                        .unwrap()
+                        .1
+                })
+                .collect::<Vec<_>>()
+        } else {
+            cases
+                .iter()
+                .map(|case| {
+                    rank(
+                        &case.query,
+                        Some(&case.signature),
+                        "scalar",
+                        RankingModel {
+                            model: &model,
+                            reranker: reranker.as_deref(),
+                            source_context,
+                        },
+                        &registry,
+                        &inventory,
+                        &[],
+                    )
+                    .unwrap()
+                    .1
+                })
+                .collect::<Vec<_>>()
+        };
+        for (case, ranking) in cases.into_iter().zip(ranked) {
             assert!(!ranking.is_empty(), "empty ranking for {}", case.query);
             let expected_rank = ranking
                 .iter()
@@ -1115,6 +1462,7 @@ mod replay_tests {
             serde_json::json!({
                 "model": model,
                 "source_context": source_context,
+                "session_reuse": use_session,
                 "top1": top1,
                 "total": rows.len(),
                 "domains": summarize(domain_counts),

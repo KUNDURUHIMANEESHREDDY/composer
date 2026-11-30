@@ -2,6 +2,8 @@
 import hashlib
 import json
 import sys
+import time
+started = time.monotonic()
 from pathlib import Path
 
 model_path, reranker_path, context_mode, payload = sys.argv[1:]
@@ -30,9 +32,7 @@ if (manifest["revision"], manifest["pooling"], manifest["normalize"], manifest["
     raise ValueError("invalid model interface manifest")
 tokenizer_json = pinned_bytes("tokenizer.json", 8*1024*1024).decode("utf-8")
 cfg = json.loads(pinned_bytes("tokenizer_config.json", 1024*1024))
-query, docs = json.loads(payload)
-if not isinstance(query, str) or not 1 <= len(docs) <= 8 or any(not isinstance(d, str) for d in docs):
-    raise ValueError("invalid inference batch")
+is_session, requests = semantic_requests(payload)
 import numpy as np
 import onnxruntime as ort
 from tokenizers import Tokenizer
@@ -53,15 +53,18 @@ session = ort.InferenceSession(model_bytes, sess_options=opts, providers=["CPUEx
 del model_bytes
 if {v.name for v in session.get_inputs()} != {"input_ids", "attention_mask"} or [v.name for v in session.get_outputs()] != ["last_hidden_state"]:
     raise ValueError("unexpected ONNX interface")
-rows = []
-values = [query, *docs]
-for i in range(0,len(values),2):
-    enc = tok.encode_batch(values[i:i+2])
-    hidden = session.run(["last_hidden_state"], {"input_ids": np.asarray([e.ids for e in enc], dtype=np.int64), "attention_mask": np.asarray([e.attention_mask for e in enc], dtype=np.int64)})[0]
-    v = hidden[:,0,:]
-    norm = np.linalg.norm(v,axis=1,keepdims=True)
-    if v.shape != (len(enc),768) or not np.isfinite(v).all() or not np.isfinite(norm).all() or np.any(norm == 0):
-        raise ValueError("invalid embedding")
-    rows.extend(v/norm)
-vectors = np.asarray(rows)
-print(json.dumps({"embedding": (vectors[1:] @ vectors[0]).tolist(), "reranker": None}, allow_nan=False))
+def infer(query, docs):
+    rows = []
+    values = [query, *docs]
+    for i in range(0,len(values),2):
+        enc = tok.encode_batch(values[i:i+2])
+        hidden = session.run(["last_hidden_state"], {"input_ids": np.asarray([e.ids for e in enc], dtype=np.int64), "attention_mask": np.asarray([e.attention_mask for e in enc], dtype=np.int64)})[0]
+        v = hidden[:,0,:]
+        norm = np.linalg.norm(v,axis=1,keepdims=True)
+        if v.shape != (len(enc),768) or not np.isfinite(v).all() or not np.isfinite(norm).all() or np.any(norm == 0):
+            raise ValueError("invalid embedding")
+        rows.extend(v/norm)
+    vectors = np.asarray(rows)
+    return {"embedding": (vectors[1:] @ vectors[0]).tolist(), "reranker": None}
+
+emit_semantic_results(is_session, requests, infer, started)
