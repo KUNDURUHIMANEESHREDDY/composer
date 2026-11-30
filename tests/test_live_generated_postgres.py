@@ -119,6 +119,33 @@ with tempfile.TemporaryDirectory(prefix="composer-http-pg-") as tmp:
                 assert sorted(f.result()[0] for f in fs)==[200,409]
             assert all(v>0 for v in pool.counts.values())
             assert routed("/api/projects/read",{"id":200})==(200,conflict)
+            # Verify stable idle backend IDs across multiple accepted reads.
+            def connection_ids():
+                with psycopg.connect(admin) as db:
+                    return {r[0] for r in db.execute("SELECT pid FROM pg_stat_activity WHERE usename='composer_worker' AND state='idle'")}
+            # A prior unique-key rejection discards its connection. Warm both.
+            for i in range(4):assert routed("/api/projects/read",{"id":200})==(200,conflict)
+            before=connection_ids()
+            assert len(before)>=2
+            for i in range(4):assert routed("/api/projects/read",{"id":200})==(200,conflict)
+            assert connection_ids()==before
+            def factory(index):
+                with contextlib.ExitStack() as candidate:
+                    r=poolmod.launch(root,1,worker,candidate,index)[0]
+                    stack.enter_context(candidate.pop_all())
+                    return r
+            scaling=poolmod.ScaleController(pool,2,3,factory,lambda r:poolmod.stop(r.process))
+            # Controlled pressure input to test actual launch/drain with the
+            # real DB. This does not claim a production workload forecast.
+            for _ in range(2):
+                with pool.lock:pool.saturated+=2
+                scaling.tick()
+            assert len(pool.replicas)==3
+            for _ in range(6):assert routed("/api/projects/read",{"id":200})==(200,conflict)
+            assert pool.counts[2]>0
+            scaling.tick()
+            for _ in range(6):scaling.tick()
+            assert len(pool.replicas)==2
             # Fail the first replica; route to the other without replay.
             poolmod.stop(replicas[0].process)
             assert routed("/api/projects/create",{"id":201,"label":"failover"})==(200,{"id":201,"label":"failover"})

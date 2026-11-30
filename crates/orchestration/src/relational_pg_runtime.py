@@ -59,13 +59,36 @@ def pg_catalog(db):
         expected_fk={(f["column"],f["references"],"id","public","r","a",True,False,1) for f in CONFIG["foreign_keys"] if f["table"]==name}
         if observed_fk!=expected_fk or len(fks)!=len(expected_fk):raise ValueError("foreign key drift")
 
+# Each generated HTTPServer is single-threaded: one reusable connection is
+# enough. Control/2PC operations retain dedicated fresh connections.
+from contextlib import contextmanager
+class PgSession:
+    def __init__(self,connect):self.connect=connect;self.db=None
+    def close(self):
+        if self.db is not None:
+            db,self.db=self.db,None
+            db.close()
+    @contextmanager
+    def transaction(self):
+        if self.db is None or self.db.closed or self.db.broken:
+            self.close()
+            self.db=self.connect()
+        try:
+            with self.db.transaction():
+                yield self.db
+        except BaseException:
+            # Do not retry a failed transaction or ambiguous commit.
+            # Discard the connection even after an ordinary constraint error.
+            self.close()
+            raise
+PG_SESSION=PgSession(pg_connect)
 def database_health(_database):
-    with pg_connect() as db:
+    with PG_SESSION.transaction() as db:
         if db.execute("SELECT 1 AS ready").fetchone()!={"ready":1}:raise ValueError("database unavailable")
 def execute_request(_database,route,data):
     if route.get("control"):
         return tx_request(route["control"],data)
-    with pg_connect() as db:
+    with PG_SESSION.transaction() as db:
         if route.get("batch"):
             return run_batch(db,data)
         check(data,route["request"])
@@ -78,5 +101,7 @@ def main():
     with pg_connect() as db: pg_catalog(db); tx_startup(db)
     with HTTPServer(("127.0.0.1",args.port),Handler) as server:
         server.database=None
-        print(server.server_port,flush=True)
-        server.serve_forever()
+        try:
+            print(server.server_port,flush=True)
+            server.serve_forever()
+        finally:PG_SESSION.close()

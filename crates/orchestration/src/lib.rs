@@ -131,4 +131,4 @@ mod oci_deployment;
 pub use oci_deployment::run_oci_deployment;
 
 mod pg_replica_pool;
-pub use pg_replica_pool::run_postgres_pool;
+pub use pg_replica_pool::{run_postgres_pool,run_postgres_pool_bounded};

@@ -51,18 +51,23 @@ def request(endpoint,action,body):
         raise ValueError("invalid participant state")
     return result["state"]
 
-def execute(intent,endpoints,journal,*,interrupt=None):
+def execute(intent,endpoints,journal,*,interrupt=None,recovery_only=False):
     validate(intent,endpoints)
     fingerprint=sha(intent)
     path=Path(journal)
     if path.is_symlink():raise ValueError("journal link rejected")
-    with closing(sqlite3.connect(path,timeout=15)) as db:
+    if recovery_only and not path.is_file():raise ValueError("recovery journal must exist")
+    with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=rw",uri=True,timeout=15) if recovery_only else sqlite3.connect(path,timeout=15)) as db:
         db.execute("PRAGMA journal_mode=DELETE")
         db.execute("PRAGMA synchronous=FULL")
         with db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute("CREATE TABLE IF NOT EXISTS decision(id INTEGER PRIMARY KEY CHECK(id=1), fingerprint TEXT NOT NULL, intent TEXT NOT NULL, txid TEXT NOT NULL, phase TEXT NOT NULL CHECK(phase IN ('preparing','commit','abort','done_commit','done_abort')))")
-            fresh=db.execute("INSERT OR IGNORE INTO decision VALUES(1,?,?,?,'preparing')",(fingerprint,canonical(intent),uuid.uuid4().hex)).rowcount==1
+            if recovery_only:
+                if db.execute("SELECT count(*) FROM decision WHERE id=1").fetchone()[0]!=1:raise ValueError("no recorded decision")
+                fresh=False
+            else:
+                db.execute("CREATE TABLE IF NOT EXISTS decision(id INTEGER PRIMARY KEY CHECK(id=1), fingerprint TEXT NOT NULL, intent TEXT NOT NULL, txid TEXT NOT NULL, phase TEXT NOT NULL CHECK(phase IN ('preparing','commit','abort','done_commit','done_abort')))")
+                fresh=db.execute("INSERT OR IGNORE INTO decision VALUES(1,?,?,?,'preparing')",(fingerprint,canonical(intent),uuid.uuid4().hex)).rowcount==1
         # Intent has been synced before any remote operation.
         def load():
             record=db.execute("SELECT fingerprint,intent,txid,phase FROM decision WHERE id=1").fetchone()
@@ -106,6 +111,17 @@ def execute(intent,endpoints,journal,*,interrupt=None):
             else:raise ValueError("undecided journal")
     return {"transaction":txid,"outcome":outcome,"participants":len(intent["participants"]),"intent_sha256":fingerprint}
 
+def recover(journal,endpoints):
+    """Resume the existing durable decision, never prepare a new transaction."""
+    path=Path(journal)
+    if path.is_symlink() or not path.is_file():raise ValueError("existing journal required")
+    with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=15)) as db:
+        row=db.execute("SELECT intent,fingerprint FROM decision WHERE id=1").fetchone()
+        if row is None or len(row[0])>1048576:raise ValueError("missing or oversized recovery intent")
+        intent=json.loads(row[0])
+        if sha(intent)!=row[1]:raise ValueError("journal fingerprint mismatch")
+    return execute(intent,endpoints,path,recovery_only=True)
+
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("intent");parser.add_argument("journal")
@@ -116,4 +132,9 @@ if __name__=="__main__":
         return json.loads(data)
     # Endpoint tokens are passed via environment; no secrets in journal or args.
     endpoints=json.loads(os.environ["COMPOSER_2PC_ENDPOINTS"])
-    print(json.dumps(execute(read_json(args.intent),endpoints,args.journal)))
+    if args.recover:
+        if args.journal is not None:parser.error("recovery takes only a journal path")
+        print(json.dumps(recover(args.intent,endpoints)))
+    else:
+        if args.journal is None:parser.error("intent and journal required")
+        print(json.dumps(execute(read_json(args.intent),endpoints,args.journal)))

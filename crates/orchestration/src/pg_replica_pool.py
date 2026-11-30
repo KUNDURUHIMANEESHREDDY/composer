@@ -1,6 +1,6 @@
 """Bounded private replica pool for compiler-generated PostgreSQL services.
 Each replica uses the same caller-provisioned database. No write retries."""
-import argparse,contextlib,hmac,json,os,queue,re,subprocess,sys,threading
+import argparse,contextlib,hmac,json,os,queue,re,subprocess,sys,threading,time
 import urllib.request,urllib.error
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
@@ -30,7 +30,7 @@ def exchange(port,path,body=None):
         return res.status,result
 class Replica:
     def __init__(self,index,port,process=None):
-        self.index=index;self.port=port;self.process=process;self.lock=threading.Lock()
+        self.index=index;self.port=port;self.process=process;self.lock=threading.Lock();self.retiring=False
     def healthy(self):
         if self.process is not None and self.process.poll() is not None:return False
         try:return exchange(self.port,"/health")== (200,{"status":"ok","database":"ok"})
@@ -40,31 +40,80 @@ class Pool:
         if not 1<=len(replicas)<=4 or len({r.port for r in replicas})!=len(replicas):raise ValueError("1-4 distinct replicas required")
         self.replicas=replicas;self.routes=frozenset(routes);self.cursor=0;self.lock=threading.Lock()
         self.counts={r.index:0 for r in replicas}
+        self.saturated=0;self.unavailable=0;self.completed=0
     def dispatch(self,path,body):
         if path not in self.routes:return 404,{"error":"unknown route"}
         with self.lock:
             order=self.replicas[self.cursor:]+self.replicas[:self.cursor]
             self.cursor=(self.cursor+1)%len(self.replicas)
+        busy=0;unhealthy=0
         for replica in order:
-            if not replica.lock.acquire(blocking=False):continue
+            if not replica.lock.acquire(blocking=False):busy+=1;continue
             try:
-                if not replica.healthy():continue
+                if replica.retiring or not replica.healthy():unhealthy+=1;continue
                 with self.lock:self.counts[replica.index]+=1
                 try:
                     # Once dispatched, never send the request to another replica.
-                    return exchange(replica.port,path,body)
+                    result=exchange(replica.port,path,body)
+                    with self.lock:self.completed+=1
+                    return result
                 except Exception:
                     return 503,{"error":"replica response unavailable; outcome may be committed"}
             finally:replica.lock.release()
+        with self.lock:
+            if busy==len(order):self.saturated+=1
+            else:self.unavailable+=1
         return 503,{"error":"no healthy idle replica"}
     def health(self):
         healthy=0;busy=0
-        for r in self.replicas:
+        with self.lock:replicas=list(self.replicas)
+        for r in replicas:
             if not r.lock.acquire(blocking=False):
                 busy+=1;continue
-            try:healthy+=int(r.healthy())
+            try:healthy+=int(not r.retiring and r.healthy())
             finally:r.lock.release()
-        return {"healthy":healthy,"busy":busy,"replicas":len(self.replicas)}
+        return {"healthy":healthy,"busy":busy,"replicas":len(replicas)}
+class ScaleController:
+    """Explicit opt-in, bounded lifecycle; no changes to the shared database."""
+    def __init__(self,pool,minimum,maximum,factory,dispose,interval=5):
+        if not 1<=minimum<=len(pool.replicas)<=maximum<=4:raise ValueError("invalid scaling envelope")
+        self.pool=pool;self.minimum=minimum;self.maximum=maximum
+        self.factory=factory;self.dispose=dispose;self.interval=interval
+        self.next_id=max(r.index for r in pool.replicas)+1
+        self.last_pressure=0;self.last_completed=0;self.pressure_windows=0;self.idle_windows=0
+        self.attempts=0;self.events=[];self.stopped=threading.Event()
+    def record(self,event):
+        self.events.append(event);self.events=self.events[-32:]
+    def tick(self):
+        p=self.pool
+        with p.lock:
+            pressure=p.saturated-self.last_pressure;self.last_pressure=p.saturated
+            activity=p.completed-self.last_completed;self.last_completed=p.completed
+            count=len(p.replicas)
+        state=p.health()
+        self.pressure_windows=self.pressure_windows+1 if pressure>=2 and state["healthy"]+state["busy"]==count else 0
+        self.idle_windows=self.idle_windows+1 if activity==0 and pressure==0 and state["healthy"]==count else 0
+        if self.pressure_windows>=2 and count<self.maximum and self.attempts<8:
+            self.pressure_windows=0;self.attempts+=1
+            try:r=self.factory(self.next_id)
+            except Exception:self.record("scale_up_failed");return
+            self.next_id+=1
+            with p.lock:p.replicas.append(r);p.counts[r.index]=0
+            self.record("scaled_up")
+        elif self.idle_windows>=6 and count>self.minimum:
+            self.idle_windows=0
+            with p.lock:
+                r=p.replicas[-1]
+                if not r.lock.acquire(blocking=False):return
+                r.retiring=True
+                p.replicas.remove(r);p.cursor%=len(p.replicas)
+            try:self.dispose(r);self.record("scaled_down")
+            finally:r.lock.release()
+    def run(self):
+        while not self.stopped.wait(self.interval):
+            try:self.tick()
+            except Exception:self.record("controller_error")
+
 class BoundedServer(ThreadingHTTPServer):
     daemon_threads=False
     block_on_close=True
@@ -97,7 +146,12 @@ def server_for(pool,token,port=0):
             if not self.authorized():return self.reply(401,{"error":"unauthorized"})
             if self.path!="/health":return self.reply(404,{"error":"unknown route"})
             info=pool.health()
-            with pool.lock:info["dispatches"]=dict(pool.counts)
+            with pool.lock:
+                info["dispatches"]=dict(pool.counts)
+                info["saturated"]=pool.saturated;info["unavailable"]=pool.unavailable
+                info["completed"]=pool.completed
+            controller=getattr(pool,"controller",None)
+            if controller is not None:info["scaling"]={"minimum":controller.minimum,"maximum":controller.maximum,"events":list(controller.events)}
             return self.reply(200 if info["healthy"] else 503,info)
         def do_POST(self):
             self.close_connection=True
@@ -120,7 +174,7 @@ def stop(process):
         try:process.wait(timeout=10)
         except subprocess.TimeoutExpired:process.kill();process.wait(timeout=10)
     if not process.stdout.closed:process.stdout.close()
-def launch(root,count,dsn,stack):
+def launch(root,count,dsn,stack,start_index=0):
     if not 1<=count<=4:raise ValueError("replica budget 1-4")
     allowed={"SYSTEMROOT","WINDIR","TEMP","TMP","SYSTEMDRIVE","COMSPEC","PATH"}
     env={k:v for k,v in os.environ.items() if k.upper() in allowed}
@@ -134,7 +188,7 @@ def launch(root,count,dsn,stack):
         threading.Thread(target=lambda child=p:q.put(child.stdout.readline()),daemon=True).start()
         try:port=int(q.get(timeout=20))
         except (ValueError,queue.Empty):raise ValueError("replica startup failed") from None
-        replica=Replica(i,port,p)
+        replica=Replica(start_index+i,port,p)
         if not replica.healthy():raise ValueError("replica readiness failed")
         replicas.append(replica)
     return replicas
@@ -147,7 +201,9 @@ def main():
     parser.add_argument("root",type=Path)
     parser.add_argument("--replicas",type=int,choices=range(1,5),default=2)
     parser.add_argument("--port",type=int,default=0)
+    parser.add_argument("--max-replicas",type=int,choices=range(1,5))
     args=parser.parse_args()
+    if args.max_replicas is not None and args.max_replicas<args.replicas:raise ValueError("max replicas below initial count")
     dsn=os.environ.get("COMPOSER_POSTGRES_DSN")
     token=os.environ.get("COMPOSER_POOL_TOKEN","")
     if not dsn or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}",token):raise ValueError("explicit database DSN and pool token required")
@@ -155,7 +211,24 @@ def main():
     with contextlib.ExitStack() as stack:
         replicas=launch(args.root,args.replicas,dsn,stack)
         pool=Pool(replicas,public_routes(args.root))
-        server=stack.enter_context(server_for(pool,token,args.port))
-        print(json.dumps({"port":server.server_port,"replicas":len(replicas),"scope":"private loopback pool"}),flush=True)
-        server.serve_forever(poll_interval=.25)
+        with server_for(pool,token,args.port) as server:
+            controller=None;thread=None
+            if args.max_replicas is not None and args.max_replicas>args.replicas:
+                # Register successful launches with the same owned cleanup stack;
+                # a failed launch is cleaned before it can be admitted.
+                def factory(index):
+                    with contextlib.ExitStack() as candidate:
+                        r=launch(args.root,1,dsn,candidate,index)[0]
+                        stack.enter_context(candidate.pop_all())
+                        return r
+                controller=ScaleController(pool,args.replicas,args.max_replicas,factory,lambda r:stop(r.process))
+                thread=threading.Thread(target=controller.run,daemon=False);thread.start()
+                pool.controller=controller
+            try:
+                print(json.dumps({"port":server.server_port,"replicas":len(replicas),"scope":"private loopback pool"}),flush=True)
+                server.serve_forever(poll_interval=.25)
+            finally:
+                # Stop the scaling thread before unwinding owned process callbacks.
+                if controller is not None:
+                    controller.stopped.set();thread.join()
 if __name__=="__main__":main()
