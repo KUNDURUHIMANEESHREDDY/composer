@@ -7,7 +7,7 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 repo=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(repo/"scripts"))
-from coordinate_postgres_http import execute,request,sha
+from coordinate_postgres_http import execute,recover,request,sha
 from publish_relational import call
 binary=Path(sys.argv[1]).resolve()
 image=os.environ["COMPOSER_POSTGRES_IMAGE_ID"]
@@ -98,7 +98,7 @@ with tempfile.TemporaryDirectory(prefix="composer-http-2pc-") as tmp:
             assert p.returncode==71,p.returncode
         crash_case(intent(2),root/"undecided.sqlite","prepare",len(names)-1)
         assert all(snapshot(s)==([],[],0,1) for s in services.values())
-        assert execute(intent(2),endpoints(),root/"undecided.sqlite")["outcome"]=="aborted"
+        assert recover(root/"undecided.sqlite",endpoints())["outcome"]=="aborted"
         assert all(snapshot(s)==([],[],0,0) for s in services.values())
         # Durable commit decision followed by process crash after first commit.
         crash_case(intent(3),root/"commit.sqlite","commit",0)
@@ -115,8 +115,8 @@ with tempfile.TemporaryDirectory(prefix="composer-http-2pc-") as tmp:
         wait_db(beta["admin"])
         assert snapshot(beta)==([],[],0,1)
         start(beta)
-        proof=execute(intent(3),endpoints(),root/"commit.sqlite")
-        assert proof["outcome"]=="committed" and execute(intent(3),endpoints(),root/"commit.sqlite")==proof
+        proof=recover(root/"commit.sqlite",endpoints())
+        assert proof["outcome"]=="committed" and recover(root/"commit.sqlite",endpoints())==proof and execute(intent(3),endpoints(),root/"commit.sqlite")==proof
         assert all(snapshot(s)==([(3,"project")],[(3,3,"task")],1,0) for s in services.values())
         print(f"HTTP distributed 2PC: {len(names)} generated services, {2*len(names)} table mutations, auth rejection, prepare rollback, undecided crash abort, durable commit recovery, PostgreSQL restart, idempotent replay PASS",flush=True)
     finally:
