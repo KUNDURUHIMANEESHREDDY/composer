@@ -84,7 +84,7 @@ fn safe_branch(branch: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'-' | b'_'))
 }
-fn parse_lock_source(source: &str) -> Result<(&str, &str, bool), VerifiedRustError> {
+pub(crate) fn parse_lock_source(source: &str) -> Result<(&str, &str, bool), VerifiedRustError> {
     let (urlquery, rev) = source
         .strip_prefix("git+")
         .and_then(|s| s.rsplit_once('#'))

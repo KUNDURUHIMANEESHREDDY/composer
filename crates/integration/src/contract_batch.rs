@@ -231,6 +231,7 @@ fn compose_contract_batch_inner(
                 semantic_model: options.semantic_model.clone(),
                 semantic_reranker: options.semantic_reranker.clone(),
                 semantic_source_context: options.semantic_source_context,
+                semantic_compiler_filter: false,
                 target_member: options.target_member.clone(),
                 strict_git_cache: options.git_cache.clone(),
             };

@@ -376,6 +376,25 @@ fn legacy_dependency_binding(
 pub fn verify_upstream_crate(
     options: &UpstreamCrateOptions,
 ) -> Result<UpstreamCrateResult, VerifiedRustError> {
+    verify_upstream_crate_internal(options, false)?
+        .ok_or_else(|| VerifiedRustError::Unsafe("missing behavioral result".into()))
+}
+
+pub(crate) fn check_upstream_crate(
+    options: &UpstreamCrateOptions,
+) -> Result<(), VerifiedRustError> {
+    if options.strict_closure_pins.is_none() || options.expected_archive_sha256.is_none() {
+        return Err(VerifiedRustError::Unsafe(
+            "compiler admission requires exact archive and closure pins".into(),
+        ));
+    }
+    verify_upstream_crate_internal(options, true).map(|_| ())
+}
+
+fn verify_upstream_crate_internal(
+    options: &UpstreamCrateOptions,
+    check_only: bool,
+) -> Result<Option<UpstreamCrateResult>, VerifiedRustError> {
     if !options.license_reviewed {
         return Err(VerifiedRustError::ReviewRequired);
     }
@@ -442,6 +461,14 @@ pub fn verify_upstream_crate(
             "workspace requires strict dependency closure".into(),
         ));
     }
+    let git_patch_pins = (options.strict_closure_pins.is_some()
+        && options.strict_git_cache.is_some())
+    .then_some(&options.strict_git_pins);
+    crate::strict_workspace::verify_reviewed_git_patches(
+        &source,
+        &source.join("Cargo.lock"),
+        git_patch_pins,
+    )?;
     let target_dir = &layout.target_dir;
     // The reviewed contract is supplied by the target, not generated from
     // upstream source. Avoid accepting a test that Cargo could skip.
@@ -635,6 +662,11 @@ pub fn verify_upstream_crate(
                 })?)?;
             }
             let resolved = results.join("Cargo.lock");
+            crate::strict_workspace::verify_reviewed_git_patches(
+                &staged,
+                &resolved,
+                git_patch_pins,
+            )?;
             closure = Some(crate::registry_provenance::verify_lock_closure(
                 &resolved,
                 &options.registry_cache,
@@ -651,7 +683,17 @@ pub fn verify_upstream_crate(
             strict_lock = Some(bytes);
             fs::remove_file(&resolved)?;
         }
-        let logs = if strict_lock.is_some() {
+        let logs = if check_only {
+            crate::verified::docker_check_candidate(
+                &staged,
+                &results,
+                &options.registry_cache,
+                options.strict_git_cache.as_deref(),
+                &image_id,
+                &user,
+                layout.is_workspace,
+            )?
+        } else if strict_lock.is_some() {
             crate::verified::docker_build_strict(
                 &staged,
                 &results,
@@ -712,6 +754,9 @@ pub fn verify_upstream_crate(
         }
         // Cargo's resolved lock graph is preserved as structured evidence,
         // not inferred from source names or a shallow cargo tree listing.
+        if check_only {
+            return Ok(None);
+        }
         let lock_meta = fs::metadata(&lockfile)?;
         if lock_meta.len() > 4 * 1024 * 1024 {
             return Err(VerifiedRustError::Unsafe(
@@ -774,7 +819,7 @@ pub fn verify_upstream_crate(
             serde_json::to_vec_pretty(&evidence)?,
         )?;
         fs::rename(&staged, &output)?;
-        Ok(UpstreamCrateResult {
+        Ok(Some(UpstreamCrateResult {
             output_root: output.clone(),
             package: options.package.clone(),
             locked_version: options.version.clone(),
@@ -790,10 +835,10 @@ pub fn verify_upstream_crate(
             offline_tests_passed: true,
             evidence_path: output.join(EVIDENCE_FILE),
             elapsed_seconds: elapsed,
-        })
+        }))
     })();
     let _ = fs::remove_dir_all(&results);
-    if outcome.is_err() {
+    if check_only || outcome.is_err() {
         let _ = fs::remove_dir_all(&staged);
     }
     outcome

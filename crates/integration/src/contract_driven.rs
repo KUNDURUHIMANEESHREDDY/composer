@@ -42,6 +42,7 @@ pub struct ContractDrivenOptions {
     pub semantic_model: Option<PathBuf>,
     pub semantic_reranker: Option<PathBuf>,
     pub semantic_source_context: bool,
+    pub semantic_compiler_filter: bool,
     pub target_member: Option<String>,
     pub strict_git_cache: Option<PathBuf>,
 }
@@ -55,7 +56,23 @@ pub struct ContractDrivenResult {
     pub integration: Option<UpstreamRecoveryResult>,
     pub completed: bool,
     pub semantic_ranking: Vec<crate::semantic_retrieval::SemanticRank>,
+    pub compiler_admission: Vec<CompilerAdmission>,
     pub limitation: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CompilerAdmission {
+    pub package: String,
+    pub symbol: String,
+    pub admitted: bool,
+    pub elapsed_seconds: f64,
+}
+
+fn compiler_rejection(message: &str) -> bool {
+    message.contains("isolated Cargo resolution/build/tests exited with exited 101")
+        && message
+            .lines()
+            .any(|line| line.trim_start().starts_with("error[E"))
 }
 
 fn identity(c: &UpstreamRecoveryCandidate) -> (&str, &str, &str, &str) {
@@ -276,6 +293,7 @@ pub fn compose_contract_behavioral(
         || options.semantic_model.is_some()
         || options.semantic_reranker.is_some()
         || options.semantic_source_context
+        || options.semantic_compiler_filter
     {
         return Err(VerifiedRustError::Unsafe(
             "behavioral selection requires scalar APIs, strict closure and no semantic model"
@@ -376,6 +394,7 @@ fn validate_linked_discovery(
         || options.semantic_model.is_some()
         || options.semantic_reranker.is_some()
         || options.semantic_source_context
+        || options.semantic_compiler_filter
         || !options.strict_closure
     {
         return Err(VerifiedRustError::Unsafe("linked discovery requires matching nonempty bounded results, strict closure and no independent semantic search".into()));
@@ -404,6 +423,12 @@ fn compose_contract_driven_inner(
         &options.target,
         options.target_member.as_deref(),
     )?;
+    crate::strict_workspace::verify_reviewed_git_patches(
+        &options.target,
+        &options.target.join("Cargo.lock"),
+        (options.strict_closure && options.strict_git_cache.is_some())
+            .then_some(&inventory.git_tree_pins),
+    )?;
     crate::reviewed::validate_contract_test_kind(
         &layout.target_dir,
         &options.contract_test,
@@ -422,6 +447,18 @@ fn compose_contract_driven_inner(
             "trait selection requires semantic mode and explicit reviewed method paths".into(),
         ));
     }
+    if options.semantic_compiler_filter
+        && (options.semantic_model.is_none()
+            || !options.strict_closure
+            || reviewed_pool.is_some()
+            || prior_discovery.is_some())
+    {
+        return Err(VerifiedRustError::Unsafe(
+            "compiler admission requires semantic mode and strict reviewed closure".into(),
+        ));
+    }
+    let mut compiler_admission = Vec::new();
+    let admission_start = std::time::Instant::now();
     let mut semantic_ranking = Vec::new();
     let semantic_candidates = if let Some(pool) = reviewed_pool {
         if !options.strict_closure || !(1..=5).contains(&pool.len()) {
@@ -479,7 +516,7 @@ fn compose_contract_driven_inner(
                 "scalar and trait semantic retrieval require an explicit target signature".into(),
             ));
         }
-        let (pool, ranking) = crate::semantic_retrieval::rank(
+        let (pool, ranking) = crate::semantic_retrieval::rank_filtered(
             &options.query,
             signature,
             &options.api_kind,
@@ -491,6 +528,87 @@ fn compose_contract_driven_inner(
             &options.registry_cache,
             &inventory,
             &options.excluded_owners,
+            |c| {
+                if !options.semantic_compiler_filter {
+                    return Ok(true);
+                }
+                if compiler_admission.len() >= 32
+                    || admission_start.elapsed() >= std::time::Duration::from_secs(600)
+                {
+                    return Err(VerifiedRustError::Unsafe(
+                        "compiler admission budget exhausted; no partial ranking".into(),
+                    ));
+                }
+                let keys = crate::upstream_recovery::existing_dependency_keys(&layout.target_dir)?;
+                let manifest: toml::Value =
+                    toml::from_str(&fs::read_to_string(layout.target_dir.join("Cargo.toml"))?)
+                        .map_err(|e| VerifiedRustError::Toml(e.to_string()))?;
+                let reusable = manifest
+                    .get("dependencies")
+                    .and_then(toml::Value::as_table)
+                    .and_then(|deps| {
+                        deps.iter()
+                            .find(|(key, value)| {
+                                (*key == &c.package || key.starts_with("composer_"))
+                                    && crate::upstream_crate::exact_dependency_matches(
+                                        value,
+                                        key,
+                                        &c.package,
+                                        &c.version_requirement,
+                                        options.disable_default_features,
+                                    )
+                            })
+                            .map(|(key, _)| key.clone())
+                    });
+                let alias = match reusable {
+                    Some(key) if key == c.package => None,
+                    Some(key) => Some(key),
+                    None => crate::upstream_recovery::isolation_alias(&c.package, &keys)?,
+                };
+                let start = std::time::Instant::now();
+                let pin = inventory
+                    .archive_sha256
+                    .get(&format!("{}@{}", c.package, c.version_requirement))
+                    .ok_or_else(|| {
+                        VerifiedRustError::Unsafe("missing admission archive pin".into())
+                    })?
+                    .clone();
+                let result =
+                    crate::upstream_crate::check_upstream_crate(&crate::UpstreamCrateOptions {
+                        target_root: options.target.clone(),
+                        output_root: options.output.clone(),
+                        package: c.package.clone(),
+                        version: c.version_requirement.clone(),
+                        public_symbol: c.public_symbol.clone(),
+                        target_alias: options.target_alias.clone(),
+                        dependency_alias: alias,
+                        expected_archive_sha256: Some(pin),
+                        strict_closure_pins: Some(inventory.archive_sha256.clone()),
+                        target_member: options.target_member.clone(),
+                        strict_git_cache: options.strict_git_cache.clone(),
+                        strict_git_pins: inventory.git_tree_pins.clone(),
+                        disable_default_features: options.disable_default_features,
+                        macro_contract: options.api_kind == "macro",
+                        target_signature: options.target_signature.clone(),
+                        contract_test: options.contract_test.clone(),
+                        registry_cache: options.registry_cache.clone(),
+                        upstream_repository: c.upstream_repository.clone(),
+                        upstream_commit: c.upstream_commit.clone(),
+                        license_reviewed: true,
+                    });
+                let admitted = match result {
+                    Ok(()) => true,
+                    Err(VerifiedRustError::Docker(ref msg)) if compiler_rejection(msg) => false,
+                    Err(e) => return Err(e),
+                };
+                compiler_admission.push(CompilerAdmission {
+                    package: c.package.clone(),
+                    symbol: c.public_symbol.clone(),
+                    admitted,
+                    elapsed_seconds: start.elapsed().as_secs_f64(),
+                });
+                Ok(admitted)
+            },
         )?;
         semantic_ranking = ranking;
         Some(pool)
@@ -624,7 +742,7 @@ fn compose_contract_driven_inner(
     };
     let completed = integration.as_ref().is_some_and(|r| r.completed);
     Ok(ContractDrivenResult {
-        discovery, reviewed_candidates: candidates, unreviewed_discovery_count, cached_reviewed_candidates, integration, completed, semantic_ranking,
+        discovery, reviewed_candidates: candidates, unreviewed_discovery_count, cached_reviewed_candidates, integration, completed, semantic_ranking, compiler_admission,
         limitation: "Bounded live registry discovery plus exact reviewed cached API search; compiler and target tests select compatible APIs. Registry-to-Git provenance is not authenticated, and tests do not establish universal semantic equivalence.".into(),
     })
 }
@@ -681,6 +799,7 @@ mod tests {
             semantic_model: None,
             semantic_reranker: None,
             semantic_source_context: false,
+            semantic_compiler_filter: false,
             target_member: None,
             strict_git_cache: None,
         };

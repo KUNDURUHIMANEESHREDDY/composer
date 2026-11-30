@@ -1353,6 +1353,7 @@ pub(crate) fn docker_build(
                 contract_focused: false,
                 member_package: None,
             },
+            check_only: false,
             resolve_only: false,
             strict_locked: false,
             strict_workspace: false,
@@ -1386,6 +1387,7 @@ pub(crate) fn docker_build_with_git_cache(
         container_user,
         DockerBuildPolicy {
             scope,
+            check_only: false,
             resolve_only: false,
             strict_locked: false,
             strict_workspace: false,
@@ -1624,6 +1626,7 @@ pub(crate) fn docker_resolve_lock(
                 contract_focused: false,
                 member_package: None,
             },
+            check_only: false,
             resolve_only: true,
             strict_locked: false,
             strict_workspace: workspace,
@@ -1652,6 +1655,36 @@ pub(crate) fn docker_build_strict(
                 contract_focused: false,
                 member_package: None,
             },
+            check_only: false,
+            resolve_only: false,
+            strict_locked: true,
+            strict_workspace: workspace,
+        },
+    )
+}
+
+pub(crate) fn docker_check_candidate(
+    staged: &Path,
+    results: &Path,
+    registry: &Path,
+    git_cache: Option<&Path>,
+    image_id: &str,
+    user: &str,
+    workspace: bool,
+) -> Result<String, VerifiedRustError> {
+    docker_build_internal(
+        staged,
+        results,
+        Some(registry),
+        git_cache,
+        image_id,
+        user,
+        DockerBuildPolicy {
+            scope: VerifierTestScope {
+                contract_focused: false,
+                member_package: None,
+            },
+            check_only: true,
             resolve_only: false,
             strict_locked: true,
             strict_workspace: workspace,
@@ -1661,6 +1694,7 @@ pub(crate) fn docker_build_strict(
 
 struct DockerBuildPolicy<'a> {
     scope: VerifierTestScope<'a>,
+    check_only: bool,
     resolve_only: bool,
     strict_locked: bool,
     strict_workspace: bool,
@@ -1677,6 +1711,7 @@ fn docker_build_internal(
 ) -> Result<String, VerifiedRustError> {
     let DockerBuildPolicy {
         scope,
+        check_only,
         resolve_only,
         strict_locked,
         strict_workspace,
@@ -1709,7 +1744,27 @@ fn docker_build_internal(
     const SCRIPT_MEMBER_ALL_FEATURES: &str = "set -eu; cp -R /input/. /work/; if cargo test --locked --offline --all-targets --all-features -p \"$COMPOSER_VERIFIER_PACKAGE\" >/tmp/composer-first-test.log 2>&1; then cat /tmp/composer-first-test.log; else if grep -Fq 'lock file' /tmp/composer-first-test.log && grep -Fq -- '--locked' /tmp/composer-first-test.log; then echo COMPOSER_REPAIR: lockfile_regenerated; cargo generate-lockfile --offline; cargo test --locked --offline --all-targets --all-features -p \"$COMPOSER_VERIFIER_PACKAGE\"; else cat /tmp/composer-first-test.log; exit 1; fi; fi; cargo tree --locked --offline --depth 2 -p \"$COMPOSER_VERIFIER_PACKAGE\"; cp Cargo.lock /results/Cargo.lock";
     let all_features = selected_verifier_features()?;
     let is_syn_test_image = selected_verifier_image()? == RUSTC_DEV_IMAGE;
-    let script = if resolve_only && (git_cache.is_some() || strict_workspace) {
+    let script = if check_only {
+        if !strict_locked || is_syn_test_image {
+            return Err(VerifiedRustError::Unsafe(
+                "compiler admission requires strict closure and standard verifier image".into(),
+            ));
+        }
+        match (strict_workspace, all_features) {
+            (true, true) => {
+                "set -eu; cp -R /input/. /work/; cargo check --locked --offline --workspace --all-targets --all-features; cp Cargo.lock /results/Cargo.lock"
+            }
+            (true, false) => {
+                "set -eu; cp -R /input/. /work/; cargo check --locked --offline --workspace --all-targets; cp Cargo.lock /results/Cargo.lock"
+            }
+            (false, true) => {
+                "set -eu; cp -R /input/. /work/; cargo check --locked --offline --all-targets --all-features; cp Cargo.lock /results/Cargo.lock"
+            }
+            (false, false) => {
+                "set -eu; cp -R /input/. /work/; cargo check --locked --offline --all-targets; cp Cargo.lock /results/Cargo.lock"
+            }
+        }
+    } else if resolve_only && (git_cache.is_some() || strict_workspace) {
         "set -eu; cp -R /input/. /work/; cargo generate-lockfile --offline; cargo metadata --locked --offline --all-features --format-version 1 > /results/cargo-metadata.json; cp Cargo.lock /results/Cargo.lock"
     } else if resolve_only {
         "set -eu; cp -R /input/. /work/; cargo generate-lockfile --offline; cp Cargo.lock /results/Cargo.lock"

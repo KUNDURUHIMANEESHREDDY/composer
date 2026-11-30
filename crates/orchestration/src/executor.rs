@@ -360,6 +360,7 @@ pub(crate) fn execute_binding(
                 semantic_model: semantic_model.clone(),
                 semantic_reranker: semantic_reranker.clone(),
                 semantic_source_context: *semantic_source_context,
+                semantic_compiler_filter: false,
                 target_member: target_member.clone(),
                 strict_git_cache: strict_git_cache.clone(),
             };

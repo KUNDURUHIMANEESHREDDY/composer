@@ -257,6 +257,13 @@ pub fn verify_glue(o: &GlueOptions, e: &GlueExpr) -> Result<serde_json::Value, V
             "glue currently supports standalone Rust libraries only",
         ));
     }
+    // Glue accepts registry pins only, not reviewed Git checkout/tree pins.
+    // Refuse even unused Git patches before Cargo can resolve or compile them.
+    crate::strict_workspace::verify_reviewed_git_patches(
+        &source,
+        &source.join("Cargo.lock"),
+        None,
+    )?;
     let name = o
         .output
         .file_name()
@@ -390,6 +397,33 @@ mod tests {
             args: vec![GlueExpr::Input { index: 0 }, GlueExpr::Input { index: 1 }],
         }
     }
+    #[test]
+    fn glue_rejects_unreviewed_git_patch_before_docker() {
+        let root = std::env::temp_dir().join(format!("composer-glue-git-{}", Uuid::new_v4()));
+        fs::create_dir_all(root.join("target/src")).unwrap();
+        let target = root.join("target");
+        fs::write(target.join("Cargo.toml"), "[package]\nname='example'\nversion='0.1.0'\n[patch.crates-io]\nexample_dep={git='https://github.com/example/example_dep',branch='main'}\n").unwrap();
+        fs::write(target.join("src/lib.rs"), "").unwrap();
+        let output = root.join("published");
+        let options = GlueOptions {
+            target,
+            output: output.clone(),
+            registry_cache: root.join("registry"),
+            contract_test: "tests/contract.rs".into(),
+            archive_pins: Default::default(),
+            license_reviewed: true,
+            contract: contract(),
+        };
+        let err = verify_glue(&options, &call()).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Git patch requires strict closure and reviewed Git cache"),
+            "{err}"
+        );
+        assert!(!output.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn generates_only_typed_calls() {
         let code = render_glue(

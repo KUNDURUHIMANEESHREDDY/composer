@@ -570,7 +570,8 @@ fn validate_complete_scores(
     Ok(())
 }
 
-pub(crate) fn rank(
+#[cfg(test)]
+fn rank(
     query: &str,
     signature: Option<&str>,
     kind: &str,
@@ -579,9 +580,53 @@ pub(crate) fn rank(
     inventory: &ReviewedApiInventory,
     excluded: &[String],
 ) -> Result<(Vec<UpstreamRecoveryCandidate>, Vec<SemanticRank>), VerifiedRustError> {
-    let prepared = prepare_rank(
+    rank_filtered(
+        query,
+        signature,
+        kind,
+        ranking,
+        registry,
+        inventory,
+        excluded,
+        |_| Ok(true),
+    )
+}
+
+pub(crate) fn rank_filtered(
+    query: &str,
+    signature: Option<&str>,
+    kind: &str,
+    ranking: RankingModel<'_>,
+    registry: &Path,
+    inventory: &ReviewedApiInventory,
+    excluded: &[String],
+    mut admit: impl FnMut(&UpstreamRecoveryCandidate) -> Result<bool, VerifiedRustError>,
+) -> Result<(Vec<UpstreamRecoveryCandidate>, Vec<SemanticRank>), VerifiedRustError> {
+    let mut prepared = prepare_rank(
         query, signature, kind, &ranking, registry, inventory, excluded,
     )?;
+    let keep = prepared
+        .candidates
+        .iter()
+        .map(&mut admit)
+        .collect::<Result<Vec<_>, _>>()?;
+    fn retain<T>(items: &mut Vec<T>, keep: &[bool]) {
+        if items.is_empty() {
+            return;
+        }
+        let mut i = 0;
+        items.retain(|_| {
+            let yes = keep[i];
+            i += 1;
+            yes
+        });
+    }
+    retain(&mut prepared.candidates, &keep);
+    retain(&mut prepared.documents, &keep);
+    retain(&mut prepared.lexical_documents, &keep);
+    retain(&mut prepared.pair_documents, &keep);
+    retain(&mut prepared.sibling_documents, &keep);
+    retain(&mut prepared.candidate_roots, &keep);
     if prepared.candidates.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }

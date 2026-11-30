@@ -329,6 +329,76 @@ fn verify_local_overrides(
     Ok(())
 }
 
+/// Topology discovery stays read-only. Before any execution, require a reviewed
+/// exact lock source for every declared Git patch, including mutable branches.
+pub(crate) fn verify_reviewed_git_patches(
+    root: &Path,
+    lock_path: &Path,
+    pins: Option<&BTreeMap<String, String>>,
+) -> Result<(), VerifiedRustError> {
+    let cargo = read_manifest(&root.join("Cargo.toml"))?;
+    let Some(entries) = cargo
+        .get("patch")
+        .and_then(|p| p.get("crates-io"))
+        .and_then(toml::Value::as_table)
+    else {
+        return Ok(());
+    };
+    for (name, value) in entries {
+        let Some(fields) = value.as_table() else {
+            return Err(reject("invalid patch entry"));
+        };
+        if !fields.contains_key("git") {
+            continue;
+        }
+        if !valid_git_patch(fields) {
+            return Err(reject("invalid Git patch declaration"));
+        }
+        let pins =
+            pins.ok_or_else(|| reject("Git patch requires strict closure and reviewed Git cache"))?;
+        let lock_meta = fs::symlink_metadata(lock_path)?;
+        if !lock_meta.is_file()
+            || lock_meta.file_type().is_symlink()
+            || lock_meta.len() > 4 * 1024 * 1024
+        {
+            return Err(reject("unsafe Git patch lockfile"));
+        }
+        let lock: toml::Value = toml::from_str(&fs::read_to_string(lock_path)?)
+            .map_err(|e| VerifiedRustError::Toml(e.to_string()))?;
+        let url = fields["git"].as_str().unwrap();
+        let selector = if let Some(branch) = fields.get("branch").and_then(toml::Value::as_str) {
+            format!("branch={branch}")
+        } else {
+            format!("rev={}", fields["rev"].as_str().unwrap())
+        };
+        let prefix = format!("git+{url}?{selector}#");
+        let matches: Vec<_> = lock
+            .get("package")
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|p| p.get("name").and_then(toml::Value::as_str) == Some(name.as_str()))
+            .filter_map(|p| p.get("source").and_then(toml::Value::as_str))
+            .filter(|source| source.starts_with(&prefix))
+            .collect();
+        if matches.len() != 1 || pins.keys().filter(|s| s.starts_with(&prefix)).count() != 1 {
+            return Err(reject(
+                "Git patch requires one reviewed exact locked commit and tree",
+            ));
+        }
+        crate::strict_git::parse_lock_source(matches[0])?;
+        if !pins.get(matches[0]).is_some_and(|tree| {
+            tree.len() == 40
+                && tree
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        }) {
+            return Err(reject("Git patch missing reviewed tree pin"));
+        }
+    }
+    Ok(())
+}
+
 impl StrictWorkspace {
     pub(crate) fn load(root: &Path, member: Option<&str>) -> Result<Self, VerifiedRustError> {
         let cargo = read_manifest(&root.join("Cargo.toml"))?;
@@ -455,6 +525,37 @@ impl StrictWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn git_patch_execution_requires_exact_reviewed_lock_source() {
+        let root = std::env::temp_dir().join(format!(
+            "composer-git-patch-review-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("Cargo.toml"),"[patch.crates-io]\nreedline={git='https://github.com/nushell/reedline',branch='main'}\n").unwrap();
+        let lock = root.join("Cargo.lock");
+        let source = format!(
+            "git+https://github.com/nushell/reedline?branch=main#{}",
+            "a".repeat(40)
+        );
+        fs::write(
+            &lock,
+            format!("[[package]]\nname='reedline'\nversion='0.53.0'\nsource='{source}'\n"),
+        )
+        .unwrap();
+        assert!(verify_reviewed_git_patches(&root, &lock, None).is_err());
+        let pins = BTreeMap::from([(source.clone(), "b".repeat(40))]);
+        assert!(verify_reviewed_git_patches(&root, &lock, Some(&pins)).is_ok());
+        let changed = source.replace(&"a".repeat(40), &"c".repeat(40));
+        fs::write(
+            &lock,
+            format!("[[package]]\nname='reedline'\nversion='0.53.0'\nsource='{changed}'\n"),
+        )
+        .unwrap();
+        assert!(verify_reviewed_git_patches(&root, &lock, Some(&pins)).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn local_patch_requires_matching_in_workspace_package() {
         let root = std::env::temp_dir().join(format!("composer-patch-{}", uuid::Uuid::new_v4()));

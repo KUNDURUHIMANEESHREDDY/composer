@@ -418,6 +418,9 @@ enum Command {
         /// Include bounded implementation and same-file helper context.
         #[arg(long, requires = "semantic_model")]
         semantic_source_context: bool,
+        /// Compile reviewed candidates in isolation before semantic ranking (strict closure required).
+        #[arg(long, requires = "semantic_model")]
+        semantic_compiler_filter: bool,
         query: String,
         target: PathBuf,
         #[arg(long)]
@@ -1540,6 +1543,7 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             semantic_model,
             semantic_reranker,
             semantic_source_context,
+            semantic_compiler_filter,
             query,
             target,
             inventory,
@@ -1566,11 +1570,12 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
                 api_kind,
                 disable_default_features: no_default_features,
                 license_reviewed,
-                strict_closure: behavioral_only,
+                strict_closure: behavioral_only || semantic_compiler_filter,
                 compiler_pool: false,
                 semantic_model,
                 semantic_reranker,
                 semantic_source_context,
+                semantic_compiler_filter,
                 target_member: None,
                 strict_git_cache: None,
             };

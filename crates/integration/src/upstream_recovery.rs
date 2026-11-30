@@ -164,7 +164,9 @@ fn registry_versions(cache: &Path, package: &str) -> Result<Vec<Version>, Verifi
     Ok(versions)
 }
 
-fn existing_dependency_keys(target: &Path) -> Result<BTreeSet<String>, VerifiedRustError> {
+pub(crate) fn existing_dependency_keys(
+    target: &Path,
+) -> Result<BTreeSet<String>, VerifiedRustError> {
     let cargo: toml::Value = toml::from_str(&fs::read_to_string(target.join("Cargo.toml"))?)
         .map_err(|err| VerifiedRustError::Toml(err.to_string()))?;
     let mut keys = BTreeSet::new();
@@ -187,7 +189,7 @@ fn existing_dependency_keys(target: &Path) -> Result<BTreeSet<String>, VerifiedR
 /// Preserve every existing dependency key, including namespaced aliases.
 /// A collision with composer_<package> is not a reason to abandon a valid
 /// upstream candidate: choose a bounded, deterministic unused alias.
-fn isolation_alias(
+pub(crate) fn isolation_alias(
     package: &str,
     existing: &BTreeSet<String>,
 ) -> Result<Option<String>, VerifiedRustError> {
