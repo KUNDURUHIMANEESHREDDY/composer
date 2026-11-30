@@ -88,3 +88,10 @@ mod json_adapter;
 pub use json_adapter::{JsonAdapterField, compile_json_adapter};
 mod native_abi;
 pub use native_abi::{NativeAbiDraft, NativeAbiSpec, compile_native_abi};
+
+mod schema_migration;
+pub use polyglot::{PostgresSchemaContract, verify_postgres_schema};
+pub use schema_migration::{
+    Column, ColumnType, DatabaseSchema, SchemaMigration, SchemaMigrationRequest, SqlDialect, Table,
+    compile_schema_migration,
+};
