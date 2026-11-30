@@ -152,6 +152,7 @@ pub(crate) fn verify_http_pipeline(provider:&dyn CompositionModel,requirement:&s
     let mut steps:Vec<Step>=Vec::new();
     for node in &ordered{
         let (id,bundle,purpose)=(&node.id,&node.bundle,&node.purpose);
+        provider.construction_scope(&format!("route:{id}"));
         let all=routes(&root.join(id).join(bundle))?;
         let (fields,origins)=predecessor_fields(node,&steps)?;
         let previous=(!node.dependencies.is_empty()).then_some(fields.as_slice());
@@ -166,6 +167,7 @@ pub(crate) fn verify_http_pipeline(provider:&dyn CompositionModel,requirement:&s
             })?.ok_or("model declined HTTP route selection")?;
         let route=eligible[n].clone();
         let (mapping,adapter)=if let Some(source)=previous{
+            provider.construction_scope(&format!("mapping:{id}"));
             let draft=crate::semantic_inference::infer_semantic_projection_covering(provider,source,&route.request,
                 &origins.iter().map(|(alias,(id,_))|(alias.clone(),id.clone())).collect())?;
             let covered=draft.fields.iter().map(|f|origins[&f.source].0.as_str()).collect::<BTreeSet<_>>();
@@ -180,6 +182,7 @@ pub(crate) fn verify_http_pipeline(provider:&dyn CompositionModel,requirement:&s
         steps.push(Step{service:id.clone(),bundle:bundle.clone(),route,mapping,adapter,
             dependencies:node.dependencies.clone(),wave:node.wave,origins});
     }
+    provider.construction_scope("integration");
     let manifest=json!({"version":2,"steps":steps});
     let manifest_bytes=serde_json::to_vec_pretty(&manifest).map_err(|e|e.to_string())?;
     fs::write(root.join("http-pipeline.json"),&manifest_bytes).map_err(|e|e.to_string())?;

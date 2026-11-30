@@ -28,8 +28,10 @@ def main():
           "catalog":[stage("join",1000),stage("right",100),stage("root",2),stage("left",10)],
           "http_pipeline":{"cases":[{"request":{"amount":3},"response":{"units":1120,"result":1120}},
               {"request":{"amount":2},"response":{"units":1254,"result":1254}}]},"destination":str(dest)}
+        if len(sys.argv)>3:
+            data["repair_attempts"]=int(sys.argv[3])
         req.write_text(json.dumps(data),encoding="utf-8")
-        print("RUNNING real model",model,flush=True)
+        print("RUNNING real model",model,"repair_attempts",data.get("repair_attempts",0),flush=True)
         try:
             result=subprocess.run([str(exe),model,str(req)],capture_output=True,text=True,timeout=360)
             if result.returncode:
@@ -39,7 +41,7 @@ def main():
             assert p["runtime"]["http_pipeline"]["http_calls"]==8
             assert p["runtime"]["http_pipeline"]["max_wave_width"]==2
             assert p["runtime"]["live_interservice_integration_verified"] is True
-            print("PASS",json.dumps(p["runtime"]["http_pipeline"]),flush=True);return 0
+            print("PASS",json.dumps({"pipeline":p["runtime"]["http_pipeline"],"repair":p["runtime"].get("autonomous_repair")}),flush=True);return 0
         except subprocess.TimeoutExpired:
             print("TIMEOUT; acceptance unconfirmed",flush=True);return 1
 if __name__=="__main__":raise SystemExit(main())

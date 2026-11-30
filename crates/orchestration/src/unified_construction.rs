@@ -92,6 +92,7 @@ pub fn select_construction_stages(provider:&dyn CompositionModel,plan:&Architect
             .map(|(id,node)|(*id,*node)).collect::<Vec<_>>();
         if ready.is_empty(){return Err("construction graph has no eligible subsystem".into());}
         for (id,node) in ready{
+            provider.construction_scope(&format!("selection:{id}"));
             let eligible=catalog.iter().filter(|c|!used.contains(&c.id)).filter(|c|{
                 if let UnifiedBuild::Scalar{initial,upstream_inputs,..}=&c.build{
                     let Some(fields)=initial.as_object() else{return false;};
@@ -284,21 +285,27 @@ pub fn construct_verified_unified(provider:&dyn CompositionModel,requirement:&st
 /// Infer architecture and choose reviewed construction stages inside the same
 /// publication transaction. The catalog digest and selected IDs bind evidence.
 pub fn construct_verified_auto(provider:&dyn CompositionModel,requirement:&str,catalog:&[StageCandidate],destination:&Path)->Result<Value,String>{
-    construct_auto(provider,requirement,catalog,destination,None)
+    construct_auto(provider,requirement,catalog,destination,None,0)
 }
 
 /// Infer routes and mappings, then require independent end-to-end HTTP results
 /// before publishing the complete native construction bundle.
 pub fn construct_verified_http(provider:&dyn CompositionModel,requirement:&str,catalog:&[StageCandidate],oracle:&Value,destination:&Path)->Result<Value,String>{
-    construct_auto(provider,requirement,catalog,destination,Some(oracle))
+    construct_auto(provider,requirement,catalog,destination,Some(oracle),0)
 }
-fn construct_auto(provider:&dyn CompositionModel,requirement:&str,catalog:&[StageCandidate],destination:&Path,http:Option<&Value>)->Result<Value,String>{
+/// Repair only reviewed catalog proposals, with an immutable end-to-end oracle.
+pub fn construct_verified_repair(provider:&dyn CompositionModel,requirement:&str,catalog:&[StageCandidate],oracle:&Value,destination:&Path,limit:usize)->Result<Value,String>{
+    if !(1..=3).contains(&limit){return Err("repair limit must be 1-3".into());}
+    construct_auto(provider,requirement,catalog,destination,Some(oracle),limit)
+}
+fn construct_auto(provider:&dyn CompositionModel,requirement:&str,catalog:&[StageCandidate],destination:&Path,http:Option<&Value>,repair_limit:usize)->Result<Value,String>{
     validate_catalog(catalog)?;
     let mut acceptance=json!({"catalog":catalog.iter().map(|c|json!({"candidate_id":c.id,"acceptance":c.acceptance})).collect::<Vec<_>>()});
     if let Some(oracle)=http{acceptance["http_pipeline"]=oracle.clone();}
     let digest=format!("{:x}",Sha256::digest(serde_json::to_vec(catalog).map_err(|e|e.to_string())?));
     crate::native_construction::construct_native(provider,requirement,&acceptance,destination,
         "unified-auto","unified-model.json",|root,plan|{
+            let build=|provider:&dyn CompositionModel,root:&Path|{
             let (stages,assignments)=select_construction_stages(provider,plan,catalog)?;
             let (mut model,mut proof)=execute_stages(provider,root,plan,&stages,true)?;
             model["stage_assignments"]=json!(assignments);
@@ -314,6 +321,9 @@ fn construct_auto(provider:&dyn CompositionModel,requirement:&str,catalog:&[Stag
                 proof["live_interservice_integration_verified"]=json!(true);
             }
             Ok((model,proof))
+            };
+            if repair_limit>0{crate::construction_repair::run_repair(provider,root,repair_limit,build)}
+            else{build(provider,root)}
         })
 }
 
@@ -326,6 +336,7 @@ fn execute_stages(provider:&dyn CompositionModel,root:&Path,plan:&ArchitecturePl
             let mut adapters=BTreeMap::new();
             for i in order{
                 let s=&stages[i];
+                provider.construction_scope(&format!("stage:{}",s.subsystem));
                 let dir=root.join(&s.subsystem);
                 fs::create_dir(&dir).map_err(|e|e.to_string())?;
                 let (model,proof)=match &s.build{
@@ -560,6 +571,78 @@ mod live_tests{
             assert_eq!(proof["whole_architecture_verified"],false);
             assert!(dest.join("http-pipeline.py").is_file());
             assert!(dest.join("http-adapter-1.py").is_file());
+        });
+        fs::remove_dir_all(root).unwrap();
+        if let Err(e)=result{std::panic::resume_unwind(e);}
+    }
+    #[test]
+    #[ignore = "requires Windows and local Python"]
+    fn live_repair_revises_stage_and_http_mapping(){
+        struct RepairFixture;
+        impl CompositionModel for RepairFixture{
+            fn complete(&self,system:&str,input:&Value)->Result<String,String>{
+                let x=&input["input"];
+                assert!(!input.to_string().contains("expected_state"));
+                assert!(!input.to_string().contains("987654321"));
+                if system==SELECT_STAGE{
+                    return Ok(json!({"candidate_id":if x["subsystem"]=="inferred-producer"{"producer-builder"}else{"consumer-builder"}}).to_string());
+                }
+                if system==crate::http_pipeline::SELECT_ROUTE{
+                    let c=x["candidates"].as_array().unwrap().iter().find(|c|c["route"]["path"]=="/api/add_units").unwrap();
+                    return Ok(json!({"candidate_id":c["candidate_id"]}).to_string());
+                }
+                if system==crate::semantic_inference::SYSTEM{
+                    let candidates=x["candidates"].as_array().unwrap();
+                    let c=candidates.iter().find(|c|c["pairs"][0]["source"]["name"]=="units")
+                        .unwrap_or_else(||candidates.iter().find(|c|c["pairs"][0]["source"]["name"]=="result").unwrap());
+                    return Ok(json!({"candidate_id":c["candidate_id"]}).to_string());
+                }
+                if system.starts_with("Infer 2-8 scalar-state operations"){
+                    let mut reply:Value=serde_json::from_str(&Model.complete(system,input)?).unwrap();
+                    if x["requirement"].as_str().unwrap().contains("producer"){
+                        // Independent acceptance detects incorrect behavior.
+                        reply["operations"][0]["return_expression"]=json!("amount");
+                        if input.get("construction_repair").is_none(){
+                            reply["operations"][0]["updates"][0]["expression"]=json!("sub(units,amount)");
+                        }
+                    }
+                    return Ok(reply.to_string());
+                }
+                Ok(json!({"capabilities":[
+                    {"id":"producer","description":"Produce incoming quantity","search_queries":["counter"],"depends_on":[]},
+                    {"id":"consumer","description":"Accumulate producer result","search_queries":["counter"],"depends_on":["producer"]}],"glue":"Forward producer result, not cumulative units"}).to_string())
+            }
+        }
+        let root=std::env::temp_dir().join(format!("composer-live-repair-{}",std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let result=std::panic::catch_unwind(||{
+            let make=|id:&str,n:i64,producer:bool|StageCandidate{id:id.into(),description:id.into(),
+                build:UnifiedBuild::Scalar{requirement:if producer{
+                    "Build a producer with integer units, add_units to increase units by amount and return amount, and read_units to read units.".into()
+                }else{"Build a consumer with integer units, add_units to increase units by amount and return the new total, and read_units to read units.".into()},
+                initial:json!({"units":n}),upstream_inputs:vec![]},
+                acceptance:json!({"cases":[{"path":"/api/read_units","request":{},"status":200,"response":{"units":n,"result":n}},
+                    {"path":"/api/add_units","request":{"amount":3},"status":200,"response":{"units":n+3,"result":if producer{3}else{n+3}}}],
+                    "restart_cases":[{"path":"/api/read_units","request":{},"status":200,"response":{"units":n+3,"result":n+3}}],
+                    "expected_state":{"units":n+3}})};
+            let catalog=vec![make("producer-builder",2,true),make("consumer-builder",10,false)];
+            let oracle=json!({"cases":[{"request":{"amount":3},"response":{"units":13,"result":13}},
+                {"request":{"amount":2},"response":{"units":15,"result":15}}]});
+            let dest=root.join("result");
+            let proof=construct_verified_repair(&RepairFixture,"Build a producer and consumer application.",&catalog,&oracle,&dest,2).unwrap();
+            let history=&proof["runtime"]["autonomous_repair"]["history"];
+            assert_eq!(proof["runtime"]["autonomous_repair"]["attempts"],3);
+            assert_eq!(history[0]["failure_class"],"stage_contract_rejected");
+            assert_eq!(history[1]["failure_class"],"integration_contract_rejected");
+            assert_eq!(proof["runtime"]["http_pipeline"]["routes"][1]["mapping"][0]["source"],"result");
+            assert_eq!(proof["runtime"]["http_pipeline"]["http_calls"],4);
+            assert_eq!(fs::read_dir(&root).unwrap().count(),1);
+            assert!(!dest.join("repair-attempt-0").exists());
+            let mut bad=oracle.clone();bad["cases"][1]["response"]["units"]=json!(987654321);
+            let bad_dest=root.join("bad");
+            assert!(construct_verified_repair(&RepairFixture,"Build a producer and consumer application.",&catalog,&bad,&bad_dest,1).is_err());
+            assert!(!bad_dest.exists());
+            assert_eq!(fs::read_dir(&root).unwrap().count(),1);
         });
         fs::remove_dir_all(root).unwrap();
         if let Err(e)=result{std::panic::resume_unwind(e);}

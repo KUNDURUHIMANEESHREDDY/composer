@@ -27,6 +27,7 @@ const FULLSTACK_OPERATION: &str = "Implement only the named operation from the u
 const FULLSTACK_TYPED_OPERATION: &str = "Implement the named operation using the supplied fixed argument names and shared state types. Return result_type (integer, boolean, text), updates (array of field and value), and value_returned. Each update value is the complete new state, never a delta. All expressions use the pre-update state and fixed argument names. Use field identifiers, literals, or function notation add(a,b), sub(a,b), mul(a,b), eq(a,b), gt(a,b), ge(a,b), and(a,b), or(a,b), not(a), if(condition,yes,no). No infix operators, no extra arguments, no code. Read-only operations have no updates. If required_effect is provided, it is a constraint derived from the user's explicit request; use its complete state value and returned value without changing the operator. Return the requested result.";
 
 pub trait CompositionModel {
+    fn construction_scope(&self, _scope: &str) {}
     fn complete(&self, system: &str, input: &Value) -> Result<String, String>;
 }
 
