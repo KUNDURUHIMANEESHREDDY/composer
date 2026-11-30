@@ -24,7 +24,7 @@ pub fn construct_verified_relational(
         destination,
         "relational",
         "relational-model.json",
-        |stage| {
+        |stage, _architecture| {
             let inferred = draft_inferred_relational(provider, requirement)?;
             let contract = RelationalBuildContract {
                 model: inferred.model,
@@ -53,7 +53,7 @@ pub fn construct_verified_fullstack(
         destination,
         "scalar",
         "scalar-model.json",
-        |stage| {
+        |stage, _architecture| {
             let inferred = crate::draft_inferred_fullstack(provider, requirement, initial)?;
             let proof = super::fullstack_publication::stage_verified_fullstack(
                 stage,
@@ -84,7 +84,7 @@ pub fn construct_verified_upstream(
         destination,
         "reviewed-upstream",
         "upstream-model.json",
-        |stage| {
+        |stage, _architecture| {
             let proof = crate::reviewed_construction::stage_reviewed_construction(
                 provider, request, acceptance, stage,
             )?;
@@ -96,14 +96,14 @@ pub fn construct_verified_upstream(
     )
 }
 
-fn construct_native(
+pub(crate) fn construct_native(
     provider: &dyn CompositionModel,
     requirement: &str,
     acceptance: &Value,
     destination: &Path,
     kind: &str,
     model_file: &str,
-    build: impl FnOnce(&Path) -> Result<(Value, Value), String>,
+    build: impl FnOnce(&Path, &composer_core::ArchitecturePlan) -> Result<(Value, Value), String>,
 ) -> Result<Value, String> {
     if !cfg!(windows) {
         return Err("Windows no-replacement directory publication required".into());
@@ -140,7 +140,7 @@ fn construct_native(
     ));
     fs::create_dir(&stage).map_err(|e| e.to_string())?;
     let result = (|| {
-        let (model, proof) = build(&stage)?;
+        let (model, proof) = build(&stage, &architecture)?;
         let plan_bytes = serde_json::to_vec_pretty(&architecture).map_err(|e| e.to_string())?;
         let model_bytes = serde_json::to_vec_pretty(&model).map_err(|e| e.to_string())?;
         let unresolved = architecture

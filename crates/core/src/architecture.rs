@@ -8,6 +8,7 @@ use crate::{
 };
 
 const MAX_REQUIREMENT_CHARS: usize = 4_000;
+pub const MAX_INFERRED_CAPABILITIES: usize = 128;
 const MAX_FAILURES: usize = 64;
 const MAX_EVIDENCE_CHARS: usize = 4_000;
 
@@ -1170,8 +1171,8 @@ pub fn compile_inferred_architecture(
 ) -> Result<ArchitecturePlan, ArchitectureError> {
     let mut plan = compile_architecture(requirement)?;
     let invalid = |reason: &str| ArchitectureError::InvalidPlan(reason.into());
-    if !(1..=32).contains(&inferred.len()) {
-        return Err(invalid("inferred capability count must be 1-32"));
+    if !(1..=MAX_INFERRED_CAPABILITIES).contains(&inferred.len()) {
+        return Err(ArchitectureError::InvalidPlan(format!("inferred capability count must be 1-{MAX_INFERRED_CAPABILITIES}")));
     }
     let mut ids = BTreeSet::new();
     for s in inferred {
@@ -1185,7 +1186,7 @@ pub fn compile_inferred_architecture(
             || s.purpose.len() > 2000
             || s.title.chars().any(char::is_control)
             || s.purpose.chars().any(char::is_control)
-            || s.depends_on.len() > 32
+            || s.depends_on.len() >= MAX_INFERRED_CAPABILITIES
         {
             return Err(invalid("invalid inferred capability"));
         }
@@ -1302,6 +1303,30 @@ mod inferred_architecture_tests {
         d.dependencies.push(d.dependencies[0].clone());
         assert!(bad.validate().is_err());
     }
+    #[test]
+    fn large_inferred_graph_preserves_fan_in_and_policy_gates() {
+        let mut nodes = (0..MAX_INFERRED_CAPABILITIES-1)
+            .map(|i| node(&format!("inferred-source-{i}"), &[]))
+            .collect::<Vec<_>>();
+        let mut join = node("inferred-join", &[]);
+        join.depends_on = nodes.iter().map(|n| n.id.clone()).collect();
+        nodes.push(join);
+        let plan = compile_inferred_architecture("Build a processing system", &nodes).unwrap();
+        let lookup = |id: &str| plan.decisions.iter().find(|d| d.id == id).unwrap();
+        let join = lookup("inferred-join-acceptance");
+        assert!(join.dependencies.contains(&"security-acceptance".into()));
+        for i in 0..MAX_INFERRED_CAPABILITIES-1 {
+            assert!(join.dependencies.contains(&format!("inferred-source-{i}-acceptance")));
+        }
+        assert!(lookup("testing-acceptance").dependencies.contains(&join.id));
+        plan.validate().unwrap();
+        nodes.push(node("inferred-over-budget", &[]));
+        assert!(compile_inferred_architecture("Build a processing system", &nodes).is_err());
+        nodes.pop();
+        nodes[0].depends_on.push("inferred-join".into());
+        assert!(compile_inferred_architecture("Build a processing system", &nodes).is_err());
+    }
+
     #[test]
     fn inferred_architecture_rejects_cycles_and_policy_namespace_collision() {
         for nodes in [

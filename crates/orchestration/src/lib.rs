@@ -93,7 +93,7 @@ pub use semantic_polyglot::{SemanticAdapterEdge, InferredSemanticAdapterEdge, co
 pub use relational::draft_postgres_relational_application;
 
 mod semantic_inference;
-pub use semantic_inference::{DescribedField, SemanticMappingDraft, infer_semantic_fields};
+pub use semantic_inference::{DescribedField, SemanticMappingDraft, infer_semantic_fields, infer_semantic_projection};
 
 mod distributed_relational_publication;
 pub use distributed_relational_publication::{DistributedRelationalBuild,DistributedRelationalParticipant};
@@ -116,3 +116,7 @@ pub use native_construction::construct_verified_fullstack;
 mod reviewed_construction;
 pub use reviewed_construction::ReviewedConstruction;
 pub use native_construction::construct_verified_upstream;
+
+mod http_pipeline;
+mod unified_construction;
+pub use unified_construction::{UnifiedStage, UnifiedBuild, UpstreamStateInput, StageCandidate, construct_verified_unified, construct_verified_auto, construct_verified_http, select_construction_stages};

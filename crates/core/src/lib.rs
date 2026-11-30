@@ -8,7 +8,7 @@ pub use architecture::{
     ArchitecturePlan, ArchitectureRepair, ArchitectureRisk, ArchitectureStatus,
     ArchitectureSummary, DecisionCategory, DecisionRisk, DecisionStatus, ExecutionWave,
     FailureClass, FailureObservation, RegenerationCorrection, RegenerationProposal, RepairAction,
-    RepairStrategy, SubsystemPlan, compile_architecture, compile_inferred_architecture,
+    RepairStrategy, SubsystemPlan, MAX_INFERRED_CAPABILITIES, compile_architecture, compile_inferred_architecture,
     executable_regeneration, regenerate_architecture, repair_architecture,
 };
 pub use specification::{
