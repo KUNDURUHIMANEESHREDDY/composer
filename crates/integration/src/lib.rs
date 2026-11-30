@@ -79,3 +79,12 @@ pub use verify::{CapsuleVerification, VerificationError, VerifiedCapsule, verify
 pub use wire::{RustWiringError, RustWiringOptions, RustWiringResult, wire_rust_module};
 
 pub use glue::{GlueApi, GlueContract, GlueExpr, GlueOptions, GlueType, render_glue, verify_glue};
+
+mod api_bindings;
+pub use api_bindings::{
+    ApiBindings, ApiEndpoint, ApiMethod, ApiScalar, append_list_binding, compile_api_bindings,
+};
+mod json_adapter;
+pub use json_adapter::{JsonAdapterField, compile_json_adapter};
+mod native_abi;
+pub use native_abi::{NativeAbiDraft, NativeAbiSpec, compile_native_abi};

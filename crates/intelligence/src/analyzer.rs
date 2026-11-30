@@ -401,6 +401,11 @@ fn import_candidates(
             rust_candidates(root, source_file, target, inline_modules, source_files)
         }
         SourceLanguage::Go => go_candidates(target, go_modules, source_files),
+        SourceLanguage::C | SourceLanguage::Cpp => {
+            let path = Path::new(target);
+            if path.is_absolute() || target.contains('\\') { Vec::new() }
+            else { vec![source_file.parent().unwrap_or_else(|| Path::new("")).join(path)] }
+        },
     }
 }
 

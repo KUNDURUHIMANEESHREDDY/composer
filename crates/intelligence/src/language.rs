@@ -12,6 +12,8 @@ pub enum SourceLanguage {
     TypeScript,
     Tsx,
     Go,
+    C,
+    Cpp,
 }
 
 impl SourceLanguage {
@@ -24,6 +26,8 @@ impl SourceLanguage {
             "ts" | "mts" | "cts" => Some(Self::TypeScript),
             "tsx" => Some(Self::Tsx),
             "go" => Some(Self::Go),
+            "c" | "h" => Some(Self::C),
+            "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => Some(Self::Cpp),
             _ => None,
         }
     }
@@ -36,6 +40,8 @@ impl SourceLanguage {
             Self::TypeScript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
             Self::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
             Self::Go => tree_sitter_go::LANGUAGE.into(),
+            Self::C => tree_sitter_c::LANGUAGE.into(),
+            Self::Cpp => tree_sitter_cpp::LANGUAGE.into(),
         }
     }
 }

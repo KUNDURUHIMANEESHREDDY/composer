@@ -287,6 +287,7 @@ fn relevant_manifest_paths(
         "pyproject.toml",
         "requirements.txt",
         "go.mod",
+        "composer-native.txt",
         "pom.xml",
         "build.gradle",
         "build.gradle.kts",

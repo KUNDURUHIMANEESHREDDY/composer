@@ -159,6 +159,7 @@ pub enum PolyglotError {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum RuntimeFamily {
+    Native,
     Rust,
     Python,
     Node,
@@ -1891,12 +1892,115 @@ fn validate_options(options: &PolyglotOptions) -> Result<(), PolyglotError> {
     Ok(())
 }
 
+// Explicit opt-in to derive a build plan from all reviewed same-language
+// translation units. The marker is not a file, and is never executed.
+fn native_auto_entry(language: SourceLanguage, path: &Path) -> bool {
+    matches!(language, SourceLanguage::C | SourceLanguage::Cpp)
+        && path == Path::new("composer-native-auto")
+}
+
+fn native_auto_units(
+    verified: &crate::VerifiedCapsule,
+    language: SourceLanguage,
+) -> Result<Vec<String>, PolyglotError> {
+    let mut units = Vec::new();
+    for file in &verified.manifest.files {
+        if file.file_kind != "source" {
+            continue;
+        }
+        let Some(path) = file.source_path.as_deref() else {
+            continue;
+        };
+        let ext = path.extension().and_then(|x| x.to_str());
+        if match language {
+            SourceLanguage::C => ext == Some("c"),
+            SourceLanguage::Cpp => matches!(ext, Some("cpp" | "cc" | "cxx")),
+            _ => false,
+        } {
+            units.push(
+                path.to_str()
+                    .ok_or_else(|| PolyglotError::InvalidOutput("non-UTF8 native path".into()))?
+                    .replace('\\', "/"),
+            );
+        }
+    }
+    units.sort();
+    native_manifest_units(&(units.join("\n") + "\n"), language)
+}
+
+fn native_manifest_entry(language: SourceLanguage, path: &Path) -> bool {
+    matches!(language, SourceLanguage::C | SourceLanguage::Cpp)
+        && path
+            .file_name()
+            .is_some_and(|name| name == "composer-native.txt")
+}
+
+// The manifest is data, not a build script. All paths are exact, reviewed
+// capsule source files. No compiler flags, response files or arbitrary libraries.
+fn native_manifest_units(
+    text: &str,
+    language: SourceLanguage,
+) -> Result<Vec<String>, PolyglotError> {
+    let bad = || PolyglotError::InvalidOutput("invalid native build manifest".into());
+    if text.len() > 4096 || !text.ends_with('\n') || text.contains('\r') {
+        return Err(bad());
+    }
+    let mut units = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut math = false;
+    for line in text.lines() {
+        if line == "lib:m" {
+            if math {
+                return Err(bad());
+            }
+            math = true;
+            continue;
+        }
+        if line.is_empty()
+            || line.len() > 200
+            || !line
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"/_.-".contains(&b))
+            || line
+                .split('/')
+                .any(|p| p.is_empty() || p == "." || p == ".." || p.starts_with('-'))
+            || !seen.insert(line.to_ascii_lowercase())
+        {
+            return Err(bad());
+        }
+        let ext = Path::new(line).extension().and_then(|x| x.to_str());
+        if !match language {
+            SourceLanguage::C => ext == Some("c"),
+            SourceLanguage::Cpp => matches!(ext, Some("cpp" | "cc" | "cxx")),
+            _ => false,
+        } {
+            return Err(bad());
+        }
+        units.push(line.to_owned());
+    }
+    if units.is_empty() || units.len() > 16 {
+        return Err(bad());
+    }
+    Ok(units)
+}
+
 fn validate_component(
     component: &PolyglotComponent,
     verified: &crate::VerifiedCapsule,
 ) -> Result<(), PolyglotError> {
     validate_entrypoint_shape(component.language, &component.entrypoint)?;
-    let expected_kind = if component.language == SourceLanguage::Rust {
+    if native_auto_entry(component.language, &component.entrypoint) {
+        native_auto_units(verified, component.language)?;
+        return Ok(());
+    }
+    let expected_kind = if component.language == SourceLanguage::Rust
+        || native_manifest_entry(component.language, &component.entrypoint)
+        || (component.language == SourceLanguage::Go
+            && component
+                .entrypoint
+                .file_name()
+                .is_some_and(|n| n == "go.mod"))
+    {
         "dependency_manifest"
     } else {
         "source"
@@ -1921,6 +2025,20 @@ fn validate_component(
             component.entrypoint.clone(),
         ));
     }
+    if native_manifest_entry(component.language, &component.entrypoint) {
+        let text = fs::read_to_string(&path)?;
+        for unit in native_manifest_units(&text, component.language)? {
+            if !verified.manifest.files.iter().any(|file| {
+                file.file_kind == "source"
+                    && file
+                        .source_path
+                        .as_deref()
+                        .is_some_and(|p| p.to_string_lossy().replace('\\', "/") == unit)
+            }) {
+                return Err(PolyglotError::EntrypointNotVerified(PathBuf::from(unit)));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1941,18 +2059,25 @@ fn validate_entrypoint_shape(language: SourceLanguage, path: &Path) -> Result<()
         .extension()
         .and_then(|value| value.to_str())
         .map(str::to_ascii_lowercase);
-    let valid = match language {
-        SourceLanguage::Rust => path.file_name().is_some_and(|name| name == "Cargo.toml"),
-        SourceLanguage::Python => extension.as_deref() == Some("py"),
-        SourceLanguage::JavaScript => {
-            matches!(extension.as_deref(), Some("js" | "mjs" | "cjs"))
-        }
-        SourceLanguage::TypeScript => {
-            matches!(extension.as_deref(), Some("ts" | "mts" | "cts"))
-        }
-        SourceLanguage::Tsx => false,
-        SourceLanguage::Go => extension.as_deref() == Some("go"),
-    };
+    let valid = native_auto_entry(language, path)
+        || native_manifest_entry(language, path)
+        || match language {
+            SourceLanguage::Rust => path.file_name().is_some_and(|name| name == "Cargo.toml"),
+            SourceLanguage::Python => extension.as_deref() == Some("py"),
+            SourceLanguage::JavaScript => {
+                matches!(extension.as_deref(), Some("js" | "mjs" | "cjs"))
+            }
+            SourceLanguage::TypeScript => {
+                matches!(extension.as_deref(), Some("ts" | "mts" | "cts"))
+            }
+            SourceLanguage::Tsx => false,
+            SourceLanguage::C => extension.as_deref() == Some("c"),
+            SourceLanguage::Cpp => matches!(extension.as_deref(), Some("cpp" | "cc" | "cxx")),
+            SourceLanguage::Go => {
+                extension.as_deref() == Some("go")
+                    || path.file_name().is_some_and(|name| name == "go.mod")
+            }
+        };
     if !valid {
         return Err(PolyglotError::InvalidEntrypoint {
             language,
@@ -1965,6 +2090,7 @@ fn validate_entrypoint_shape(language: SourceLanguage, path: &Path) -> Result<()
 fn runtime_family(language: SourceLanguage) -> RuntimeFamily {
     match language {
         SourceLanguage::Rust => RuntimeFamily::Rust,
+        SourceLanguage::C | SourceLanguage::Cpp => RuntimeFamily::Native,
         SourceLanguage::Python => RuntimeFamily::Python,
         SourceLanguage::JavaScript | SourceLanguage::TypeScript | SourceLanguage::Tsx => {
             RuntimeFamily::Node
@@ -2192,6 +2318,25 @@ fn execute_component_in_mode(
     let name = format!("composer-polyglot-{}", Uuid::new_v4().simple());
     let mut command = Command::new("docker");
     command.args(["run", "--rm", "--pull=never", "--name", &name]);
+    if native_auto_entry(component.language, &component.entrypoint) {
+        let staged = verify_capsule(
+            &runtime_root
+                .parent()
+                .ok_or_else(|| PolyglotError::InvalidOutput("missing runtime parent".into()))?
+                .join("capsule"),
+        )?;
+        let original = verify_capsule(&component.capsule_root)?;
+        if staged.verification.manifest_sha256 != original.verification.manifest_sha256 {
+            return Err(PolyglotError::InvalidOutput(
+                "native staged capsule differs from reviewed source".into(),
+            ));
+        }
+        let units = native_auto_units(&staged, component.language)?;
+        command.args([
+            "--env",
+            &format!("COMPOSER_NATIVE_UNITS={}", units.join(" ")),
+        ]);
+    }
     if let Some((_, coordinator, index)) = session {
         if let Some(database) = coordinator.postgres {
             command.args([
@@ -2470,6 +2615,12 @@ fn dispatch_service_requests(
 
 fn runtime_script(language: SourceLanguage) -> &'static str {
     match language {
+        SourceLanguage::C => {
+            r#"set -eu; set --; math=0; case "$COMPOSER_ENTRYPOINT" in composer-native-auto) set -f; for unit in $COMPOSER_NATIVE_UNITS; do set -- "$@" "/input/$unit"; done; math=1;; composer-native.txt|*/composer-native.txt) while IFS= read -r unit; do case "$unit" in lib:m) math=1;; *) set -- "$@" "/input/$unit";; esac; done < "/input/$COMPOSER_ENTRYPOINT";; *) set -- "/input/$COMPOSER_ENTRYPOINT";; esac; if [ "$math" = 1 ]; then set -- "$@" -lm; fi; gcc -std=c17 -O0 -Wall -Wextra -o /tmp/component "$@" 2> /case/stderr.log; /tmp/component < /request/input.json > /case/output.json 2>> /case/stderr.log"#
+        }
+        SourceLanguage::Cpp => {
+            r#"set -eu; set --; math=0; case "$COMPOSER_ENTRYPOINT" in composer-native-auto) set -f; for unit in $COMPOSER_NATIVE_UNITS; do set -- "$@" "/input/$unit"; done; math=1;; composer-native.txt|*/composer-native.txt) while IFS= read -r unit; do case "$unit" in lib:m) math=1;; *) set -- "$@" "/input/$unit";; esac; done < "/input/$COMPOSER_ENTRYPOINT";; *) set -- "/input/$COMPOSER_ENTRYPOINT";; esac; if [ "$math" = 1 ]; then set -- "$@" -lm; fi; g++ -std=c++17 -O0 -Wall -Wextra -o /tmp/component "$@" 2> /case/stderr.log; /tmp/component < /request/input.json > /case/output.json 2>> /case/stderr.log"#
+        }
         SourceLanguage::Rust => {
             r#"set -eu; mkdir -p /tmp/work; cp -R /input/. /tmp/work/; CARGO_HOME=/tmp/cargo CARGO_TARGET_DIR=/tmp/target cargo run --offline --quiet --manifest-path "/tmp/work/$COMPOSER_ENTRYPOINT" < /request/input.json > /case/output.json 2> /case/stderr.log"#
         }
@@ -2486,7 +2637,7 @@ fn runtime_script(language: SourceLanguage) -> &'static str {
             r#"echo "TSX requires an explicit reviewed transpilation boundary" > /case/stderr.log; exit 78"#
         }
         SourceLanguage::Go => {
-            r#"set -eu; GOCACHE=/tmp/go-build GOPATH=/tmp/go go run "/input/$COMPOSER_ENTRYPOINT" < /request/input.json > /case/output.json 2> /case/stderr.log"#
+            r#"set -eu; export GOCACHE=/tmp/go-build GOPATH=/tmp/go GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local GOWORK=off CGO_ENABLED=0; case "$COMPOSER_ENTRYPOINT" in go.mod|*/go.mod) cd "/input/$(dirname "$COMPOSER_ENTRYPOINT")"; GOFLAGS=-mod=readonly go run . < /request/input.json > /case/output.json 2> /case/stderr.log ;; *) go run "/input/$COMPOSER_ENTRYPOINT" < /request/input.json > /case/output.json 2> /case/stderr.log ;; esac"#
         }
     }
 }
@@ -3030,6 +3181,8 @@ print('same-network positive control passed; cross-network TCP blocked; no IPv4 
             validate_entrypoint_shape(SourceLanguage::TypeScript, Path::new("main.ts")).is_ok()
         );
         assert!(validate_entrypoint_shape(SourceLanguage::Go, Path::new("main.go")).is_ok());
+        assert!(validate_entrypoint_shape(SourceLanguage::Go, Path::new("nested/go.mod")).is_ok());
+        assert!(validate_entrypoint_shape(SourceLanguage::Go, Path::new("../go.mod")).is_err());
         assert!(validate_entrypoint_shape(SourceLanguage::Rust, Path::new("Cargo.toml")).is_ok());
         assert!(validate_entrypoint_shape(SourceLanguage::Python, Path::new("types.pyi")).is_err());
         assert!(
@@ -3299,3 +3452,19 @@ process.stdout.write(JSON.stringify({ value: increment(request.value) }));
         let _ = fs::remove_dir_all(workspace);
     }
 }
+
+#[cfg(test)]
+#[path = "polyglot_go_module_tests.rs"]
+mod go_module_tests;
+
+#[cfg(test)]
+#[path = "polyglot_native_tests.rs"]
+mod native_tests;
+
+#[cfg(test)]
+#[path = "polyglot_native_multifile_tests.rs"]
+mod native_multifile_tests;
+
+#[cfg(test)]
+#[path = "polyglot_abi_tests.rs"]
+mod abi_tests;

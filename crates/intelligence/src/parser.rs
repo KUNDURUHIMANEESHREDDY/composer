@@ -147,7 +147,12 @@ fn symbol_for_node(
     parent_symbol_id: Option<&str>,
 ) -> Option<Symbol> {
     let kind = symbol_kind(node, language, parent_symbol_id.is_some(), source)?;
-    let name_node = if language == SourceLanguage::Go && node.kind() == "type_spec" {
+    let name_node = if matches!(language, SourceLanguage::C | SourceLanguage::Cpp)
+        && node.kind() == "function_definition" {
+        let mut name = node.child_by_field_name("declarator")?;
+        while let Some(inner) = name.child_by_field_name("declarator") { name = inner; }
+        Some(name)
+    } else if language == SourceLanguage::Go && node.kind() == "type_spec" {
         node.child_by_field_name("name")
     } else if language == SourceLanguage::Python && node.kind() == "assignment" {
         node.child_by_field_name("left")
@@ -243,6 +248,13 @@ fn symbol_kind(
             }
             _ => None,
         },
+        SourceLanguage::C | SourceLanguage::Cpp => match kind {
+            "function_definition" => Some(SymbolKind::Function),
+            "struct_specifier" => Some(SymbolKind::Struct),
+            "class_specifier" => Some(SymbolKind::Class),
+            "enum_specifier" => Some(SymbolKind::Enum),
+            _ => None,
+        },
         SourceLanguage::Go => match kind {
             "function_declaration" => Some(SymbolKind::Function),
             "method_declaration" => Some(SymbolKind::Method),
@@ -306,6 +318,7 @@ fn is_import_node(node: Node<'_>, language: SourceLanguage, source: &[u8]) -> bo
                     && node.child_by_field_name("source").is_some())
         }
         SourceLanguage::Go => node.kind() == "import_spec",
+        SourceLanguage::C | SourceLanguage::Cpp => node.kind() == "preproc_include",
     }
 }
 
@@ -368,6 +381,10 @@ fn import_targets(node: Node<'_>, language: SourceLanguage, source: &[u8]) -> Ve
                 .map(|value| unquote(&value))
                 .collect()
         }
+        SourceLanguage::C | SourceLanguage::Cpp => node.child_by_field_name("path")
+            .filter(|p| p.kind() == "string_literal")
+            .and_then(|p| source_text(p, source))
+            .map(unquote).into_iter().collect(),
         SourceLanguage::Go => find_string_literal(node, source)
             .into_iter()
             .map(|value| unquote(&value))
@@ -414,7 +431,9 @@ fn is_call_node(node: Node<'_>, language: SourceLanguage) -> bool {
         | SourceLanguage::JavaScript
         | SourceLanguage::TypeScript
         | SourceLanguage::Tsx
-        | SourceLanguage::Go => node.kind() == "call_expression",
+        | SourceLanguage::Go
+        | SourceLanguage::C
+        | SourceLanguage::Cpp => node.kind() == "call_expression",
     }
 }
 
