@@ -50,6 +50,8 @@ pub struct ContractContext {
     #[serde(default)]
     pub semantic_reranker: Option<PathBuf>,
     #[serde(default)]
+    pub semantic_compiler_filter: bool,
+    #[serde(default)]
     pub target_member: Option<String>,
     #[serde(default)]
     pub strict_git_cache: Option<PathBuf>,
@@ -150,6 +152,8 @@ pub fn derive_candidates(
         if !query_valid(&c.query)
             || !c.license_reviewed
             || (c.semantic_reranker.is_some() && c.semantic_model.is_none())
+            || (c.semantic_compiler_filter
+                && (c.semantic_model.is_none() || c.discovery_decision_id.is_some()))
             || !permits(&c.decision_id, EngineKind::ContractDrivenRust)
         {
             return Err("invalid contract context or missing license review".into());
@@ -205,6 +209,7 @@ pub fn derive_candidates(
                     .map(|p| real_path(p, true))
                     .transpose()?,
                 semantic_source_context: c.semantic_model.is_some(),
+                semantic_compiler_filter: c.semantic_compiler_filter,
                 target_member: c.target_member.clone(),
                 strict_git_cache: c
                     .strict_git_cache
@@ -286,6 +291,7 @@ mod tests {
                 license_reviewed: false,
                 semantic_model: None,
                 semantic_reranker: None,
+                semantic_compiler_filter: false,
                 target_member: None,
                 strict_git_cache: None,
             }],
@@ -303,6 +309,16 @@ mod tests {
                 ..
             }
         ));
+        context.contracts[0].semantic_compiler_filter = true;
+        assert!(derive_candidates(&plan, &context).is_err());
+        context.contracts[0].semantic_model = Some(root.clone());
+        assert!(matches!(
+            derive_candidates(&plan, &context).unwrap()[0].binding,
+            DecisionBinding::ContractDrivenRust { semantic_compiler_filter: true, strict_closure: true, .. }
+        ));
+        context.contracts[0].discovery_decision_id = Some("incompatible-source".into());
+        assert!(derive_candidates(&plan, &context).is_err());
+        context.contracts[0].discovery_decision_id = None;
         context.contracts[0].contract_test = "../inventory.json".into();
         assert!(derive_candidates(&plan, &context).is_err());
         fs::remove_dir_all(root).unwrap();

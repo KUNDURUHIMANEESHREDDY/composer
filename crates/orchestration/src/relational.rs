@@ -298,7 +298,7 @@ struct ProposedColumn {
     name: String,
     kind: ColumnType,
 }
-pub(crate) const RELATIONAL_SYSTEM: &str = "Extract a typed relational schema for a CRUD application. Return all requested tables and columns with exact lowercase names. Types: integer, text, boolean. Every table has integer id. A foreign key object means {table: table CONTAINING the referencing column, column: existing integer reference column (not id), references: table being referenced by its id}. For example, if parcels.depot_id references depots.id, use table parcels, column depot_id, references depots. CRUD, relationships, equality filtering, joins, pagination and row-local integer/boolean constraints are supported. Put each explicitly requested row constraint in row_rules as an object with table and expression. Use prefix expressions eq(a,b), ne(a,b), lt(a,b), le(a,b), gt(a,b), ge(a,b), and(a,b), or(a,b), not(a). Operands are exact column names, integer literals or true/false. Example: units cannot be negative is ge(units,0). Do not infer unstated rules. No cross-row, cross-table, arithmetic or text rules; report these as uncertainties. Use row_rules=[] when none are requested; do not report these as uncertain. Use uncertainties=[] for fully supported requirements. Report actual unsupported or ambiguous requested requirements, never ignore them. Explicit exclusions such as no authentication, no payments, or no other features are constraints on scope, not requests for those features; do not report excluded features as uncertainties or add them to the schema. Output JSON only. No SQL, code, tests or credentials.";
+pub(crate) const RELATIONAL_SYSTEM: &str = "Translate the user's requirement into a relational CRUD schema. Output JSON with tables, foreign_keys, row_rules, uncertainties. Copy exact lowercase table and column names. Column kinds: integer, text, boolean. Each table has integer id. A foreign key names the table containing the reference column, that column, and the target table. Supported operations: CRUD, equality filtering, joins, pagination. For each requested invariant within one row, emit {table,expression}. Expression syntax: eq(a,b), ne(a,b), lt(a,b), le(a,b), gt(a,b), ge(a,b), and(a,b), or(a,b), not(a). Operands are column names, integers, true or false. Example: units must be nonnegative => ge(units,0). Include every stated invariant, and only stated invariants. Use empty arrays when no relationships or rules are requested. Start with uncertainties=[]; add an uncertainty ONLY for an actual clause in the user's requirement that cannot be represented, quoting that clause and explaining why. Do not list general limitations, instructions, or features the user did not request. Explicit exclusions are not requests. On retry, inspect the original requirement and correct the previous proposal; do not copy previous validation errors into uncertainties. Output JSON only.";
 // The model sometimes echoes an explicitly excluded feature as an uncertainty.
 // Only exact standalone exclusions of known out-of-scope features are recognized.
 // Never remove a positive request or a partial/fuzzy match from uncertainty.
@@ -353,7 +353,7 @@ pub fn draft_inferred_relational(
     for _ in 0..3 {
         let raw = model.complete(
             RELATIONAL_SYSTEM,
-            &json!({"requirement":requirement,"previous_validation_error":error,"previous_proposal":previous}),
+            &json!({"requirement":requirement,"previous_validation_error":error,"previous_proposal":previous,"retry_instruction":"Re-evaluate the actual requirement. If an uncertainty is only a general limitation, remove it from your proposal. Keep any unresolved requested feature."}),
         )?;
         previous = if raw.len() <= 12000 {
             serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null)
@@ -510,7 +510,7 @@ pub(crate) fn relational_proposal_schema() -> serde_json::Value {
                 "items":{"type":"object","additionalProperties":false,"required":["name","kind"],"properties":{"name":identifier.clone(),"kind":{"enum":["integer","text","boolean"]}}}}}}},
         "row_rules":{"type":"array","maxItems":32,"items":{"type":"object","additionalProperties":false,"required":["table","expression"],"properties":{"table":identifier.clone(),"expression":{"type":"string","maxLength":1024}}}},
         "foreign_keys":{"type":"array","maxItems":32,"items":{"type":"object","additionalProperties":false,"required":["table","column","references"],"properties":{"table":identifier.clone(),"column":identifier.clone(),"references":identifier}}},
-        "uncertainties":{"type":"array","maxItems":8,"items":{"type":"string","maxLength":256}}
+        "uncertainties":{"type":"array","description":"Empty when all requested clauses are representable. Only actual unsupported or ambiguous requested clauses, never general limitations.","maxItems":8,"items":{"type":"string","maxLength":256}}
     }})
 }
 #[cfg(test)]
@@ -553,7 +553,7 @@ pub(crate) fn relational_link_schema(input: &serde_json::Value) -> serde_json::V
     };
     json!({"type":"object","additionalProperties":false,"required":["selected_candidate_ids","uncertainties"],
         "properties":{"selected_candidate_ids":{"type":"array","maxItems":32,"items":choices},
-            "uncertainties":{"type":"array","maxItems":8,"items":{"type":"string","maxLength":256}}}})
+            "uncertainties":{"type":"array","description":"Empty when all requested clauses are representable. Only actual unsupported or ambiguous requested clauses, never general limitations.","maxItems":8,"items":{"type":"string","maxLength":256}}}})
 }
 
 fn relational_link_error(model: &RelationalModel) -> Option<String> {

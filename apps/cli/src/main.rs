@@ -91,6 +91,40 @@ enum Command {
         #[arg(long)]
         execute: bool,
     },
+    /// Translate natural-language scalar-state application requirements into a typed draft.
+    DraftInferredFullstack {
+        requirement: String,
+        #[arg(long, value_parser = ["openai", "anthropic", "gemini", "ollama"])]
+        provider: String,
+        #[arg(long)]
+        model: String,
+        #[arg(long)]
+        initial: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Infer a new capability graph and select trusted bindings in one model-assisted workflow.
+    ComposeInferred {
+        requirement: String,
+        #[arg(long, value_parser = ["openai", "anthropic", "gemini", "ollama"])]
+        provider: String,
+        #[arg(long)]
+        model: String,
+        #[arg(long)]
+        catalog: Option<PathBuf>,
+        #[arg(long, conflicts_with = "catalog")]
+        context: Option<PathBuf>,
+        /// Opt in to sending model-generated search terms to public repository search.
+        #[arg(long)]
+        discover_public: bool,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long)]
+        execute: bool,
+        /// Local advisory history; all verification still executes afresh.
+        #[arg(long, requires = "execute")]
+        engineering_memory: Option<PathBuf>,
+    },
     /// Draft typed behavioral examples from a requirement. No execution or independent verification.
     DraftBehavioralContract {
         requirement: String,
@@ -212,6 +246,11 @@ enum Command {
     Architect {
         /// High-level application requirement, for example: "build a browser with an autonomous agent".
         requirement: String,
+        /// Optional model-inferred domain capabilities; no calibration examples.
+        #[arg(long, requires = "model", value_parser = ["openai", "anthropic", "gemini", "ollama"])]
+        provider: Option<String>,
+        #[arg(long, requires = "provider")]
+        model: Option<String>,
         /// New JSON architecture plan. Existing files are never overwritten.
         #[arg(long)]
         output: PathBuf,
@@ -427,6 +466,9 @@ enum Command {
         /// Compile reviewed candidates in isolation before semantic ranking (strict closure required).
         #[arg(long, requires = "semantic_model")]
         semantic_compiler_filter: bool,
+        /// Treat query as a component requirement and infer a search query using a local Ollama model.
+        #[arg(long, requires_all = ["semantic_compiler_filter", "license_reviewed"])]
+        infer_query_model: Option<String>,
         query: String,
         target: PathBuf,
         #[arg(long)]
@@ -1088,6 +1130,65 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             write_new_file(&output, &bytes)?;
             println!("Advisory plan imported; execution and verification not performed");
         }
+        Command::DraftInferredFullstack { requirement, provider, model, initial, output } => {
+            use composer_orchestration::{HttpCompositionModel, ModelProvider, draft_inferred_fullstack};
+            if output.exists() { return Err("inferred draft output already exists".into()); }
+            let provider = match provider.as_str() {
+                "openai" => ModelProvider::OpenAi,
+                "anthropic" => ModelProvider::Anthropic,
+                "gemini" => ModelProvider::Gemini,
+                "ollama" => ModelProvider::Ollama,
+                _ => return Err("invalid provider".into()),
+            };
+            let initial = serde_json::from_slice(&read_bounded_regular(&initial, 65536)?)?;
+            let result = draft_inferred_fullstack(&HttpCompositionModel { provider, model },
+                &requirement, &initial)?;
+            let bytes = serde_json::to_vec_pretty(&result)?;
+            if bytes.len() > 16 * 1024 * 1024 { return Err("draft exceeds 16 MiB".into()); }
+            write_new_file(&output, &bytes)?;
+            println!("Typed fullstack draft written; runtime verification required.");
+        }
+        Command::ComposeInferred {
+            requirement, provider, model, catalog, context, discover_public,
+            output, execute, engineering_memory,
+        } => {
+            use composer_orchestration::{BindingCandidate, BindingContext, HttpCompositionModel,
+                ModelProvider, compose_inferred_assisted};
+            if output.exists() {
+                return Err("inferred output already exists".into());
+            }
+            let provider = match provider.as_str() {
+                "openai" => ModelProvider::OpenAi,
+                "anthropic" => ModelProvider::Anthropic,
+                "gemini" => ModelProvider::Gemini,
+                "ollama" => ModelProvider::Ollama,
+                _ => return Err("invalid provider".into()),
+            };
+            let candidates: Vec<BindingCandidate> = match catalog {
+                Some(path) => serde_json::from_slice(&read_bounded_regular(&path, 8 * 1024 * 1024)?)?,
+                None => Vec::new(),
+            };
+            let context: Option<BindingContext> = match context {
+                Some(path) => Some(serde_json::from_slice(&read_bounded_regular(&path, 8 * 1024 * 1024)?)?),
+                None => None,
+            };
+            let result = compose_inferred_assisted(
+                &HttpCompositionModel { provider, model }, &requirement, &candidates,
+                context.as_ref(), discover_public, execute, &SchedulerOptions::default(),
+                engineering_memory.as_deref(),
+            )?;
+            let bytes = serde_json::to_vec_pretty(&result)?;
+            if bytes.len() > 16 * 1024 * 1024 {
+                return Err("inferred result exceeds 16 MiB".into());
+            }
+            write_new_file(&output, &bytes)?;
+            println!("Inferred result: unresolved decisions={}; execution requested={}",
+                result.unresolved_decisions.len(), execute);
+            if execute && !result.execution.as_ref().is_some_and(|e|
+                e.summary.dispatch_complete && e.summary.verification_complete) {
+                return Err("inferred composition incomplete; inspect execution ledger".into());
+            }
+        }
         Command::ComposeAssisted {
             requirement,
             blueprint,
@@ -1178,9 +1279,25 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
         }
         Command::Architect {
             requirement,
+            provider,
+            model,
             output,
         } => {
-            let plan = compile_architecture(&requirement)?;
+            let plan = match (provider, model) {
+                (Some(provider), Some(model)) => {
+                    use composer_orchestration::{HttpCompositionModel, ModelProvider, infer_architecture};
+                    let provider = match provider.as_str() {
+                        "openai" => ModelProvider::OpenAi,
+                        "anthropic" => ModelProvider::Anthropic,
+                        "gemini" => ModelProvider::Gemini,
+                        "ollama" => ModelProvider::Ollama,
+                        _ => return Err("invalid provider".into()),
+                    };
+                    infer_architecture(&HttpCompositionModel { provider, model }, &requirement)?
+                }
+                (None, None) => compile_architecture(&requirement)?,
+                _ => return Err("provider and model must be supplied together".into()),
+            };
             let bytes = serde_json::to_vec_pretty(&plan)?;
             if bytes.len() > 8 * 1024 * 1024 {
                 return Err("generated architecture plan exceeds 8 MiB".into());
@@ -1342,11 +1459,7 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             };
             let outcome = if let Some(path) = engineering_memory {
                 composer_orchestration::execute_architecture_with_memory(
-                    &plan,
-                    &manifest,
-                    &alternatives,
-                    &options,
-                    &path,
+                    &plan, &manifest, &alternatives, &options, &path,
                 )?
             } else {
                 execute_architecture_with_repair(&plan, &manifest, &alternatives, &options)?
@@ -1563,6 +1676,7 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             semantic_reranker,
             semantic_source_context,
             semantic_compiler_filter,
+            infer_query_model,
             query,
             target,
             inventory,
@@ -1576,6 +1690,18 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             no_default_features,
             license_reviewed,
         } => {
+            // Only the requirement is sent to the selected local model.
+            // Existing compiler and independent contract gates remain mandatory.
+            let inference = if let Some(model) = infer_query_model {
+                if !semantic_compiler_filter || !license_reviewed {
+                    return Err("inferred component requires compiler admission and reviewed sources".into());
+                }
+                Some(composer_orchestration::infer_reviewed_component_query(
+                    &composer_orchestration::HttpCompositionModel {
+                        provider: composer_orchestration::ModelProvider::Ollama, model,
+                    }, &query)?)
+            } else { None };
+            let query = inference.as_ref().map(|i| i.query.clone()).unwrap_or(query);
             let options = ContractDrivenOptions {
                 query,
                 target,
@@ -1603,7 +1729,14 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             } else {
                 compose_contract_driven(&options)?
             };
-            println!("{}", serde_json::to_string_pretty(&report)?);
+            if let Some(inferred) = inference {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                    "inferred": inferred, "component": &report,
+                    "application_verified": false
+                }))?);
+            } else {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            }
             if !report.completed {
                 return Err(
                     "no discovered reviewed candidate passed the independent contract".into(),
@@ -2003,6 +2136,7 @@ mod architecture_cli_tests {
             Command::Architect {
                 requirement,
                 output,
+                ..
             } => {
                 assert_eq!(requirement, "build a browser with an autonomous agent");
                 assert_eq!(output, PathBuf::from("architecture.json"));

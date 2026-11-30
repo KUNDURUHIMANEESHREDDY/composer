@@ -286,12 +286,11 @@ pub(crate) fn execute_binding_with_model(
             max_attempts,
         } => {
             let result = match model {
-                Some((model, requirement)) => {
-                    crate::glue::compose_glue_bounded(model, requirement, options, *max_attempts)
-                }
+                Some((model, requirement)) => crate::glue::compose_glue_bounded(
+                    model, requirement, options, *max_attempts,
+                ),
                 None => crate::compose_glue_search(options, *max_attempts),
-            }
-            .map_err(|error| EngineFailure::new(FailureClass::Contract, error))?;
+            }.map_err(|error| EngineFailure::new(FailureClass::Contract, error))?;
             if result["completed"] != true || result["verification"]["completed"] != true {
                 return Err(EngineFailure::new(
                     FailureClass::Contract,
@@ -352,6 +351,7 @@ pub(crate) fn execute_binding_with_model(
             semantic_model,
             semantic_reranker,
             semantic_source_context,
+            semantic_compiler_filter,
             target_member,
             strict_git_cache,
         } => {
@@ -373,7 +373,7 @@ pub(crate) fn execute_binding_with_model(
                 semantic_model: semantic_model.clone(),
                 semantic_reranker: semantic_reranker.clone(),
                 semantic_source_context: *semantic_source_context,
-                semantic_compiler_filter: false,
+                semantic_compiler_filter: *semantic_compiler_filter,
                 target_member: target_member.clone(),
                 strict_git_cache: strict_git_cache.clone(),
             };

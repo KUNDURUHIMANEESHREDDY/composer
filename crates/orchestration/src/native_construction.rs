@@ -1,0 +1,299 @@
+//! Native bounded construction entry point. An architecture plan is advisory;
+//! only the generated relational bundle is verified by its independent oracle.
+use crate::{
+    CompositionModel, RelationalBuildContract, draft_inferred_relational, infer_architecture,
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    path::{Component, Path},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+pub fn construct_verified_relational(
+    provider: &dyn CompositionModel,
+    requirement: &str,
+    acceptance: &Value,
+    destination: &Path,
+) -> Result<Value, String> {
+    construct_native(
+        provider,
+        requirement,
+        acceptance,
+        destination,
+        "relational",
+        "relational-model.json",
+        |stage| {
+            let inferred = draft_inferred_relational(provider, requirement)?;
+            let contract = RelationalBuildContract {
+                model: inferred.model,
+                acceptance: acceptance.clone(),
+            };
+            let proof = crate::relational_publication::stage_verified_relational(stage, &contract)?;
+            Ok((
+                serde_json::to_value(&contract.model).map_err(|e| e.to_string())?,
+                proof,
+            ))
+        },
+    )
+}
+
+pub fn construct_verified_fullstack(
+    provider: &dyn CompositionModel,
+    requirement: &str,
+    initial: &Value,
+    acceptance: &Value,
+    destination: &Path,
+) -> Result<Value, String> {
+    construct_native(
+        provider,
+        requirement,
+        acceptance,
+        destination,
+        "scalar",
+        "scalar-model.json",
+        |stage| {
+            let inferred = crate::draft_inferred_fullstack(provider, requirement, initial)?;
+            let proof = super::fullstack_publication::stage_verified_fullstack(
+                stage,
+                &inferred.draft,
+                acceptance,
+            )?;
+            Ok((
+                json!({"specification":inferred.specification,"initial":initial}),
+                proof,
+            ))
+        },
+    )
+}
+
+pub fn construct_verified_upstream(
+    provider: &dyn CompositionModel,
+    request: &crate::ReviewedConstruction,
+    acceptance: &Value,
+    destination: &Path,
+) -> Result<Value, String> {
+    if !request.license_reviewed {
+        return Err("reviewed inventory required".into());
+    }
+    construct_native(
+        provider,
+        &request.requirement,
+        acceptance,
+        destination,
+        "reviewed-upstream",
+        "upstream-model.json",
+        |stage| {
+            let proof = crate::reviewed_construction::stage_reviewed_construction(
+                provider, request, acceptance, stage,
+            )?;
+            Ok((
+                json!({"package":request.package,"outputs":request.outputs}),
+                proof,
+            ))
+        },
+    )
+}
+
+fn construct_native(
+    provider: &dyn CompositionModel,
+    requirement: &str,
+    acceptance: &Value,
+    destination: &Path,
+    kind: &str,
+    model_file: &str,
+    build: impl FnOnce(&Path) -> Result<(Value, Value), String>,
+) -> Result<Value, String> {
+    if !cfg!(windows) {
+        return Err("Windows no-replacement directory publication required".into());
+    }
+    if !destination.is_absolute()
+        || !matches!(
+            destination.components().next_back(),
+            Some(Component::Normal(_))
+        )
+    {
+        return Err("absolute new destination required".into());
+    }
+    let parent = destination
+        .parent()
+        .ok_or("missing destination parent")?
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let target = parent.join(destination.file_name().ok_or("missing destination name")?);
+    if fs::symlink_metadata(&target).is_ok() {
+        return Err("destination already exists".into());
+    }
+    let acceptance_bytes = serde_json::to_vec(acceptance).map_err(|e| e.to_string())?;
+    if acceptance_bytes.len() > 1024 * 1024 || !acceptance.is_object() {
+        return Err("invalid independent acceptance contract".into());
+    }
+    let architecture = infer_architecture(provider, requirement)?;
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let stage = parent.join(format!(
+        ".composer-construction-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir(&stage).map_err(|e| e.to_string())?;
+    let result = (|| {
+        let (model, proof) = build(&stage)?;
+        let plan_bytes = serde_json::to_vec_pretty(&architecture).map_err(|e| e.to_string())?;
+        let model_bytes = serde_json::to_vec_pretty(&model).map_err(|e| e.to_string())?;
+        let unresolved = architecture
+            .decisions
+            .iter()
+            .map(|d| d.id.as_str())
+            .collect::<Vec<_>>();
+        let evidence = json!({
+            "scope":"bounded application construction; native architecture plan remains advisory",
+            "requirement_sha256":format!("{:x}",Sha256::digest(requirement.as_bytes())),
+            "architecture_sha256":format!("{:x}",Sha256::digest(&plan_bytes)),
+            "model_sha256":format!("{:x}",Sha256::digest(&model_bytes)),
+            "independent_acceptance_sha256":format!("{:x}",Sha256::digest(&acceptance_bytes)),
+            "runtime":proof,
+            "architecture_decisions":architecture.decisions.len(),
+            "architecture_decisions_verified":0,
+            "unverified_architecture_decisions":unresolved,
+            "whole_architecture_verified":false,
+            "application_kind":kind,"application_bundle_verified":true,"relational_bundle_verified":kind=="relational",
+            "published":true
+        });
+        fs::write(stage.join("architecture-plan.json"), plan_bytes).map_err(|e| e.to_string())?;
+        fs::write(stage.join(model_file), model_bytes).map_err(|e| e.to_string())?;
+        fs::write(
+            stage.join("composer-construction-evidence.json"),
+            serde_json::to_vec_pretty(&evidence).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        if fs::symlink_metadata(&target).is_ok() {
+            return Err("destination appeared during construction".into());
+        }
+        fs::rename(&stage, &target).map_err(|e| e.to_string())?;
+        Ok(evidence)
+    })();
+    if stage.exists() {
+        fs::remove_dir_all(&stage).map_err(|e| e.to_string())?;
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Mock;
+    impl CompositionModel for Mock {
+        fn complete(&self, system: &str, input: &Value) -> Result<String, String> {
+            assert!(
+                input.get("acceptance").is_none()
+                    && input.get("expected_rows").is_none()
+                    && (input.get("requirement").is_some()
+                        || input.pointer("/input/requirement").is_some())
+            );
+            if system == crate::relational::RELATIONAL_SYSTEM {
+                return Ok(json!({"tables":[{"name":"notes","columns":[{"name":"id","kind":"integer"},{"name":"label","kind":"text"}]}],"foreign_keys":[],"row_rules":[],"uncertainties":[]}).to_string());
+            }
+            Ok(json!({"capabilities":[{"id":"notes","description":"Manage notes","search_queries":["note storage"],"depends_on":[]}],"glue":"Persist note records"}).to_string())
+        }
+    }
+    #[test]
+    #[ignore = "requires Windows and local Python"]
+    fn native_construction_gate_accepts_and_refuses() {
+        let root = std::env::temp_dir().join(format!(
+            "composer-native-construction-{}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
+        let contract = crate::relational_publication::tests::fixture();
+        let mut bad = contract.acceptance.clone();
+        bad["cases"][1]["response"]["label"] = json!("wrong");
+        let dest = root.join("result");
+        let result = (|| {
+            assert!(
+                construct_verified_relational(&Mock, "Build a notes CRUD application", &bad, &dest)
+                    .is_err()
+            );
+            assert!(!dest.exists());
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+            let proof = construct_verified_relational(
+                &Mock,
+                "Build a notes CRUD application",
+                &contract.acceptance,
+                &dest,
+            )
+            .unwrap();
+            assert_eq!(proof["runtime"]["runtime"]["http_cases_passed"], 4);
+            assert_eq!(proof["whole_architecture_verified"], false);
+            assert_eq!(proof["architecture_decisions_verified"], 0);
+            assert!(dest.join("architecture-plan.json").is_file());
+            assert!(dest.join("relational-application/server.py").is_file());
+            assert!(
+                construct_verified_relational(
+                    &Mock,
+                    "Build a notes CRUD application",
+                    &contract.acceptance,
+                    &dest
+                )
+                .is_err()
+            );
+        })();
+        fs::remove_dir_all(root).unwrap();
+        result
+    }
+}
+
+#[cfg(test)]
+mod scalar_tests {
+    use super::*;
+    struct ScalarModel;
+    impl CompositionModel for ScalarModel {
+        fn complete(&self, system: &str, input: &Value) -> Result<String, String> {
+            assert!(!input.to_string().contains("expected_state"));
+            if system.starts_with("Infer 2-8 scalar-state operations") {
+                return Ok(json!({"operations":[
+                    {"name":"add_units","arguments":[{"name":"amount","ty":"integer"}],"result_type":"integer","updates":[{"field":"units","expression":"add(units,amount)"}],"return_expression":"add(units,amount)"},
+                    {"name":"read_units","arguments":[],"result_type":"integer","updates":[],"return_expression":"units"}
+                ]}).to_string());
+            }
+            Ok(json!({"capabilities":[{"id":"inventory","description":"Maintain unit count","search_queries":["integer counter"],"depends_on":[]}],"glue":"Persist count"}).to_string())
+        }
+    }
+    #[test]
+    #[ignore = "requires Windows and local Python"]
+    fn native_scalar_construction_gate() {
+        let root =
+            std::env::temp_dir().join(format!("composer-native-scalar-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let result = (|| {
+            let initial = json!({"units":2});
+            let oracle = json!({"cases":[
+                {"path":"/api/read_units","request":{},"status":200,"response":{"units":2,"result":2}},
+                {"path":"/api/add_units","request":{"amount":3},"status":200,"response":{"units":5,"result":5}},
+                {"path":"/api/add_units","request":{"amount":true},"status":400,"response":{"error":"operation rejected"}}
+            ],"restart_cases":[{"path":"/api/read_units","request":{},"status":200,"response":{"units":5,"result":5}}],"expected_state":{"units":5}});
+            let req = "Build an inventory counter with integer units, add_units to increase it by amount, and read_units to read it.";
+            let dest = root.join("result");
+            let mut bad = oracle.clone();
+            bad["expected_state"]["units"] = json!(999);
+            assert!(
+                construct_verified_fullstack(&ScalarModel, req, &initial, &bad, &dest).is_err()
+            );
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+            let proof =
+                construct_verified_fullstack(&ScalarModel, req, &initial, &oracle, &dest).unwrap();
+            assert_eq!(proof["runtime"]["runtime"]["http_cases"], 4);
+            assert_eq!(proof["whole_architecture_verified"], false);
+            assert_eq!(proof["application_kind"], "scalar");
+            assert!(dest.join("scalar-application/server.py").is_file());
+            assert!(dest.join("architecture-plan.json").is_file());
+            assert!(
+                construct_verified_fullstack(&ScalarModel, req, &initial, &oracle, &dest).is_err()
+            );
+        })();
+        fs::remove_dir_all(root).unwrap();
+        result
+    }
+}

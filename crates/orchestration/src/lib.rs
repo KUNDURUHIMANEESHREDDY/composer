@@ -51,15 +51,16 @@ pub use model::{
 pub use scheduler::{
     ApplicationPipelineContract, AtomicArchitectureResult, BindingRequest, OrchestrationError,
     RegeneratedExecution, binding_requests, derive_discovery_repairs, execute_architecture,
-    execute_architecture_with_memory, execute_architecture_with_model,
-    execute_architecture_with_regeneration, execute_architecture_with_repair,
-    execute_atomic_architecture, execute_atomic_architecture_with_pipeline, route_family,
+    execute_architecture_with_memory, execute_architecture_with_model, execute_architecture_with_regeneration,
+    execute_architecture_with_repair, execute_atomic_architecture,
+    execute_atomic_architecture_with_pipeline, route_family,
 };
 
 pub use assisted::{
     AssistedComposition, BindingCandidate, BindingChoice, CompositionModel, HttpCompositionModel,
     IntentCapability, IntentProposal, ModelProvider, compose_assisted, compose_imported_assisted,
-    propose_architecture_regeneration,
+    compose_inferred_assisted, draft_inferred_fullstack, InferredFullstackDraft, infer_architecture, propose_architecture_regeneration,
+    InferredComponentQuery, infer_reviewed_component_query,
 };
 
 pub use context::{BindingContext, ContractContext, SourceContext, derive_candidates};
@@ -72,16 +73,46 @@ pub use core_import::{CorePlanImport, import_core_plan};
 pub use core_sources::{CoreSourceReport, acquire_core_sources, derive_core_source_candidates};
 
 pub use requirement_compile::{FullstackDraft, draft_fullstack_application};
+
 mod relational;
-pub use relational::{
-    ForeignKey, InferredRelationalDraft, RelationalEvolution, RelationalEvolutionPlan,
-    RelationalModel, compile_relational_evolution, draft_inferred_relational,
-    draft_postgres_relational_application, draft_relational_application,
-};
+pub use relational::{ForeignKey,RelationalModel,draft_relational_application};
+
+pub use relational::{InferredRelationalDraft,draft_inferred_relational};
+
+pub use relational::{RelationalEvolution,RelationalEvolutionPlan,compile_relational_evolution};
 
 mod relational_publication;
 pub use relational_publication::RelationalBuildContract;
+
+mod relational_transaction;
+pub use relational_transaction::{GeneratedRelationalParticipant,GeneratedRelationalTransaction,verify_generated_relational_transaction};
+
+mod semantic_polyglot;
+pub use semantic_polyglot::{SemanticAdapterEdge, InferredSemanticAdapterEdge, compose_semantic_polyglot, compose_inferred_semantic_polyglot};
+
+pub use relational::draft_postgres_relational_application;
+
+mod semantic_inference;
+pub use semantic_inference::{DescribedField, SemanticMappingDraft, infer_semantic_fields};
+
 mod distributed_relational_publication;
-pub use distributed_relational_publication::{
-    DistributedRelationalBuild, DistributedRelationalParticipant,
-};
+pub use distributed_relational_publication::{DistributedRelationalBuild,DistributedRelationalParticipant};
+
+mod inferred_batch;
+pub use inferred_batch::{InferredBatchSlot, infer_batch_plan, compose_inferred_batch};
+
+mod inferred_interfaces;
+pub use inferred_interfaces::{ComponentInterface, InterfaceDraft, infer_component_interfaces};
+
+mod interface_batch;
+pub use interface_batch::compose_interface_batch;
+
+mod native_construction;
+pub use native_construction::construct_verified_relational;
+
+mod fullstack_publication;
+pub use native_construction::construct_verified_fullstack;
+
+mod reviewed_construction;
+pub use reviewed_construction::ReviewedConstruction;
+pub use native_construction::construct_verified_upstream;

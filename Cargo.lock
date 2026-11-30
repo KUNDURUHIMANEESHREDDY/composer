@@ -235,6 +235,7 @@ dependencies = [
  "composer-orchestration",
  "composer-repository",
  "semver",
+ "serde",
  "serde_json",
  "tokio",
 ]

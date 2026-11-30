@@ -1,0 +1,243 @@
+//! Infer discovery queries for reviewed independent application contracts.
+use crate::{CompositionModel, infer_reviewed_component_query};
+use composer_integration::{ContractBatchOptions, ExternalDiscoveryOptions, ExternalDiscoveryResult, VerifiedRustError, discover_external_rust, compose_contract_batch_linked, reviewed_scalar_discovery_hints};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value,json};
+use std::{collections::BTreeSet,fs,path::PathBuf,time::{SystemTime,UNIX_EPOCH}};
+
+#[derive(Debug,Clone,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InferredBatchSlot {
+    pub requirement:String,
+    pub target_alias:String,
+    pub target_signature:String,
+    pub contract_test:PathBuf,
+    pub api_kind:String,
+    #[serde(default)]
+    pub disable_default_features:bool,
+}
+
+struct Scratch(PathBuf);
+impl Drop for Scratch {fn drop(&mut self){let _=fs::remove_dir_all(&self.0);}}
+
+// Anchor only an explicitly named operation, not an incidental input
+// format such as UTF-8 or a platform/version mentioned in the prose.
+fn explicit_identifier(requirement: &str) -> Option<String> {
+    let lower = requirement.to_ascii_lowercase();
+    let tokens = lower.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+        .filter(|s| !s.is_empty()).collect::<Vec<_>>();
+    let mut identifiers = BTreeSet::new();
+    let mut operation_anchors = BTreeSet::new();
+    for (index, token) in tokens.iter().enumerate() {
+        let Some((head, tail)) = token.split_once('-') else { continue; };
+        if (2..=24).contains(&head.len()) && head.bytes().all(|b| b.is_ascii_alphabetic())
+            && (1..=6).contains(&tail.len()) && tail.bytes().all(|b| b.is_ascii_digit()) {
+            let id=format!("{head}{tail}");
+            identifiers.insert(id.clone());
+            if tokens.get(index+1).is_some_and(|word| matches!(*word,
+                "algorithm" | "checksum" | "digest" | "hash" | "compression" | "cipher" | "protocol")) {
+                operation_anchors.insert(id);
+            }
+        }
+    }
+    // Multiple technical identifiers are not safe to disambiguate here.
+    if operation_anchors.len()==1 && identifiers.len()==1 {
+        operation_anchors.into_iter().next()
+    } else { None }
+}
+
+fn preserve_identifier(requirement:&str, inferred:&str)->(String,bool) {
+    let Some(anchor)=explicit_identifier(requirement) else {return (inferred.into(),false);};
+    // Retain the model's query if it already carries the exact identifier.
+    if inferred.split_whitespace().any(|word|word.replace("-","").eq_ignore_ascii_case(&anchor)) {
+        return (inferred.into(),false);
+    }
+    (anchor,true)
+}
+
+pub fn infer_batch_plan(model:&dyn CompositionModel,slots:&[InferredBatchSlot])->Result<Value,String>{
+    if !(2..=5).contains(&slots.len()){return Err("expected two to five reviewed application slots".into());}
+    let mut aliases=BTreeSet::new();
+    let mut tests=BTreeSet::new();
+    for s in slots {
+        if s.requirement.trim().is_empty()||s.requirement.len()>2048||
+            s.target_alias.is_empty()||s.target_alias.len()>64||
+            !s.target_alias.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')||
+            !aliases.insert(s.target_alias.to_ascii_lowercase())||
+            !tests.insert(s.contract_test.to_string_lossy().to_ascii_lowercase())||
+            s.target_signature.is_empty()||s.target_signature.len()>256||
+            !matches!(s.api_kind.as_str(),"scalar"|"trait"|"generic"){
+            return Err("invalid or duplicate reviewed slot".into());
+        }
+    }
+    let mut records=Vec::new();
+    let mut plan=Vec::new();
+    for s in slots {
+        // Only requirement prose reaches the model. Tests, pins, signatures
+        // and execution authority remain outside the prompt.
+        let inferred=infer_reviewed_component_query(model,&s.requirement)?;
+        let (query, identifier_guard_applied)=preserve_identifier(&s.requirement,&inferred.query);
+        plan.push(json!({"query":query,"target_alias":s.target_alias,
+            "target_signature":s.target_signature,"contract_test":s.contract_test,
+            "api_kind":s.api_kind,"disable_default_features":s.disable_default_features}));
+        records.push(json!({"alias":s.target_alias,"capability":inferred.capability,"query":query,"model_query":inferred.query,"identifier_guard_applied":identifier_guard_applied}));
+    }
+    Ok(json!({"plan":plan,"inference":records,"independently_verified":false}))
+}
+
+// Query recovery is bounded and advisory. Try the exact query first,
+// then remove leading language noise and shorten the remaining prefix.
+// Every accepted query still needs fresh discovery and reviewed contracts.
+fn discovery_queries(query: &str, identifier_guard: bool) -> Vec<String> {
+    let mut out = vec![query.to_owned()];
+    if identifier_guard { return out; }
+    let words = query.split_whitespace().collect::<Vec<_>>();
+    let words = words.iter().skip_while(|w| w.eq_ignore_ascii_case("rust") || w.eq_ignore_ascii_case("crate") || w.eq_ignore_ascii_case("library")).copied().collect::<Vec<_>>();
+    for n in [words.len(), words.len().min(2), 1] {
+        if n == 0 || n > words.len() { continue; }
+        let candidate = words[..n].join(" ");
+        if (2..=64).contains(&candidate.len()) && !out.iter().any(|x| x.eq_ignore_ascii_case(&candidate)) {
+            out.push(candidate);
+        }
+    }
+    out
+}
+
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct SearchAttempt { query:String, function:Option<String> }
+fn add_search(queue:&mut Vec<SearchAttempt>,query:&str,function:Option<String>){
+    let query=query.trim().replace('-', " ");
+    if !(2..=64).contains(&query.len())||!query.bytes().all(|b|b.is_ascii_alphanumeric()||b==b' '||b==b'_'){return;}
+    if queue.iter().any(|q|q.query.eq_ignore_ascii_case(&query)&&q.function==function){return;}
+    queue.push(SearchAttempt{query,function});
+}
+fn search_attempts(slot:&InferredBatchSlot,record:&Value)->Vec<SearchAttempt>{
+    let mut queue=Vec::new();
+    add_search(&mut queue,record["query"].as_str().unwrap_or(""),None);
+    if let Some(anchor)=explicit_identifier(&slot.requirement){
+        let lower=slot.requirement.to_ascii_lowercase();
+        let tokens=lower.split(|c:char|!c.is_ascii_alphanumeric()&&c!='-').filter(|s|!s.is_empty()).collect::<Vec<_>>();
+        for pair in tokens.windows(2){
+            if pair[0].replace("-","")==anchor{
+                add_search(&mut queue,&format!("{anchor} {}",pair[1]),None);
+            }
+        }
+    }
+    if let Some(queries)=record["capability"]["search_queries"].as_array(){
+        for q in queries.iter().filter_map(Value::as_str){
+            add_search(&mut queue,q,None);
+            if queue.len()>=4{break;}
+        }
+    }
+    queue.truncate(4);
+    queue
+}
+fn discover_next(
+    slot:&InferredBatchSlot, queue:&[SearchAttempt], cursor:&mut usize,
+    options:&ContractBatchOptions, log:&mut Vec<Value>,
+)->Result<Option<ExternalDiscoveryResult>,String>{
+    while let Some(attempt)=queue.get(*cursor){
+        *cursor+=1;
+        let result=discover_external_rust(&ExternalDiscoveryOptions{
+            query:attempt.query.clone(),function_name:attempt.function.clone(),api_kind:slot.api_kind.clone(),
+            exclude_owners:options.excluded_owners.clone(),registry_cache:options.registry_cache.clone(),max_candidates:5,
+        }).map_err(|e|format!("discovery failed for {}: {e}",attempt.query))?;
+        log.push(json!({"alias":slot.target_alias,"query":attempt.query,"exact_function_hint":attempt.function,
+            "candidates":result.candidates,"inspected_packages":result.inspected_packages}));
+        if !result.candidates.is_empty(){return Ok(Some(result));}
+    }
+    Ok(None)
+}
+pub fn compose_inferred_batch(model:&dyn CompositionModel,slots:&[InferredBatchSlot],options:&ContractBatchOptions)->Result<Value,String>{
+    if !options.license_reviewed||!options.reviewed_stage_candidates.is_empty(){
+        return Err("reviewed inventory required; explicit stage pools unsupported".into());
+    }
+    if options.semantic_model.is_some()||options.semantic_reranker.is_some()||options.semantic_source_context{
+        return Err("inferred live batch requires linked discovery without independent semantic ranking".into());
+    }
+    let mut inferred=infer_batch_plan(model,slots)?;
+    let nonce=SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e|e.to_string())?.as_nanos();
+    let dir=std::env::temp_dir().join(format!("composer-inferred-batch-{}-{nonce}",std::process::id()));
+    fs::create_dir(&dir).map_err(|e|e.to_string())?;
+    let scratch=Scratch(dir);
+    let mut resolved=options.clone();
+    resolved.plan=scratch.0.join("plan.json");
+    let mut queues=Vec::new();
+    for (i,slot) in slots.iter().enumerate(){
+        let mut queue=search_attempts(slot,&inferred["inference"][i]);
+        // Reviewed typed package/symbol hints are search inputs only. They
+        // cannot enter a linked batch without actual live discovery.
+        if slot.api_kind=="scalar" {
+            let hints=reviewed_scalar_discovery_hints(&resolved.inventory,&resolved.registry_cache,&slot.target_signature,&resolved.excluded_owners)
+                .map_err(|e|e.to_string())?;
+            // Keep one general alternative ahead of exact package hints,
+            // then preserve the remaining model alternatives.
+            let tail=queue.split_off(queue.len().min(2));
+            for (package,symbol) in hints {add_search(&mut queue,&package,Some(symbol));}
+            for item in tail {add_search(&mut queue,&item.query,item.function);}
+        }
+        queue.truncate(6);
+        queues.push(queue);
+    }
+    let mut cursors=vec![0;slots.len()];
+    let mut log=Vec::new();
+    let mut discoveries=Vec::new();
+    for (i,slot) in slots.iter().enumerate(){
+        let found=discover_next(slot,&queues[i],&mut cursors[i],&resolved,&mut log)?
+            .ok_or_else(||format!("no live discovery candidates for {}; nothing published; attempts: {}",slot.target_alias,json!(log)))?;
+        discoveries.push(found);
+    }
+    // At most three whole-batch retries. Retry ONLY the typed exhaustion
+    // error; provenance, compilation infrastructure and filesystem errors
+    // remain fatal. Each attempt reuses the original untouched target.
+    for retry in 0..=3{
+        for (i,found) in discoveries.iter().enumerate(){
+            inferred["plan"][i]["query"]=json!(found.query);
+            inferred["inference"][i]["query"]=json!(found.query);
+        }
+        fs::write(&resolved.plan,serde_json::to_vec(&inferred["plan"]).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+        match compose_contract_batch_linked(&resolved,discoveries.clone()){
+            Ok(result)=>return Ok(json!({"inference":inferred["inference"],"discovery_attempts":log,"batch_retries":retry,"batch":result,"scope":"reviewed independent capability slots; not unrestricted application construction"})),
+            Err(VerifiedRustError::ReviewedBatchExhausted{step,details}) if retry<3 && step>0 && step<=slots.len()=>{
+                let i=step-1;
+                log.push(json!({"alias":slots[i].target_alias,"exhausted":true,"details":details}));
+                discoveries[i]=discover_next(&slots[i],&queues[i],&mut cursors[i],&resolved,&mut log)?
+                    .ok_or_else(||format!("alternative live discovery exhausted at step {step}; nothing published; attempts: {}",json!(log)))?;
+            }
+            Err(e)=>return Err(format!("batch failed: {e}; inference: {}; discovery attempts: {}",inferred["inference"],json!(log))),
+        }
+    }
+    Err("batch retry budget exhausted".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn empty_search_recovery_keeps_bounded_prefixes() {
+        assert_eq!(discovery_queries("rust jaro similarity title",false),["rust jaro similarity title","jaro similarity title","jaro similarity","jaro"]);
+        assert_eq!(discovery_queries("adler32",true),["adler32"]);
+        assert_eq!(discovery_queries("rust",false),["rust"]);
+        assert_eq!(discovery_queries("jaro_similarity",false),["jaro_similarity"]);
+    }
+    #[test]
+    fn search_alternatives_are_bounded_and_distinct(){
+        let slot=InferredBatchSlot{requirement:"Compute an Adler-32 checksum".into(),target_alias:"checksum".into(),target_signature:"checksum(&[u8])->u32".into(),contract_test:"tests/checksum.rs".into(),api_kind:"scalar".into(),disable_default_features:false};
+        let record=json!({"query":"adler32","capability":{"search_queries":["adler32","adler-32","checksum","bad; command","extra","more"]}});
+        let queue=search_attempts(&slot,&record);
+        assert_eq!(queue[0].query,"adler32");
+        assert_eq!(queue[1].query,"adler32 checksum");
+        assert_eq!(queue.len(),4);
+        assert!(queue.iter().all(|q|!q.query.contains(';')));
+    }
+    #[test]
+    fn explicit_algorithm_identifier_preserved() {
+        assert_eq!(preserve_identifier("Calculate a SHA-256 digest","string comparison"),("sha256".into(),true));
+        assert_eq!(preserve_identifier("Calculate CRC-32 checksum","crc32 checksum"),("crc32 checksum".into(),false));
+        assert_eq!(preserve_identifier("Compare two labels","string similarity"),("string similarity".into(),false));
+        assert_eq!(explicit_identifier("Choose SHA-256 or SHA-512"),None);
+        assert_eq!(preserve_identifier("Compare two UTF-8 strings","string similarity"),("string similarity".into(),false));
+        assert_eq!(preserve_identifier("Compute an Adler-32 checksum of a byte slice","unrelated query"),("adler32".into(),true));
+        assert_eq!(preserve_identifier("Process ISO-8601 dates","date parser"),("date parser".into(),false));
+    }
+}

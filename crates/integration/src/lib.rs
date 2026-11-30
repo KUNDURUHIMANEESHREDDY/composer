@@ -46,7 +46,7 @@ pub use contract_batch::{
 };
 pub use contract_driven::{
     ContractDrivenOptions, ContractDrivenResult, compose_contract_behavioral,
-    compose_contract_driven, compose_contract_from_discovery,
+    compose_contract_driven, compose_contract_from_discovery, reviewed_scalar_discovery_hints,
 };
 pub use dependencies::{
     DependencyEcosystem, DependencyInventory, DependencyKind, DependencyRequirement,
@@ -80,23 +80,22 @@ pub use wire::{RustWiringError, RustWiringOptions, RustWiringResult, wire_rust_m
 
 pub use glue::{GlueApi, GlueContract, GlueExpr, GlueOptions, GlueType, render_glue, verify_glue};
 
+mod schema_migration;
+pub use schema_migration::{Column, ColumnType, DatabaseSchema, SchemaMigration, SchemaMigrationRequest, SqlDialect, Table, compile_schema_migration};
+
+pub use polyglot::{PostgresSchemaContract, verify_postgres_schema};
+
 mod api_bindings;
-pub use api_bindings::{
-    ApiBindings, ApiEndpoint, ApiMethod, ApiScalar, append_list_binding, compile_api_bindings,
-};
+pub use api_bindings::{ApiEndpoint, ApiBindings, ApiMethod, ApiScalar, compile_api_bindings};
+
+pub use api_bindings::append_list_binding;
+
 mod json_adapter;
 pub use json_adapter::{JsonAdapterField, compile_json_adapter};
+
+pub use polyglot::{RelationalPostgresParticipant,RelationalPostgresTransaction,verify_relational_postgres_transaction};
+
 mod native_abi;
-pub use native_abi::{NativeAbiDraft, NativeAbiSpec, compile_native_abi};
-
-mod schema_migration;
-pub use polyglot::{PostgresSchemaContract, verify_postgres_schema};
-pub use schema_migration::{
-    Column, ColumnType, DatabaseSchema, SchemaMigration, SchemaMigrationRequest, SqlDialect, Table,
-    compile_schema_migration,
-};
-
-pub use polyglot::{
-    RelationalPostgresParticipant, RelationalPostgresTransaction,
-    verify_relational_postgres_transaction,
-};
+pub use native_abi::{NativeAbiSpec, NativeAbiDraft, compile_native_abi};
+mod semantic_fields;
+pub use semantic_fields::{SemanticField, derive_semantic_mapping};

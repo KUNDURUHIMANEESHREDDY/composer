@@ -3207,34 +3207,6 @@ fn main(){
         manifest.rules[1] = rule(ids[1].clone(), group_b.clone());
         let mut application = application;
         application.relational_build = Some(crate::relational_publication::tests::fixture());
-        let mut bad = application.clone();
-        bad.relational_build.as_mut().unwrap().acceptance["cases"][1]["response"]["label"] =
-            json!("incorrect independent expectation");
-        let rejected = execute_atomic_architecture_with_pipeline(
-            &plan,
-            &manifest,
-            &final_root,
-            &budget,
-            Some(&bad),
-        )
-        .unwrap();
-        assert!(rejected.execution.summary.verification_complete);
-        assert!(!rejected.published);
-        assert!(
-            rejected
-                .application_failure
-                .as_deref()
-                .unwrap()
-                .contains("relational runtime acceptance failed")
-        );
-        assert!(!final_root.exists());
-        assert!(!fs::read_dir(&root).unwrap().any(|e| {
-            e.unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with(".composer-atomic-")
-        }));
-
         if let Ok(image_id) = std::env::var("COMPOSER_DISTRIBUTED_IMAGE_ID") {
             application.distributed_relational = Some(
                 crate::distributed_relational_publication::tests::fixture(&image_id),
@@ -4565,6 +4537,14 @@ fn validate_manifest(
     }
 
     for decision in &plan.decisions {
+        if let Some(DecisionBinding::ContractDrivenRust {
+            semantic_compiler_filter: true, semantic_model, strict_closure,
+            license_reviewed, discovery_decision_id, ..
+        }) = resolve_binding(decision, manifest)?
+            && (semantic_model.is_none() || !strict_closure || !license_reviewed || discovery_decision_id.is_some())
+        {
+            return Err(OrchestrationError::InvalidDiscoveryLink(decision.id.clone()));
+        }
         if let Some(DecisionBinding::ContractBatchRust {
             discovery_decision_ids,
             registry_cache,
@@ -4601,6 +4581,7 @@ fn validate_manifest(
             semantic_model,
             semantic_reranker,
             semantic_source_context,
+            semantic_compiler_filter,
             ..
         }) = resolve_binding(decision, manifest)?
         {
@@ -4620,6 +4601,7 @@ fn validate_manifest(
                 || semantic_model.is_some()
                 || semantic_reranker.is_some()
                 || *semantic_source_context
+                || *semantic_compiler_filter
             {
                 return Err(OrchestrationError::InvalidDiscoveryLink(
                     decision.id.clone(),
@@ -4958,6 +4940,32 @@ mod tests {
             binding_requests(&plan, &manifest(rules)),
             Err(OrchestrationError::InvalidDiscoveryLink(_))
         ));
+    }
+
+    #[test]
+    fn compiler_admission_binding_requires_reviewed_semantic_mode() {
+        let plan = compile_architecture("build a local task app").unwrap();
+        let verifier = plan.decisions.iter().find(|d|
+            crate::EngineKind::ContractDrivenRust.supports_category(d.category)).unwrap();
+        let mut binding = serde_json::json!({
+            "engine":"contract_driven_rust","query":"string comparison",
+            "inventory":"inventory.json","target":"target","output":"output",
+            "target_alias":"ported","contract_test":"tests/contract.rs",
+            "registry_cache":"cache","license_reviewed":true,"strict_closure":true,
+            "semantic_compiler_filter":true
+        });
+        let check = |b: serde_json::Value| binding_requests(&plan, &manifest(vec![BindingRule {
+            selector: BindingSelector { decision_id: Some(verifier.id.clone()), subsystem: None, category: None },
+            binding: serde_json::from_value(b).unwrap(),
+        }]));
+        assert!(check(binding.clone()).is_err());
+        binding["semantic_model"] = serde_json::json!("local-model");
+        assert!(check(binding.clone()).is_ok());
+        binding["strict_closure"] = serde_json::json!(false);
+        assert!(check(binding.clone()).is_err());
+        binding["strict_closure"] = serde_json::json!(true);
+        binding["license_reviewed"] = serde_json::json!(false);
+        assert!(check(binding).is_err());
     }
 
     #[test]

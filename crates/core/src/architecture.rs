@@ -167,14 +167,41 @@ impl ArchitecturePlan {
             }
         }
         for subsystem in &self.subsystems {
+            let mut seen = HashSet::new();
             for dependency in &subsystem.depends_on {
-                if dependency == &subsystem.id || !subsystem_ids.contains(dependency.as_str()) {
+                if dependency == &subsystem.id || !subsystem_ids.contains(dependency.as_str()) || !seen.insert(dependency) {
                     return Err(ArchitectureError::InvalidPlan(format!(
                         "subsystem {} references unknown/self dependency {}",
                         subsystem.id, dependency
                     )));
                 }
             }
+        }
+
+        // Validate the subsystem DAG independently of the decision DAG.
+        // A caller-supplied graph must not hide a cycle by omitting decision edges.
+        let mut pending: BTreeMap<&str, usize> = self.subsystems.iter()
+            .map(|s| (s.id.as_str(), s.depends_on.len())).collect();
+        let mut successors: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for s in &self.subsystems {
+            for dep in &s.depends_on {
+                successors.entry(dep.as_str()).or_default().push(s.id.as_str());
+            }
+        }
+        let mut ready: VecDeque<&str> = pending.iter().filter(|(_, n)| **n == 0).map(|(id, _)| *id).collect();
+        let mut visited = 0;
+        while let Some(id) = ready.pop_front() {
+            visited += 1;
+            if let Some(children) = successors.get(id) {
+                for child in children {
+                    let count = pending.get_mut(child).expect("validated subsystem");
+                    *count -= 1;
+                    if *count == 0 { ready.push_back(child); }
+                }
+            }
+        }
+        if visited != self.subsystems.len() {
+            return Err(ArchitectureError::InvalidPlan("cyclic subsystem dependency".into()));
         }
 
         let mut decision_ids = HashSet::new();
@@ -207,8 +234,9 @@ impl ArchitecturePlan {
             }
         }
         for decision in &self.decisions {
+            let mut seen = HashSet::new();
             for dependency in &decision.dependencies {
-                if dependency == &decision.id || !decision_ids.contains(dependency.as_str()) {
+                if dependency == &decision.id || !decision_ids.contains(dependency.as_str()) || !seen.insert(dependency) {
                     return Err(ArchitectureError::InvalidPlan(format!(
                         "decision {} references unknown/self dependency {}",
                         decision.id, dependency
@@ -218,6 +246,14 @@ impl ArchitecturePlan {
         }
 
         let waves = topological_waves(&self.decisions)?;
+        if self.execution_waves.len() != waves.len() ||
+            self.execution_waves.iter().zip(&waves).any(|(stored, actual)|
+                stored.index != actual.index ||
+                stored.decision_ids.iter().collect::<BTreeSet<_>>() != actual.decision_ids.iter().collect::<BTreeSet<_>>() ||
+                stored.decision_ids.len() != actual.decision_ids.len())
+        {
+            return Err(ArchitectureError::InvalidPlan("execution waves do not match decision DAG".into()));
+        }
         let expected = summarize(&self.subsystems, &self.decisions, &waves);
         if expected.subsystem_count != self.summary.subsystem_count
             || expected.decision_count != self.summary.decision_count
@@ -1104,7 +1140,7 @@ pub fn compile_architecture(requirement: &str) -> Result<ArchitecturePlan, Archi
     let project = normalized_project(requirement, &archetypes);
     project.validate()?;
 
-    let decisions = build_decisions(&blueprints, 1);
+    let decisions = build_decisions(&subsystems, 1);
     let execution_waves = topological_waves(&decisions)?;
     let risk_register = build_risk_register(&subsystems);
     let summary = summarize(&subsystems, &decisions, &execution_waves);
@@ -1124,6 +1160,162 @@ pub fn compile_architecture(requirement: &str) -> Result<ArchitecturePlan, Archi
     };
     plan.validate()?;
     Ok(plan)
+}
+
+/// Merge advisory domain capabilities into the native decision graph. Every
+/// inferred capability inherits the existing trust and independent test gates.
+pub fn compile_inferred_architecture(
+    requirement: &str,
+    inferred: &[SubsystemPlan],
+) -> Result<ArchitecturePlan, ArchitectureError> {
+    let mut plan = compile_architecture(requirement)?;
+    let invalid = |reason: &str| ArchitectureError::InvalidPlan(reason.into());
+    if !(1..=32).contains(&inferred.len()) {
+        return Err(invalid("inferred capability count must be 1-32"));
+    }
+    let mut ids = BTreeSet::new();
+    for s in inferred {
+        if !s.id.starts_with("inferred-")
+            || !valid_id(&s.id)
+            || s.id.len() > 100
+            || !ids.insert(s.id.clone())
+            || s.title.trim().is_empty()
+            || s.title.len() > 160
+            || s.purpose.trim().is_empty()
+            || s.purpose.len() > 2000
+            || s.title.chars().any(char::is_control)
+            || s.purpose.chars().any(char::is_control)
+            || s.depends_on.len() > 32
+        {
+            return Err(invalid("invalid inferred capability"));
+        }
+    }
+    for s in inferred {
+        let mut seen = BTreeSet::new();
+        if s.depends_on
+            .iter()
+            .any(|id| !ids.contains(id) || id == &s.id || !seen.insert(id))
+        {
+            return Err(invalid("invalid inferred dependency"));
+        }
+        let mut s = s.clone();
+        // A model cannot reduce risk or omit the baseline trust boundary.
+        s.risk = DecisionRisk::High;
+        s.depends_on
+            .extend(["architecture-boundaries".into(), "security".into()]);
+        plan.subsystems.push(s);
+    }
+    // Native release depends on testing, which must cover every inferred domain.
+    let testing = plan
+        .subsystems
+        .iter_mut()
+        .find(|s| s.id == "testing")
+        .ok_or_else(|| invalid("missing native testing gate"))?;
+    testing.depends_on.extend(ids);
+    plan.decisions = build_decisions(&plan.subsystems, 1);
+    plan.execution_waves = topological_waves(&plan.decisions)?;
+    plan.risk_register = build_risk_register(&plan.subsystems);
+    plan.summary = summarize(&plan.subsystems, &plan.decisions, &plan.execution_waves);
+    plan.validate()?;
+    Ok(plan)
+}
+
+#[cfg(test)]
+mod inferred_architecture_tests {
+    use super::*;
+    fn node(id: &str, deps: &[&str]) -> SubsystemPlan {
+        SubsystemPlan {
+            id: id.into(),
+            title: id.into(),
+            purpose: "Domain capability".into(),
+            depends_on: deps.iter().map(|d| (*d).into()).collect(),
+            risk: DecisionRisk::Low,
+        }
+    }
+    #[test]
+    fn inferred_architecture_preserves_native_security_and_release_gate() {
+        let base = compile_architecture("Build a library catalog").unwrap();
+        let plan = compile_inferred_architecture(
+            "Build a library catalog",
+            &[
+                node("inferred-catalog", &[]),
+                node("inferred-reservation", &["inferred-catalog"]),
+            ],
+        )
+        .unwrap();
+        assert_eq!(plan.decisions.len(), base.decisions.len() + 16);
+        let decision = |id: &str| plan.decisions.iter().find(|d| d.id == id).unwrap();
+        assert!(
+            decision("inferred-reservation-acceptance")
+                .dependencies
+                .contains(&"inferred-catalog-acceptance".into())
+        );
+        assert!(
+            decision("inferred-catalog-acceptance")
+                .dependencies
+                .contains(&"security-acceptance".into())
+        );
+        assert!(
+            decision("testing-acceptance")
+                .dependencies
+                .contains(&"inferred-reservation-acceptance".into())
+        );
+        assert_eq!(
+            decision("inferred-catalog-security").risk,
+            DecisionRisk::Critical
+        );
+        assert!(
+            plan.decisions
+                .iter()
+                .all(|d| d.status == DecisionStatus::Planned)
+        );
+        plan.validate().unwrap();
+    }
+    #[test]
+    fn validates_branching_graph_and_rejects_tampered_schedules() {
+        let nodes = [
+            node("inferred-source", &[]),
+            node("inferred-branch-a", &["inferred-source"]),
+            node("inferred-branch-b", &["inferred-source"]),
+            node("inferred-join", &["inferred-branch-a","inferred-branch-b"]),
+        ];
+        let plan = compile_inferred_architecture("Build a reusable processing pipeline", &nodes).unwrap();
+        plan.validate().unwrap();
+        let decision_wave = |id: &str| plan.execution_waves.iter()
+            .position(|w| w.decision_ids.iter().any(|d| d == id)).unwrap();
+        for branch in ["inferred-branch-a-acceptance","inferred-branch-b-acceptance"] {
+            assert!(decision_wave("inferred-source-acceptance") < decision_wave(branch));
+            assert!(decision_wave(branch) < decision_wave("inferred-join-acceptance"));
+        }
+        let mut bad=plan.clone();
+        bad.execution_waves[0].decision_ids.push("inferred-join-acceptance".into());
+        assert!(bad.validate().is_err());
+        let mut bad=plan.clone();
+        bad.subsystems.iter_mut().find(|s| s.id=="inferred-source").unwrap().depends_on.push("inferred-join".into());
+        assert!(bad.validate().is_err());
+        let mut bad=plan.clone();
+        let s=bad.subsystems.iter_mut().find(|s| s.id=="inferred-join").unwrap();
+        s.depends_on.push(s.depends_on[0].clone());
+        assert!(bad.validate().is_err());
+        let mut bad=plan.clone();
+        let d=bad.decisions.iter_mut().find(|d| !d.dependencies.is_empty()).unwrap();
+        d.dependencies.push(d.dependencies[0].clone());
+        assert!(bad.validate().is_err());
+    }
+    #[test]
+    fn inferred_architecture_rejects_cycles_and_policy_namespace_collision() {
+        for nodes in [
+            vec![
+                node("inferred-a", &["inferred-b"]),
+                node("inferred-b", &["inferred-a"]),
+            ],
+            vec![node("security", &[])],
+            vec![node("inferred-a", &["testing"])],
+            vec![node("inferred-a", &[]), node("inferred-a", &[])],
+        ] {
+            assert!(compile_inferred_architecture("Build a library catalog", &nodes).is_err());
+        }
+    }
 }
 
 pub fn repair_architecture(
@@ -1771,10 +1963,10 @@ fn normalized_project(requirement: &str, archetypes: &[ApplicationArchetype]) ->
     }
 }
 
-fn build_decisions(blueprints: &[SubsystemBlueprint], revision: u32) -> Vec<ArchitectureDecision> {
+fn build_decisions(blueprints: &[SubsystemPlan], revision: u32) -> Vec<ArchitectureDecision> {
     let available = blueprints
         .iter()
-        .map(|item| item.id)
+        .map(|item| item.id.as_str())
         .collect::<HashSet<_>>();
     let mut decisions = Vec::with_capacity(blueprints.len() * ASPECTS.len());
 
@@ -1787,7 +1979,7 @@ fn build_decisions(blueprints: &[SubsystemBlueprint], revision: u32) -> Vec<Arch
 
             decisions.push(ArchitectureDecision {
                 id,
-                subsystem: subsystem.id.into(),
+                subsystem: subsystem.id.clone(),
                 category: aspect.category,
                 title: format!("{}: {}", subsystem.title, aspect.title),
                 rationale: format!("{} {}", subsystem.purpose, aspect.rationale),
@@ -1808,7 +2000,7 @@ fn build_decisions(blueprints: &[SubsystemBlueprint], revision: u32) -> Vec<Arch
 }
 
 fn decision_dependencies(
-    subsystem: &SubsystemBlueprint,
+    subsystem: &SubsystemPlan,
     suffix: &str,
     available: &HashSet<&str>,
 ) -> Vec<String> {
@@ -1817,7 +2009,7 @@ fn decision_dependencies(
         subsystem
             .depends_on
             .iter()
-            .filter(|id| available.contains(**id))
+            .filter(|id| available.contains(id.as_str()))
             .map(|id| format!("{id}-{part}"))
             .collect::<Vec<_>>()
     };

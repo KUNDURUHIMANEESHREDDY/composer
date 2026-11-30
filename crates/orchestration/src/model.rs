@@ -273,6 +273,8 @@ pub enum DecisionBinding {
         semantic_reranker: Option<PathBuf>,
         #[serde(default)]
         semantic_source_context: bool,
+        #[serde(default)]
+        semantic_compiler_filter: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target_member: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
