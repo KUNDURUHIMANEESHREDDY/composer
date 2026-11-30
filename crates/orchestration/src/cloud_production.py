@@ -179,3 +179,63 @@ def production_rollback(prefix,app):
     health_result=ready_release(prefix,app,target)
     result=activate(prefix,app,old,target,None)
     return {**result,"rollback_verified":True,"gateway_health":health_result}
+
+def production_sample(prefix,app):
+    """Observe the currently selected release; no Kubernetes write operations."""
+    try:
+        service=kget(prefix,"service",app)
+        version=validate_service(service,app)
+        if version is None or version==app+"-"+"0"*16:
+            return {"status":"unavailable","diagnosis":"no_active_release"}
+        release,count=release_deployment(prefix,app,version)
+    except Exception:
+        return {"status":"unknown","diagnosis":"control_plane_or_release_validation_failed"}
+    result={"version":version,"release":release}
+    try:
+        pods=kget(prefix,"pods",extra=("-l",APP+"="+app+","+VERSION+"="+version))["items"]
+        ready=[p for p in pods if p["metadata"].get("deletionTimestamp") is None and
+            any(c["type"]=="Ready" and c["status"]=="True" for c in p["status"].get("conditions",[]))]
+        result["ready_pods"]=len(ready)
+        result["pod_restarts"]=sum(max(0,int(c.get("restartCount",0))) for p in pods
+            for c in p["status"].get("containerStatuses",[]) if c.get("name")=="gateway")
+        # Read the existing mounted token only within the pod process, never
+        # through the Kubernetes API or as a command-line credential.
+        code=('from pathlib import Path;import urllib.request;'
+              'token=Path("/config/token").read_text().strip();'
+              'request=urllib.request.Request("http://127.0.0.1:8080/metrics",headers={"Authorization":"Bearer "+token});'
+              'print(urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request,timeout=10).read(1048577).decode())')
+        snapshot=load(command([*prefix,"exec","deployment/"+version,"-c","gateway","--","python","-I","-B","-c",code],timeout=30))
+        if snapshot["release"]!=release or len(snapshot["services"])!=count:
+            raise ValueError("telemetry identity mismatch")
+        if type(snapshot["mutation_fenced"]) is not bool or snapshot["health"] not in ("healthy","degraded","starting"):
+            raise ValueError("invalid runtime telemetry")
+        allowed={"elevated_error_rate","elevated_latency","service_health_degraded"}
+        if not isinstance(snapshot["anomalies"],list) or any(a not in allowed for a in snapshot["anomalies"]):
+            raise ValueError("unknown anomaly")
+        def counter(value):
+            if type(value) is not int or not 0<=value<=2**63-1:raise ValueError("invalid counter")
+            return value
+        services={}
+        for name,metrics in snapshot["services"].items():
+            if not re.fullmatch(r"inferred-[a-z0-9-]{1,128}",name):raise ValueError("invalid service identity")
+            services[name]={k:counter(metrics[k]) for k in ("calls","errors","latency_ms_sum")}
+        result.update(requests=counter(snapshot["requests"]),errors=counter(snapshot["errors"]),
+            restart_attempts=counter(snapshot["restart_attempts"]),anomalies=snapshot["anomalies"],services=services)
+        diagnoses={"none","child_process_exit","health_probe_failed","restart_failed","restart_budget_exhausted"}
+        if snapshot["diagnosis"] not in diagnoses:raise ValueError("invalid diagnosis")
+        if snapshot["mutation_fenced"]:
+            result.update(status="unavailable",diagnosis="operator_reconciliation_required")
+        elif snapshot["health"]!="healthy" or len(ready)!=1:
+            result.update(status="degraded",diagnosis=snapshot["diagnosis"] if snapshot["diagnosis"]!="none" else "pod_not_ready")
+        elif snapshot["anomalies"]:
+            result.update(status="degraded",diagnosis="runtime_anomaly")
+        else:result.update(status="healthy",diagnosis="none")
+    except Exception:
+        result.update(status="unknown",diagnosis="telemetry_unavailable")
+    return result
+
+def production_monitor(prefix,app,samples,interval):
+    if not 1<=samples<=60 or not 1<=interval<=60:raise ValueError("monitor samples and interval must be 1-60")
+    for i in range(samples):
+        emit({"sample":i+1,"observed_at_unix_ms":int(time.time()*1000),**production_sample(prefix,app)})
+        if i+1<samples:time.sleep(interval)

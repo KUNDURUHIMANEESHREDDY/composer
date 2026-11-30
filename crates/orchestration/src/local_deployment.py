@@ -83,13 +83,13 @@ def requests_from(oracle):
     if any(type(c) is not dict or set(c)!={"request","response"} or type(c["request"]) is not dict or type(c["response"]) is not dict for c in oracle["cases"]):
         raise ValueError("invalid deployment acceptance case")
     return [c["request"] for c in oracle["cases"]],[c["response"] for c in oracle["cases"]]
-def smoke(root,manifest,oracle):
+def smoke(root,manifest,oracle,inline=False):
     req,expected=requests_from(oracle)
     waves,roots,sinks=validate_manifest(manifest)
     with tempfile.TemporaryDirectory(prefix="composer-deploy-smoke-") as tmp, ExitStack() as stack:
         ports,processes=start_services(root,manifest,tmp,stack,environment())
         count=health(ports,processes)
-        actual=execute_requests(root,req,waves,roots,sinks,ports)
+        actual=execute_requests(root,req,waves,roots,sinks,ports,inline=inline)
         if actual["responses"]!=expected or actual["http_calls"]!=len(req)*len(ports):
             raise ValueError("deployment acceptance mismatch")
         health(ports,processes)

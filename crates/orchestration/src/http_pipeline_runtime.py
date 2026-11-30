@@ -81,7 +81,19 @@ def validate_manifest(manifest):
         elif s["mapping"] or s["origins"]: raise ValueError("unexpected root mapping")
         ids[service]=s; waves[wave].append(s); used.update(deps)
     return waves,[s["service"] for s in steps if not s["dependencies"]],[s["service"] for s in steps if s["service"] not in used]
-def prepare(root,s,values,request,roots):
+def inline_projection(mapping,selected):
+    # Mirror the deterministic scalar adapter's exact shape, type and size guards.
+    if not 1<=len(mapping)<=32:raise ValueError("invalid projection size")
+    fields=[{"name":f["source"],"kind":f["kind"]} for f in mapping]
+    if len({f["source"] for f in mapping})!=len(mapping) or len({f["target"] for f in mapping})!=len(mapping):
+        raise ValueError("duplicate projection field")
+    typed(selected,fields)
+    value={f["target"]:selected[f["source"]] for f in mapping}
+    if len(json.dumps(value,ensure_ascii=True,allow_nan=False,separators=(",",":")))+1>LIMIT:
+        raise ValueError("adapter output exceeds bound")
+    return value
+
+def prepare(root,s,values,request,roots,inline=False):
     if not s["dependencies"]:
         value=request if len(roots)==1 else request[s["service"]]
     else:
@@ -91,9 +103,11 @@ def prepare(root,s,values,request,roots):
             selected[f["source"]]=values[d][field]
         payload=json.dumps(selected,allow_nan=False).encode()
         if len(payload)>LIMIT: raise ValueError("adapter input too large")
-        adapted=subprocess.run([sys.executable,"-I","-B",str(root/s["adapter"])],
-            input=payload,capture_output=True,timeout=10,check=True)
-        value=load(adapted.stdout)
+        if inline:value=inline_projection(s["mapping"],selected)
+        else:
+            adapted=subprocess.run([sys.executable,"-I","-B",str(root/s["adapter"])],
+                input=payload,capture_output=True,timeout=10,check=True)
+            value=load(adapted.stdout)
     return typed(value,s["route"]["request"])
 def start_services(root,manifest,tmp,stack,environment=None):
     ports={}
@@ -111,7 +125,17 @@ def start_services(root,manifest,tmp,stack,environment=None):
         ports[service]=port
         processes[service]=p
     return ports,processes
-def execute_requests(root,requests,waves,roots,sinks,ports):
+def execute_requests(root,requests,waves,roots,sinks,ports,observe=None,inline=False,profile=None):
+    def observed_call(s,value):
+        if observe is None:return call(ports[s["service"]],s["route"],value)
+        started=__import__("time").monotonic()
+        outcome="ok"
+        try:return call(ports[s["service"]],s["route"],value)
+        except TransientTransport:
+            outcome="transport_failure";raise
+        except Exception:
+            outcome="contract_or_http_failure";raise
+        finally:observe(s["service"],outcome,__import__("time").monotonic()-started)
     responses=[]; calls=0
     with ThreadPoolExecutor(max_workers=min(8,len(ports))) as pool:
         for request in requests:
@@ -119,8 +143,14 @@ def execute_requests(root,requests,waves,roots,sinks,ports):
             values={}
             for wave in waves:
                 # Prepare every request before sending any mutation in this wave.
-                prepared=[(s,prepare(root,s,values,request,roots)) for s in wave]
-                futures=[(s,pool.submit(call,ports[s["service"]],s["route"],v)) for s,v in prepared]
+                prepared=[]
+                for s in wave:
+                    started=__import__("time").perf_counter_ns()
+                    v=prepare(root,s,values,request,roots,inline)
+                    if profile is not None and s["dependencies"]:
+                        profile(s["service"],__import__("time").perf_counter_ns()-started,not inline)
+                    prepared.append((s,v))
+                futures=[(s,pool.submit(observed_call,s,v)) for s,v in prepared]
                 errors=[]
                 for s,f in futures:
                     try: values[s["service"]]=f.result();calls+=1

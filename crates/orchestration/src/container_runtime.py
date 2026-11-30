@@ -17,7 +17,7 @@ def main_container():
     if args.action=="smoke":
         oracle=load(regular(args.oracle_file,LIMIT) if args.oracle_file else sys.stdin.buffer.read(LIMIT+1))
         rid,manifest,_=verify_bundle(root,oracle)
-        metrics=smoke(root,manifest,oracle)
+        metrics=smoke(root,manifest,oracle,inline=OPTIMIZED_ADAPTERS)
         emit({"release":rid,"oracle_sha256":sha(canonical(oracle)),"container_acceptance_verified":True,"health":metrics})
         return
     if args.oracle_file:raise ValueError("oracle only for smoke")
@@ -35,7 +35,7 @@ def main_container():
     if args.action=="gateway":
         rid=sha(regular(root/"composer-construction-evidence.json"))
         if safe_id(args.release)!=rid:raise ValueError("gateway release mismatch")
-        gateway(root,manifest,data,rid,Path("/config/token"))
+        gateway(root,manifest,data,rid,Path("/config/token"),inline=OPTIMIZED_ADAPTERS)
         return
     waves,roots,sinks=validate_manifest(manifest)
     with ExitStack() as stack:
@@ -47,5 +47,5 @@ def main_container():
             if type(value) is not dict or set(value)!={"requests"} or type(value["requests"]) is not list or not 1<=len(value["requests"])<=32:
                 raise ValueError("invalid container request")
             health(ports,processes)
-            emit(execute_requests(root,value["requests"],waves,roots,sinks,ports))
+            emit(execute_requests(root,value["requests"],waves,roots,sinks,ports,inline=OPTIMIZED_ADAPTERS))
 if __name__=="__main__":main_container()

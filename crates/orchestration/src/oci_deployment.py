@@ -19,19 +19,26 @@ USER 10001:10001
 ENTRYPOINT ["python","-I","-B","/app/runtime.py"]
 CMD ["smoke"]
 """
-def package(source,oracle,dest,base):
+def runtime_for(inline):
+    if type(inline) is not bool:raise ValueError("invalid optimization selection")
+    return CONTAINER_RUNTIME.replace("\nOPTIMIZED_ADAPTERS=False\n","\nOPTIMIZED_ADAPTERS=True\n",1).encode("utf-8") if inline else CONTAINER_RUNTIME.encode("utf-8")
+
+def package(source,oracle,dest,base,optimize=False,pairs=3):
     if not all(p.is_absolute() for p in [source,dest]):raise ValueError("absolute source and destination required")
     directory(dest.parent)
     if dest.exists() or dest.resolve().is_relative_to(source.resolve()) or source.resolve().is_relative_to(dest.resolve()):
         raise ValueError("fresh nonoverlapping package destination required")
     rid,manifest,files=verify_bundle(source,oracle)
-    runtime=CONTAINER_RUNTIME.encode("utf-8")
+    report=profile_bundle(source,oracle,pairs) if optimize else None
+    inline=report is not None and report["gate"]["admitted"]
+    if report is not None and report["release"]!=rid:raise ValueError("profile release changed")
+    runtime=runtime_for(inline)
     content={"Dockerfile":dockerfile(base).encode(),"runtime.py":runtime,
         ".dockerignore":b"**\n!Dockerfile\n!runtime.py\n!bundle\n!bundle/**\n"}
     content.update({"bundle/"+p:b for p,b in files.items()})
     proof={"version":1,"release":rid,"base":base,"oracle_sha256":sha(canonical(oracle)),
         "service_count":len(manifest["steps"]),"files":{p:sha(b) for p,b in sorted(content.items())},
-        "image_verified":False,"cloud_verified":False}
+        "image_verified":False,"cloud_verified":False,"optimized_adapters":inline,"performance":report}
     stage=dest.parent/(".oci-stage-"+uuid.uuid4().hex)
     stage.mkdir()
     try:
@@ -47,7 +54,16 @@ def check_package(root,oracle):
     directory(root);proof=load(regular(root/"package.json",LIMIT))
     safe_id(proof["release"]);image_ref(proof["base"])
     rid,manifest,files=verify_bundle(directory(root/"bundle"),oracle,proof["release"])
-    content={"Dockerfile":dockerfile(proof["base"]).encode(),"runtime.py":CONTAINER_RUNTIME.encode(),
+    report=proof.get("performance")
+    inline=proof.get("optimized_adapters",False)
+    if type(inline) is not bool:raise ValueError("invalid optimization selection")
+    if report is not None:
+        if report["release"]!=rid or report["oracle_sha256"]!=sha(canonical(oracle)) or not 3<=len(report["baseline"])==len(report["candidate"])<=7:
+            raise ValueError("performance evidence identity mismatch")
+        gate=performance_gate(report["baseline"],report["candidate"])
+        if gate!=report["gate"] or gate["admitted"]!=inline:raise ValueError("performance gate mismatch")
+    elif inline:raise ValueError("optimization requires profiling evidence")
+    content={"Dockerfile":dockerfile(proof["base"]).encode(),"runtime.py":runtime_for(inline),
         ".dockerignore":b"**\n!Dockerfile\n!runtime.py\n!bundle\n!bundle/**\n"}
     content.update({"bundle/"+p:b for p,b in files.items()})
     hashes={p:sha(b) for p,b in content.items()}
@@ -130,25 +146,29 @@ def cloud_job(proof,image,namespace,name,secret):
         "volumes":[{"name":"scratch","emptyDir":{"sizeLimit":"64Mi"}},{"name":"oracle","secret":{"secretName":secret,"items":[{"key":"oracle.json","path":"oracle.json"}]}}]}}}}
 def main_oci():
     parser=argparse.ArgumentParser(description="Package and verify private Composer containers")
-    parser.add_argument("action",choices=["package","verify","deploy","cloud-plan","cloud-verify","production-plan","production-deploy","production-rollback"])
+    parser.add_argument("action",choices=["package","profile","verify","deploy","cloud-plan","cloud-verify","production-plan","production-deploy","production-rollback","production-monitor"])
     parser.add_argument("--package",required=True,type=Path);parser.add_argument("--oracle",required=True,type=Path)
     parser.add_argument("--bundle",type=Path);parser.add_argument("--base")
     parser.add_argument("--image");parser.add_argument("--namespace");parser.add_argument("--secret");parser.add_argument("--context")
     parser.add_argument("--app");parser.add_argument("--token-secret");parser.add_argument("--storage-class");parser.add_argument("--storage-gib",type=int,default=1)
+    parser.add_argument("--samples",type=int,default=1);parser.add_argument("--interval",type=int,default=5)
+    parser.add_argument("--optimize",action="store_true");parser.add_argument("--pairs",type=int,default=3)
     a=parser.parse_args()
     if not a.package.is_absolute() or not a.oracle.is_absolute():raise ValueError("absolute package/oracle required")
     oracle=load(regular(a.oracle,LIMIT));requests_from(oracle)
+    if a.optimize and a.action!="package":raise ValueError("--optimize is for package only")
     if a.action=="package":
         if a.bundle is None or a.base is None:raise ValueError("bundle and pinned base required")
-        emit(package(a.bundle,oracle,a.package,a.base));return
+        emit(package(a.bundle,oracle,a.package,a.base,a.optimize,a.pairs));return
     proof=check_package(a.package,oracle)
+    if a.action=="profile":emit(profile_bundle(a.package/"bundle",oracle,a.pairs));return
     if a.action=="verify":
         ident,verified=build_image(a.package,oracle);emit({"image_id":ident,"smoke":verified});return
     if a.action=="deploy":deploy(a.package,oracle);return
     if a.action.startswith("production-"):
         if not a.app or not a.namespace:raise ValueError("explicit application and namespace required")
         app_name(a.app);resource_name(a.namespace)
-        if a.action!="production-rollback":
+        if a.action not in ("production-rollback","production-monitor"):
             if not all([a.image,a.secret,a.token_secret,a.storage_class]):raise ValueError("pinned image, existing oracle/token Secrets and storage class required")
             resource_name(a.secret)
             if a.secret==a.token_secret:raise ValueError("separate acceptance and gateway Secrets required")
@@ -157,6 +177,7 @@ def main_oci():
         if not a.context or not re.fullmatch(r"[A-Za-z0-9_.:@/-]{1,160}",a.context) or a.context.startswith("-"):
             raise ValueError("explicit Kubernetes context required")
         prefix=["kubectl","--context",a.context,"--namespace",a.namespace]
+        if a.action=="production-monitor":production_monitor(prefix,a.app,a.samples,a.interval);return
         if a.action=="production-rollback":emit(production_rollback(prefix,a.app));return
         emit(production_apply(prefix,proof,oracle,plan,a.app,a.namespace,a.image,a.secret));return
     if not all([a.image,a.namespace,a.secret]):raise ValueError("explicit image digest, namespace and existing oracle Secret required")

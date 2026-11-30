@@ -3,8 +3,8 @@ use std::process::{Command,Stdio};
 pub(crate) fn oci_script()->Result<String,String>{
     let local=crate::local_deployment::deployment_script()?;
     let lib=local.split_once("\nif __name__==\"__main__\":").ok_or("missing local deployment library boundary")?.0;
-    let runtime=format!("{lib}\n{}\n{}",include_str!("production_gateway.py"),include_str!("container_runtime.py"));
-    Ok(format!("{lib}\nCONTAINER_RUNTIME={}\n{}\n{}",serde_json::to_string(&runtime).map_err(|e|e.to_string())?,include_str!("cloud_production.py"),include_str!("oci_deployment.py")))
+    let runtime=format!("{lib}\nOPTIMIZED_ADAPTERS=False\n{}\n{}\n{}",include_str!("runtime_observability.py"),include_str!("production_gateway.py"),include_str!("container_runtime.py"));
+    Ok(format!("{lib}\nCONTAINER_RUNTIME={}\n{}\n{}\n{}",serde_json::to_string(&runtime).map_err(|e|e.to_string())?,include_str!("performance_profile.py"),include_str!("cloud_production.py"),include_str!("oci_deployment.py")))
 }
 pub fn run_oci_deployment(args:&[String])->Result<(),String>{
     // Windows command lines are limited to 32K; use an owned temporary
@@ -46,7 +46,16 @@ pub(crate) mod tests{
         let source=bundle.to_str().unwrap();
         assert!(!cmd("package",&["--bundle",source,"--base","python:latest"]).status.success());
         assert!(!dest.exists());
-        let proof=parse(cmd("package",&["--bundle",source,"--base",&base]));
+        let proof=parse(cmd("package",&["--bundle",source,"--base",&base,"--optimize","--pairs","3"]));
+        let report=&proof["performance"];
+        assert_eq!(report["gate"]["pairs"],3);
+        assert_eq!(report["gate"]["baseline_adapter_process_launches"],6);
+        assert_eq!(report["gate"]["candidate_adapter_process_launches"],0);
+        assert_eq!(report["baseline"].as_array().unwrap().len(),3);
+        assert_eq!(report["candidate"].as_array().unwrap().len(),3);
+        assert_eq!(proof["optimized_adapters"],report["gate"]["admitted"]);
+        println!("PERFORMANCE_GATE {}",report["gate"]);
+        println!("PROFILE_BOTTLENECKS {}",report["bottlenecks"]);
         assert_eq!(proof["image_verified"],false);
         assert_eq!(proof["service_count"],2);
         assert!(!dest.join("oracle.json").exists());
@@ -79,6 +88,9 @@ pub(crate) mod tests{
         fs::write(&test_script,include_str!("../../../tests/test_cloud_production_control.py")).unwrap();
         let outcome=parse(Command::new("python").args(["-I","-B"]).arg(&test_script).arg(&script).arg(&dest).arg(&oracle_path).output().unwrap());
         assert_eq!(outcome["host_gateway_http"],true);
+        for key in ["real_process_recovery","durable_mutation_fence","correlated_service_spans","anomaly_thresholds","simulated_monitor"]{
+            assert_eq!(outcome[key],true,"{key}");
+        }
         assert_eq!(outcome["simulated_endpoint_rollback"],true);
         assert_eq!(outcome["simulated_explicit_rollback"],true);
         let dockerfile=dest.join("Dockerfile");
