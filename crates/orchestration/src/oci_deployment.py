@@ -130,10 +130,11 @@ def cloud_job(proof,image,namespace,name,secret):
         "volumes":[{"name":"scratch","emptyDir":{"sizeLimit":"64Mi"}},{"name":"oracle","secret":{"secretName":secret,"items":[{"key":"oracle.json","path":"oracle.json"}]}}]}}}}
 def main_oci():
     parser=argparse.ArgumentParser(description="Package and verify private Composer containers")
-    parser.add_argument("action",choices=["package","verify","deploy","cloud-plan","cloud-verify"])
+    parser.add_argument("action",choices=["package","verify","deploy","cloud-plan","cloud-verify","production-plan","production-deploy","production-rollback"])
     parser.add_argument("--package",required=True,type=Path);parser.add_argument("--oracle",required=True,type=Path)
     parser.add_argument("--bundle",type=Path);parser.add_argument("--base")
     parser.add_argument("--image");parser.add_argument("--namespace");parser.add_argument("--secret");parser.add_argument("--context")
+    parser.add_argument("--app");parser.add_argument("--token-secret");parser.add_argument("--storage-class");parser.add_argument("--storage-gib",type=int,default=1)
     a=parser.parse_args()
     if not a.package.is_absolute() or not a.oracle.is_absolute():raise ValueError("absolute package/oracle required")
     oracle=load(regular(a.oracle,LIMIT));requests_from(oracle)
@@ -144,6 +145,20 @@ def main_oci():
     if a.action=="verify":
         ident,verified=build_image(a.package,oracle);emit({"image_id":ident,"smoke":verified});return
     if a.action=="deploy":deploy(a.package,oracle);return
+    if a.action.startswith("production-"):
+        if not a.app or not a.namespace:raise ValueError("explicit application and namespace required")
+        app_name(a.app);resource_name(a.namespace)
+        if a.action!="production-rollback":
+            if not all([a.image,a.secret,a.token_secret,a.storage_class]):raise ValueError("pinned image, existing oracle/token Secrets and storage class required")
+            resource_name(a.secret)
+            if a.secret==a.token_secret:raise ValueError("separate acceptance and gateway Secrets required")
+            plan=production_plan(proof,a.image,a.namespace,a.app,a.token_secret,a.storage_class,a.storage_gib)
+            if a.action=="production-plan":emit(plan);return
+        if not a.context or not re.fullmatch(r"[A-Za-z0-9_.:@/-]{1,160}",a.context) or a.context.startswith("-"):
+            raise ValueError("explicit Kubernetes context required")
+        prefix=["kubectl","--context",a.context,"--namespace",a.namespace]
+        if a.action=="production-rollback":emit(production_rollback(prefix,a.app));return
+        emit(production_apply(prefix,proof,oracle,plan,a.app,a.namespace,a.image,a.secret));return
     if not all([a.image,a.namespace,a.secret]):raise ValueError("explicit image digest, namespace and existing oracle Secret required")
     name="composer-smoke-"+uuid.uuid4().hex[:16]
     job=cloud_job(proof,a.image,a.namespace,name,a.secret)

@@ -3,8 +3,8 @@ use std::process::{Command,Stdio};
 pub(crate) fn oci_script()->Result<String,String>{
     let local=crate::local_deployment::deployment_script()?;
     let lib=local.split_once("\nif __name__==\"__main__\":").ok_or("missing local deployment library boundary")?.0;
-    let runtime=format!("{lib}\n{}",include_str!("container_runtime.py"));
-    Ok(format!("{lib}\nCONTAINER_RUNTIME={}\n{}",serde_json::to_string(&runtime).map_err(|e|e.to_string())?,include_str!("oci_deployment.py")))
+    let runtime=format!("{lib}\n{}\n{}",include_str!("production_gateway.py"),include_str!("container_runtime.py"));
+    Ok(format!("{lib}\nCONTAINER_RUNTIME={}\n{}\n{}",serde_json::to_string(&runtime).map_err(|e|e.to_string())?,include_str!("cloud_production.py"),include_str!("oci_deployment.py")))
 }
 pub fn run_oci_deployment(args:&[String])->Result<(),String>{
     // Windows command lines are limited to 32K; use an owned temporary
@@ -67,6 +67,20 @@ pub(crate) mod tests{
         assert_eq!(result["container_acceptance_verified"],true);
         assert_eq!(result["health"]["http_calls"],4);
         assert_eq!(result["release"],proof["release"]);
+        let production=parse(cmd("production-plan",&["--image",&image,"--namespace","composer-test","--secret","reviewed-oracle","--app","counter","--token-secret","gateway-auth","--storage-class","standard","--storage-gib","2"]));
+        assert_eq!(production["resources"][0]["kind"],"PersistentVolumeClaim");
+        assert_eq!(production["resources"][0]["spec"]["resources"]["requests"]["storage"],"2Gi");
+        assert_eq!(production["resources"][1]["spec"]["egress"],json!([]));
+        assert_eq!(production["resources"][2]["spec"]["strategy"]["type"],"Recreate");
+        assert_eq!(production["resources"][2]["spec"]["template"]["spec"]["volumes"][2]["secret"]["secretName"],"gateway-auth");
+        assert_eq!(production["service"]["spec"]["type"],"ClusterIP");
+        assert!(!cmd("production-plan",&["--image",&image,"--namespace","composer-test","--secret","reviewed-oracle","--app","counter","--token-secret","reviewed-oracle","--storage-class","standard"]).status.success());
+        let test_script=root.join("cloud-production-control.py");
+        fs::write(&test_script,include_str!("../../../tests/test_cloud_production_control.py")).unwrap();
+        let outcome=parse(Command::new("python").args(["-I","-B"]).arg(&test_script).arg(&script).arg(&dest).arg(&oracle_path).output().unwrap());
+        assert_eq!(outcome["host_gateway_http"],true);
+        assert_eq!(outcome["simulated_endpoint_rollback"],true);
+        assert_eq!(outcome["simulated_explicit_rollback"],true);
         let dockerfile=dest.join("Dockerfile");
         let original=fs::read(&dockerfile).unwrap();
         fs::write(&dockerfile,b"FROM unreviewed:latest").unwrap();

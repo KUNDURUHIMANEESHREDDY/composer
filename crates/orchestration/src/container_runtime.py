@@ -2,8 +2,9 @@
 are embedded at package time. No public listener or model-generated commands."""
 def main_container():
     parser=argparse.ArgumentParser()
-    parser.add_argument("action",choices=["smoke","serve"])
+    parser.add_argument("action",choices=["smoke","serve","gateway"])
     parser.add_argument("--oracle-file",type=Path)
+    parser.add_argument("--release")
     args=parser.parse_args()
     root=Path("/app/bundle")
     manifest=load(regular(root/"http-pipeline.json"))
@@ -12,6 +13,7 @@ def main_container():
     if sha(regular(root/"http-pipeline.json"))!=proof["manifest_sha256"]:raise ValueError("manifest integrity")
     env=environment();os.environ.clear();os.environ.update(env)
     dependency_check()
+    if args.action!="gateway" and args.release is not None:raise ValueError("release only for gateway")
     if args.action=="smoke":
         oracle=load(regular(args.oracle_file,LIMIT) if args.oracle_file else sys.stdin.buffer.read(LIMIT+1))
         rid,manifest,_=verify_bundle(root,oracle)
@@ -30,6 +32,11 @@ def main_container():
     # Docker deployment is restricted to an image independently verified
     # before launch by the host manager. Persistent state is not smoke state.
     data=directory(Path("/data"))
+    if args.action=="gateway":
+        rid=sha(regular(root/"composer-construction-evidence.json"))
+        if safe_id(args.release)!=rid:raise ValueError("gateway release mismatch")
+        gateway(root,manifest,data,rid,Path("/config/token"))
+        return
     waves,roots,sinks=validate_manifest(manifest)
     with ExitStack() as stack:
         ports,processes=start_services(root,manifest,data,stack,environment())
