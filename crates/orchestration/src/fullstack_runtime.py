@@ -98,6 +98,18 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length",str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+    def do_GET(self):
+        origin="http://127.0.0.1:"+str(self.server.server_port)
+        if self.headers.get("Host")!=origin[7:] or self.headers.get("Origin") not in (None,origin):
+            return self.reply(403,{"error":"origin rejected"})
+        if self.path!="/health": return self.reply(404,{"error":"unknown route"})
+        try:
+            with sqlite3.connect(self.server.database,timeout=2) as db:
+                if db.execute("PRAGMA quick_check").fetchall()!=[("ok",)]: raise ValueError("database integrity")
+                read_state(db)
+            return self.reply(200,{"status":"ok","database":"ok"})
+        except (sqlite3.Error,ValueError):
+            return self.reply(503,{"status":"unhealthy"})
     def do_POST(self):
         origin = "http://127.0.0.1:" + str(self.server.server_port)
         if self.headers.get("Host") != origin[7:] or self.headers.get("Origin") not in (None,origin):

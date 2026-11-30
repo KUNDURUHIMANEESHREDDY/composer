@@ -95,38 +95,45 @@ def prepare(root,s,values,request,roots):
             input=payload,capture_output=True,timeout=10,check=True)
         value=load(adapted.stdout)
     return typed(value,s["route"]["request"])
-def run_once(root,manifest,requests,waves,roots,sinks):
+def start_services(root,manifest,tmp,stack,environment=None):
     ports={}
+    processes={}
+    for i,s in enumerate(manifest["steps"]):
+        service=s["service"]
+        p=subprocess.Popen([sys.executable,"-B",str(root/service/s["bundle"]/"server.py"),"--database",
+            str(Path(tmp)/f"service-{i}.sqlite")],cwd=tmp,env=environment,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
+        stack.callback(stop,p)
+        ready=queue.Queue(maxsize=1)
+        threading.Thread(target=lambda proc=p,q=ready:q.put(proc.stdout.readline()),daemon=True).start()
+        try: port=int(ready.get(timeout=15))
+        except (queue.Empty,ValueError) as exc: raise TransientTransport("service startup failed") from exc
+        if not 1<=port<=65535 or port in ports.values() or p.poll() is not None: raise TransientTransport("invalid service port")
+        ports[service]=port
+        processes[service]=p
+    return ports,processes
+def execute_requests(root,requests,waves,roots,sinks,ports):
+    responses=[]; calls=0
+    with ThreadPoolExecutor(max_workers=min(8,len(ports))) as pool:
+        for request in requests:
+            if len(roots)>1 and (type(request) is not dict or set(request)!=set(roots)): raise ValueError("multiple roots require named requests")
+            values={}
+            for wave in waves:
+                # Prepare every request before sending any mutation in this wave.
+                prepared=[(s,prepare(root,s,values,request,roots)) for s in wave]
+                futures=[(s,pool.submit(call,ports[s["service"]],s["route"],v)) for s,v in prepared]
+                errors=[]
+                for s,f in futures:
+                    try: values[s["service"]]=f.result();calls+=1
+                    except Exception as exc: errors.append(exc)
+                # Wait for all dispatched siblings, then fail before any dependent wave.
+                if errors:
+                    raise next((e for e in errors if not isinstance(e,TransientTransport)),errors[0])
+            responses.append(values[sinks[0]] if len(sinks)==1 else {s:values[s] for s in sinks})
+    return {"responses":responses,"http_calls":calls}
+def run_once(root,manifest,requests,waves,roots,sinks):
     with tempfile.TemporaryDirectory(prefix="composer-http-graph-") as tmp, ExitStack() as stack:
-        for i,s in enumerate(manifest["steps"]):
-            service=s["service"]
-            p=subprocess.Popen([sys.executable,"-B",str(root/service/s["bundle"]/"server.py"),"--database",
-                str(Path(tmp)/f"service-{i}.sqlite")],cwd=tmp,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True)
-            stack.callback(stop,p)
-            ready=queue.Queue(maxsize=1)
-            threading.Thread(target=lambda proc=p,q=ready:q.put(proc.stdout.readline()),daemon=True).start()
-            try: port=int(ready.get(timeout=15))
-            except (queue.Empty,ValueError) as exc: raise TransientTransport("service startup failed") from exc
-            if not 1<=port<=65535 or port in ports.values() or p.poll() is not None: raise TransientTransport("invalid service port")
-            ports[service]=port
-        responses=[]; calls=0
-        with ThreadPoolExecutor(max_workers=min(8,len(ports))) as pool:
-            for request in requests:
-                if len(roots)>1 and (type(request) is not dict or set(request)!=set(roots)): raise ValueError("multiple roots require named requests")
-                values={}
-                for wave in waves:
-                    # Prepare every request before sending any mutation in this wave.
-                    prepared=[(s,prepare(root,s,values,request,roots)) for s in wave]
-                    futures=[(s,pool.submit(call,ports[s["service"]],s["route"],v)) for s,v in prepared]
-                    errors=[]
-                    for s,f in futures:
-                        try: values[s["service"]]=f.result();calls+=1
-                        except Exception as exc: errors.append(exc)
-                    # Wait for all dispatched siblings, then fail before any dependent wave.
-                    if errors:
-                        raise next((e for e in errors if not isinstance(e,TransientTransport)),errors[0])
-                responses.append(values[sinks[0]] if len(sinks)==1 else {s:values[s] for s in sinks})
-        return {"responses":responses,"http_calls":calls}
+        ports,_=start_services(root,manifest,tmp,stack)
+        return execute_requests(root,requests,waves,roots,sinks,ports)
 def run(root,manifest,requests):
     waves,roots,sinks=validate_manifest(manifest)
     if not 1<=len(requests)<=32: raise ValueError("invalid request count")

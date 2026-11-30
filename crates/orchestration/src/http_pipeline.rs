@@ -208,6 +208,7 @@ pub(crate) fn verify_http_pipeline(provider:&dyn CompositionModel,requirement:&s
         "service_count":steps.len(),"waves":actual["waves"],"max_wave_width":actual["max_wave_width"],
         "recovery_attempts":actual["recovery_attempts"],"recovery_scope":"discard isolated batch and replay once on transient transport failure",
         "manifest_sha256":digest(&manifest_bytes),"driver_sha256":digest(driver.as_bytes()),
+        "oracle_sha256":digest(&serde_json::to_vec(oracle).map_err(|e|e.to_string())?),
         "adapter_sha256":adapters,"routes":manifest["steps"],"independent_end_to_end_verified":true}))
 }
 

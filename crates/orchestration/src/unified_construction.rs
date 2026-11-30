@@ -619,6 +619,9 @@ mod live_tests{
             assert_eq!(proof["whole_architecture_verified"],false);
             assert!(dest.join("http-pipeline.py").is_file());
             assert!(dest.join("http-adapter-1.py").is_file());
+            let second=root.join("second");
+            construct_verified_http(&HttpModel,&format!("{req} Revised release."),&catalog,&oracle,&second).unwrap();
+            crate::local_deployment::tests::exercise_release_store(&root,&dest,&second,&oracle);
         });
         fs::remove_dir_all(root).unwrap();
         if let Err(e)=result{std::panic::resume_unwind(e);}

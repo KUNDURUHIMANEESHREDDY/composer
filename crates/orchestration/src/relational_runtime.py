@@ -130,6 +130,13 @@ class Handler(BaseHTTPRequestHandler):
         return self.headers.get("Host")==origin[7:] and self.headers.get("Origin") in (None,origin)
     def do_GET(self):
         if not self.allowed(): return self.reply(403,{"error":"origin rejected"})
+        if self.path=="/health":
+            try:
+                with closing(connect(self.server.database)) as db:
+                    if db.execute("PRAGMA quick_check").fetchall()!=[("ok",)]: raise ValueError("database integrity")
+                return self.reply(200,{"status":"ok","database":"ok"})
+            except (sqlite3.Error,ValueError):
+                return self.reply(503,{"status":"unhealthy"})
         if self.path=="/manifest.json": return self.reply(200,{k:v for k,v in CONFIG["routes"].items() if not v.get("batch") and not v.get("control")})
         static={"/":("index.html","text/html; charset=utf-8"),"/ui.js":("ui.js","text/javascript; charset=utf-8")}
         if self.path not in static: return self.reply(404,{"error":"not found"})
