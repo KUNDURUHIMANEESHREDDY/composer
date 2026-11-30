@@ -892,15 +892,23 @@ fn record_two_phase_commit(
     directory: &Path,
     decision: &TwoPhaseCommitDecision,
 ) -> Result<PathBuf, PolyglotError> {
-    use std::io::Write;
     validate_two_phase_decision(decision)?;
-    fs::create_dir(directory)?;
     let envelope = TwoPhaseDecisionEnvelope {
         decision: decision.clone(),
         sha256: two_phase_decision_hash(decision)?,
     };
     let bytes = serde_json::to_vec(&envelope)?;
-    if bytes.len() > 4096 {
+    sync_commit_journal(directory, &bytes, 4096)
+}
+
+fn sync_commit_journal(
+    directory: &Path,
+    bytes: &[u8],
+    max: usize,
+) -> Result<PathBuf, PolyglotError> {
+    use std::io::Write;
+    fs::create_dir(directory)?;
+    if bytes.len() > max {
         return Err(PolyglotError::InvalidOutput(
             "two-phase journal exceeds bound".into(),
         ));
@@ -955,6 +963,33 @@ fn load_two_phase_commit(path: &Path) -> Result<TwoPhaseCommitDecision, Polyglot
 /// synced decision and independently determine whether each participant is
 /// still prepared or has already committed. Replaying a completed decision
 /// is idempotent. No rollback is ever chosen after COMMIT was recorded.
+fn recover_prepared_participant(
+    name: &str,
+    gid: &str,
+    before: &serde_json::Value,
+    after: &serde_json::Value,
+    observe: impl Fn() -> Result<serde_json::Value, PolyglotError>,
+) -> Result<bool, PolyglotError> {
+    let prepared = DisposablePostgres::prepared_count_named(name, gid)?;
+    let rows = observe()?;
+    let replayed = if prepared == 1 && rows == *before {
+        DisposablePostgres::query_named(name, &format!("COMMIT PREPARED '{gid}'"))?;
+        true
+    } else if prepared == 0 && rows == *after {
+        false
+    } else {
+        return Err(PolyglotError::InvalidOutput(
+            "database state disagrees with durable commit decision".into(),
+        ));
+    };
+    if DisposablePostgres::prepared_count_named(name, gid)? != 0 || observe()? != *after {
+        return Err(PolyglotError::InvalidOutput(
+            "post-recovery participant state is not independently verified".into(),
+        ));
+    }
+    Ok(replayed)
+}
+
 fn recover_two_phase_commit(path: &Path) -> Result<serde_json::Value, PolyglotError> {
     let decision = load_two_phase_commit(path)?;
     if DisposablePostgres::container_id(&decision.primary_name)? != decision.primary_container_id
@@ -984,24 +1019,12 @@ fn recover_two_phase_commit(path: &Path) -> Result<serde_json::Value, PolyglotEr
             &after_second,
         ),
     ] {
-        let prepared = DisposablePostgres::prepared_count_named(name, gid)?;
-        let rows = DisposablePostgres::rows_named(name)?;
-        if prepared == 1 && rows == *before {
-            DisposablePostgres::query_named(name, &format!("COMMIT PREPARED '{gid}'"))?;
+        if recover_prepared_participant(name, gid, before, after, || {
+            DisposablePostgres::rows_named(name)
+        })? {
             commits_replayed += 1;
-        } else if prepared == 0 && rows == *after {
-            already_committed += 1;
         } else {
-            return Err(PolyglotError::InvalidOutput(
-                "database state disagrees with durable commit decision".into(),
-            ));
-        }
-        if DisposablePostgres::prepared_count_named(name, gid)? != 0
-            || DisposablePostgres::rows_named(name)? != *after
-        {
-            return Err(PolyglotError::InvalidOutput(
-                "post-recovery participant state is not independently verified".into(),
-            ));
+            already_committed += 1;
         }
     }
     Ok(serde_json::json!({
@@ -3575,6 +3598,13 @@ mod native_tests;
 #[cfg(test)]
 #[path = "polyglot_native_multifile_tests.rs"]
 mod native_multifile_tests;
+
+#[path = "relational_postgres.rs"]
+mod relational_postgres;
+pub use relational_postgres::{
+    RelationalPostgresParticipant, RelationalPostgresTransaction,
+    verify_relational_postgres_transaction,
+};
 
 #[cfg(test)]
 #[path = "polyglot_abi_tests.rs"]

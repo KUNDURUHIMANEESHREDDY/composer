@@ -95,3 +95,8 @@ pub use schema_migration::{
     Column, ColumnType, DatabaseSchema, SchemaMigration, SchemaMigrationRequest, SqlDialect, Table,
     compile_schema_migration,
 };
+
+pub use polyglot::{
+    RelationalPostgresParticipant, RelationalPostgresTransaction,
+    verify_relational_postgres_transaction,
+};
