@@ -4,7 +4,7 @@ pub(crate) fn oci_script()->Result<String,String>{
     let local=crate::local_deployment::deployment_script()?;
     let lib=local.split_once("\nif __name__==\"__main__\":").ok_or("missing local deployment library boundary")?.0;
     let runtime=format!("{lib}\nOPTIMIZED_ADAPTERS=False\n{}\n{}\n{}",include_str!("runtime_observability.py"),include_str!("production_gateway.py"),include_str!("container_runtime.py"));
-    Ok(format!("{lib}\nCONTAINER_RUNTIME={}\n{}\n{}\n{}",serde_json::to_string(&runtime).map_err(|e|e.to_string())?,include_str!("performance_profile.py"),include_str!("cloud_production.py"),include_str!("oci_deployment.py")))
+    Ok(format!("{lib}\nCONTAINER_RUNTIME={}\n{}\n{}\n{}\n{}",serde_json::to_string(&runtime).map_err(|e|e.to_string())?,include_str!("performance_profile.py"),include_str!("resource_plan.py"),include_str!("cloud_production.py"),include_str!("oci_deployment.py")))
 }
 pub fn run_oci_deployment(args:&[String])->Result<(),String>{
     // Windows command lines are limited to 32K; use an owned temporary

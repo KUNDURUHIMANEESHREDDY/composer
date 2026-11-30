@@ -82,7 +82,7 @@ pub use relational::{InferredRelationalDraft,draft_inferred_relational};
 pub use relational::{RelationalEvolution,RelationalEvolutionPlan,compile_relational_evolution};
 
 mod relational_publication;
-pub use relational_publication::RelationalBuildContract;
+pub use relational_publication::{RelationalBuildContract,tune_verified_relational};
 
 mod relational_transaction;
 pub use relational_transaction::{GeneratedRelationalParticipant,GeneratedRelationalTransaction,verify_generated_relational_transaction};
@@ -108,7 +108,7 @@ mod interface_batch;
 pub use interface_batch::compose_interface_batch;
 
 mod native_construction;
-pub use native_construction::construct_verified_relational;
+pub use native_construction::{construct_verified_relational,construct_verified_tuned_relational};
 
 mod fullstack_publication;
 pub use native_construction::construct_verified_fullstack;
@@ -129,3 +129,6 @@ pub use local_deployment::{run_local_deployment,deploy_verified_bundle};
 
 mod oci_deployment;
 pub use oci_deployment::run_oci_deployment;
+
+mod pg_replica_pool;
+pub use pg_replica_pool::run_postgres_pool;

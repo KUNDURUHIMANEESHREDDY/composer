@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 from contextlib import closing
@@ -45,17 +46,17 @@ def call(origin,path,body):
         if len(raw)>1048576: raise ValueError("response too large")
         return response.code,json.loads(raw)
 
-def verify(stage,model,oracle):
+def verify(stage,model,oracle,tuning=None,profile=False):
     if set(oracle)!={"cases","expected_rows"} or not isinstance(oracle["cases"],list) or not 1<=len(oracle["cases"])<=128:
         raise ValueError("invalid independent acceptance contract")
     tables=model["schema"]["tables"]
     if set(oracle["expected_rows"])!=set(tables): raise ValueError("oracle must cover every table")
     required={f"/api/{t}/{op}" for t in tables for op in ("create","read","update","remove")}
-    covered=set()
+    covered=set();latencies=[]
     with tempfile.TemporaryDirectory(prefix="composer-relational-proof-") as work:
         database=Path(work)/"state.sqlite"
         with open(Path(work)/"stderr.log","w",encoding="utf-8") as err:
-            child=subprocess.Popen([sys.executable,str(stage/"server.py"),"--database",str(database)],stdout=subprocess.PIPE,stderr=err,text=True)
+            child=subprocess.Popen([sys.executable,"-B",str(stage/"server.py"),"--database",str(database)]+(["--tuning",tuning] if tuning else []),stdout=subprocess.PIPE,stderr=err,text=True)
             try:
                 ready=queue.Queue(maxsize=1)
                 threading.Thread(target=lambda:ready.put(child.stdout.readline()),daemon=True).start()
@@ -65,7 +66,9 @@ def verify(stage,model,oracle):
                 for i,case in enumerate(oracle["cases"]):
                     if set(case)!={"path","request","status","response"} or type(case["status"]) is not int:
                         raise ValueError("invalid case")
+                    start=time.perf_counter_ns()
                     observed=call(origin,case["path"],case["request"])
+                    latencies.append(time.perf_counter_ns()-start)
                     if observed[0]!=case["status"] or json.dumps(observed[1],sort_keys=True)!=json.dumps(case["response"],sort_keys=True):
                         raise ValueError(f"independent HTTP case {i+1} failed")
                     if case["status"]==200: covered.add(case["path"])
@@ -86,7 +89,9 @@ def verify(stage,model,oracle):
                     child.kill()
                     child.wait(timeout=10)
                 child.stdout.close()
-    return {"http_cases_passed":len(oracle["cases"]),"all_crud_routes_exercised":True,"independent_database_rows_checked":True}
+    proof={"http_cases_passed":len(oracle["cases"]),"all_crud_routes_exercised":True,"independent_database_rows_checked":True}
+    if profile:proof["request_ns"]=latencies;proof["batch_ns"]=sum(latencies)
+    return proof
 
 def publish(binary,model_path,oracle_path,destination):
     if os.name!="nt": raise ValueError("Windows no-replacement directory rename is required")

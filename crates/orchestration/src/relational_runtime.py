@@ -5,6 +5,8 @@ import sqlite3
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from contextlib import closing
+from collections import OrderedDict
+import time
 
 ROOT=Path(__file__).resolve().parent
 SAFE=9007199254740991
@@ -40,10 +42,24 @@ def catalog(db):
         expected_fk={(f["column"],f["references"],"id","RESTRICT") for f in CONFIG["foreign_keys"] if f["table"]==n}
         if actual_fk!=expected_fk: raise ValueError("foreign key drift")
     if db.execute("PRAGMA foreign_key_check").fetchone(): raise ValueError("foreign key violation")
-def initialize(path):
+# Fixed opt-in candidate. No caller-provided SQL, no changes to existing files.
+TUNING_DEFAULT="baseline"
+TUNING_INDEXES=None
+def index_candidates():
+    pairs=sorted({(r["table"],r["filter"]) for r in CONFIG["routes"].values()
+                  if r.get("query") and r.get("filter") not in (None,"id")})
+    if TUNING_INDEXES is None:return pairs[:16]
+    selected=[tuple(p) for p in TUNING_INDEXES]
+    if len(selected)>16 or len(set(selected))!=len(selected) or any(p not in pairs for p in selected):raise ValueError("invalid index plan")
+    return selected
+def initialize(path,tuning="baseline"):
     new=not path.exists()
     with closing(connect(path)) as db, db:
-        if new: db.executescript(CONFIG["ddl"])
+        if new:
+            db.executescript(CONFIG["ddl"])
+            if tuning=="indexed_cache":
+                for i,(table,column) in enumerate(index_candidates()):
+                    db.execute("CREATE INDEX "+ident("composer_idx_"+str(i))+" ON "+ident(table)+"("+ident(column)+")")
         catalog(db)
 
 def perform_query(db,route,data):
@@ -108,6 +124,51 @@ def execute_request(database,route,data):
     with closing(connect(database)) as db,db:
         db.execute("BEGIN IMMEDIATE")
         return perform(db,route,data)
+class ReadCache:
+    """One read-only connection; invalidate on every external SQLite commit."""
+    def __init__(self,path):
+        self.db=connect(path)
+        self.db.execute("PRAGMA query_only=ON")
+        self.version=self.db.execute("PRAGMA data_version").fetchone()[0]
+        self.values=OrderedDict();self.seen=OrderedDict()
+        self.hits=0;self.misses=0;self.invalidations=0
+        self.bytes=0
+    def close(self):self.db.close()
+    def refresh(self):
+        version=self.db.execute("PRAGMA data_version").fetchone()[0]
+        if version!=self.version:
+            self.version=version;self.values.clear();self.seen.clear();self.bytes=0;self.invalidations+=1
+        return version
+    def read(self,route,data):
+        check(data,route["request"])
+        if not (route.get("query") or route.get("operation")=="read"):
+            raise ValueError("cache accepts read-only routes")
+        version=self.refresh()
+        key=json.dumps([route["name"],data],sort_keys=True,separators=(",",":"),ensure_ascii=True)
+        if key in self.values:
+            self.hits+=1;self.values.move_to_end(key)
+            return json.loads(self.values[key])
+        self.misses+=1
+        # A read transaction provides a consistent snapshot even with an
+        # external writer. Cache only if the observed version stays stable.
+        self.db.execute("BEGIN")
+        try:result=perform(self.db,route,data)
+        finally:self.db.rollback()
+        if self.refresh()!=version:return result
+        count=self.seen.get(key,0)+1
+        self.seen[key]=count;self.seen.move_to_end(key)
+        if len(self.seen)>128:self.seen.popitem(last=False)
+        if count>=2:
+            raw=json.dumps(result,ensure_ascii=True,separators=(",",":"))
+            size=len(key)+len(raw)
+            if size<=65536:
+                while self.values and (len(self.values)>=64 or self.bytes+size>262144):
+                    old,value=self.values.popitem(last=False);self.bytes-=len(old)+len(value)
+                self.values[key]=raw;self.bytes+=size
+        return result
+def database_health(database):
+    with closing(connect(database)) as db:
+        if db.execute("PRAGMA quick_check").fetchall()!=[("ok",)]: raise ValueError("database integrity")
 def authorize_control(headers): return False
 class Handler(BaseHTTPRequestHandler):
     def setup(self):
@@ -132,10 +193,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed(): return self.reply(403,{"error":"origin rejected"})
         if self.path=="/health":
             try:
-                with closing(connect(self.server.database)) as db:
-                    if db.execute("PRAGMA quick_check").fetchall()!=[("ok",)]: raise ValueError("database integrity")
+                database_health(self.server.database)
                 return self.reply(200,{"status":"ok","database":"ok"})
-            except (sqlite3.Error,ValueError):
+            except DATABASE_ERRORS+(ValueError,):
                 return self.reply(503,{"status":"unhealthy"})
         if self.path=="/manifest.json": return self.reply(200,{k:v for k,v in CONFIG["routes"].items() if not v.get("batch") and not v.get("control")})
         static={"/":("index.html","text/html; charset=utf-8"),"/ui.js":("ui.js","text/javascript; charset=utf-8")}
@@ -152,7 +212,8 @@ class Handler(BaseHTTPRequestHandler):
             lengths=self.headers.get_all("Content-Length") or []
             if len(lengths)!=1 or not 0<int(lengths[0])<=65536: raise ValueError("length")
             data=json.loads(self.rfile.read(int(lengths[0])),object_pairs_hook=unique)
-            result=execute_request(self.server.database,route,data)
+            cache=getattr(self.server,"read_cache",None)
+            result=cache.read(route,data) if cache is not None and (route.get("query") or route.get("operation")=="read") else execute_request(self.server.database,route,data)
             return self.reply(200,result)
         except LookupError: return self.reply(404,{"error":"record not found"})
         except INTEGRITY_ERRORS: return self.reply(409,{"error":"constraint rejected"})
@@ -162,9 +223,14 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--database",type=Path,required=True)
     parser.add_argument("--port",type=int,default=0)
+    parser.add_argument("--tuning",choices=["baseline","indexed_cache"],default=TUNING_DEFAULT)
     args=parser.parse_args()
-    initialize(args.database)
+    initialize(args.database,args.tuning)
     with HTTPServer(("127.0.0.1",args.port),Handler) as server:
         server.database=args.database
-        print(server.server_port,flush=True)
-        server.serve_forever()
+        server.read_cache=ReadCache(args.database) if args.tuning=="indexed_cache" else None
+        try:
+            print(server.server_port,flush=True)
+            server.serve_forever()
+        finally:
+            if server.read_cache is not None:server.read_cache.close()

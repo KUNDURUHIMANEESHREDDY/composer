@@ -137,7 +137,7 @@ def execute_requests(root,requests,waves,roots,sinks,ports,observe=None,inline=F
             outcome="contract_or_http_failure";raise
         finally:observe(s["service"],outcome,__import__("time").monotonic()-started)
     responses=[]; calls=0
-    with ThreadPoolExecutor(max_workers=min(8,len(ports))) as pool:
+    with ThreadPoolExecutor(max_workers=min(8,max(map(len,waves)))) as pool:
         for request in requests:
             if len(roots)>1 and (type(request) is not dict or set(request)!=set(roots)): raise ValueError("multiple roots require named requests")
             values={}

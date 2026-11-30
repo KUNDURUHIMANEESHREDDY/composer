@@ -23,6 +23,17 @@ for invalid in [{"a":True,"flag":True,"text":"x"},{"a":9007199254740992,"flag":F
     else:raise AssertionError("invalid inline mapping accepted")
 trial=lambda ns,launches:{"batch_ns":ns,"request_ns":[ns],"adapter_process_launches":launches,"verified":True}
 assert not m.performance_gate([trial(100,1)]*3,[trial(110,0)]*3)["admitted"]
+usage={"release":proof["release"],"current":{"cpu_request_m":100,"cpu_limit_m":1000,"memory_request_mib":128,"memory_limit_mib":512},
+       "samples":[{"cpu_m":150,"memory_mib":300}]*3}
+plan=m.resource_plan(proof,usage)
+assert plan["replicas"]==1 and plan["applied"] is False and plan["proposed"]["cpu_request_m"]==200
+assert plan["proposed"]["memory_request_mib"]==384
+usage["samples"]=[{"cpu_m":5,"memory_mib":10}]*3
+assert m.resource_plan(proof,usage)["action"]=="hold"
+usage["release"]="wrong"
+try:m.resource_plan(proof,usage)
+except ValueError:pass
+else:raise AssertionError("foreign release usage accepted")
 assert m.performance_gate([trial(100,1)]*3,[trial(60,0)]*3)["admitted"]
 assert not m.performance_gate([trial(100,1)]*3,[{**trial(60,0),"verified":False}]*3)["admitted"]
 with tempfile.TemporaryDirectory() as tmp:

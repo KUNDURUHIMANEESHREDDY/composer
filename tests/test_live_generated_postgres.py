@@ -88,6 +88,45 @@ with tempfile.TemporaryDirectory(prefix="composer-http-pg-") as tmp:
             assert db.execute("SELECT id,label FROM projects ORDER BY id").fetchall()==[(1,"O'Reilly")]
             assert db.execute("SELECT id,project_id,done,label FROM tasks ORDER BY id").fetchall()==[(2,1,True,"first")]
         print("PostgreSQL generated HTTP: CRUD, filtering, joins, FK enforcement, batch rollback/commit, service restart, independent rows PASS")
+        # Independently verify horizontal application replicas against ONE
+        # isolated PostgreSQL database. No production DSN is accessed.
+        import contextlib,importlib.util,urllib.request,urllib.error
+        from concurrent.futures import ThreadPoolExecutor
+        spec=importlib.util.spec_from_file_location("pool",repo/"crates/orchestration/src/pg_replica_pool.py")
+        poolmod=importlib.util.module_from_spec(spec);spec.loader.exec_module(poolmod)
+        token=uuid.uuid4().hex+uuid.uuid4().hex
+        with contextlib.ExitStack() as stack:
+            replicas=poolmod.launch(root,2,worker,stack)
+            pool=poolmod.Pool(replicas,poolmod.public_routes(root))
+            gateway=stack.enter_context(poolmod.server_for(pool,token))
+            thread=threading.Thread(target=gateway.serve_forever,daemon=True);thread.start()
+            stack.callback(lambda:(gateway.shutdown(),thread.join(10)))
+            def routed(path,obj):
+                req=urllib.request.Request(f"http://127.0.0.1:{gateway.server_port}"+path,
+                    data=json.dumps(obj).encode(),headers={"Content-Type":"application/json","Authorization":"Bearer "+token})
+                opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                try:r=opener.open(req,timeout=30)
+                except urllib.error.HTTPError as e:r=e
+                with r:return r.status,json.loads(r.read())
+            # Two parallel clients per wave, independent IDs and exact results.
+            with ThreadPoolExecutor(max_workers=2) as ex:
+                for i in range(100,112,2):
+                    rows=[{"id":n,"label":f"project-{n}"} for n in (i,i+1)]
+                    futures=[ex.submit(routed,"/api/projects/create",row) for row in rows]
+                    assert [f.result() for f in futures]==[(200,row) for row in rows]
+                conflict={"id":200,"label":"only-once"}
+                fs=[ex.submit(routed,"/api/projects/create",conflict) for _ in range(2)]
+                assert sorted(f.result()[0] for f in fs)==[200,409]
+            assert all(v>0 for v in pool.counts.values())
+            assert routed("/api/projects/read",{"id":200})==(200,conflict)
+            # Fail the first replica; route to the other without replay.
+            poolmod.stop(replicas[0].process)
+            assert routed("/api/projects/create",{"id":201,"label":"failover"})==(200,{"id":201,"label":"failover"})
+            assert routed("/api/projects/read",{"id":100})==(200,{"id":100,"label":"project-100"})
+            with psycopg.connect(admin) as db:
+                assert db.execute("SELECT id,label FROM projects ORDER BY id").fetchall()==[(1,"O'Reilly")]+[(i,f"project-{i}") for i in range(100,112)]+[(200,"only-once"),(201,"failover")]
+                assert db.execute("SELECT id,project_id,done,label FROM tasks ORDER BY id").fetchall()==[(2,1,True,"first")]
+        print("PostgreSQL shared persistence: 2 replicas, concurrent inserts, conflicting unique key, failover and independent rows PASS",flush=True)
     finally:
         if server is not None:stop(server)
         subprocess.run(["docker","rm","-f",name],capture_output=True,timeout=30)

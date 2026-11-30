@@ -59,6 +59,9 @@ def pg_catalog(db):
         expected_fk={(f["column"],f["references"],"id","public","r","a",True,False,1) for f in CONFIG["foreign_keys"] if f["table"]==name}
         if observed_fk!=expected_fk or len(fks)!=len(expected_fk):raise ValueError("foreign key drift")
 
+def database_health(_database):
+    with pg_connect() as db:
+        if db.execute("SELECT 1 AS ready").fetchone()!={"ready":1}:raise ValueError("database unavailable")
 def execute_request(_database,route,data):
     if route.get("control"):
         return tx_request(route["control"],data)

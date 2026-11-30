@@ -146,13 +146,14 @@ def cloud_job(proof,image,namespace,name,secret):
         "volumes":[{"name":"scratch","emptyDir":{"sizeLimit":"64Mi"}},{"name":"oracle","secret":{"secretName":secret,"items":[{"key":"oracle.json","path":"oracle.json"}]}}]}}}}
 def main_oci():
     parser=argparse.ArgumentParser(description="Package and verify private Composer containers")
-    parser.add_argument("action",choices=["package","profile","verify","deploy","cloud-plan","cloud-verify","production-plan","production-deploy","production-rollback","production-monitor"])
+    parser.add_argument("action",choices=["package","profile","resource-plan","verify","deploy","cloud-plan","cloud-verify","production-plan","production-deploy","production-rollback","production-monitor"])
     parser.add_argument("--package",required=True,type=Path);parser.add_argument("--oracle",required=True,type=Path)
     parser.add_argument("--bundle",type=Path);parser.add_argument("--base")
     parser.add_argument("--image");parser.add_argument("--namespace");parser.add_argument("--secret");parser.add_argument("--context")
     parser.add_argument("--app");parser.add_argument("--token-secret");parser.add_argument("--storage-class");parser.add_argument("--storage-gib",type=int,default=1)
     parser.add_argument("--samples",type=int,default=1);parser.add_argument("--interval",type=int,default=5)
     parser.add_argument("--optimize",action="store_true");parser.add_argument("--pairs",type=int,default=3)
+    parser.add_argument("--usage",type=Path)
     a=parser.parse_args()
     if not a.package.is_absolute() or not a.oracle.is_absolute():raise ValueError("absolute package/oracle required")
     oracle=load(regular(a.oracle,LIMIT));requests_from(oracle)
@@ -162,6 +163,9 @@ def main_oci():
         emit(package(a.bundle,oracle,a.package,a.base,a.optimize,a.pairs));return
     proof=check_package(a.package,oracle)
     if a.action=="profile":emit(profile_bundle(a.package/"bundle",oracle,a.pairs));return
+    if a.action=="resource-plan":
+        if a.usage is None or not a.usage.is_absolute():raise ValueError("absolute usage sample file required")
+        emit(resource_plan(proof,load(regular(a.usage,LIMIT))));return
     if a.action=="verify":
         ident,verified=build_image(a.package,oracle);emit({"image_id":ident,"smoke":verified});return
     if a.action=="deploy":deploy(a.package,oracle);return

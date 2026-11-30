@@ -76,6 +76,7 @@ def profile_bundle(root,oracle,pairs=3):
     return {"release":release,"oracle_sha256":sha(canonical(oracle)),
         "scope":"local HTTP graph, fresh SQLite per trial; excludes startup from request latency",
         "platform":platform.system(),"python":sys.version.split()[0],
+        "worker_budget":max(map(len,validate_manifest(manifest)[0])),
         "bottlenecks":sorted(({"stage":s,"aggregate_ns":v} for s,v in buckets.items()),key=lambda x:-x["aggregate_ns"]),
         "baseline":baseline,"candidate":candidate,"gate":gate,
         "selected_strategy":"inline_typed_projection" if gate["admitted"] else "subprocess_adapter",
