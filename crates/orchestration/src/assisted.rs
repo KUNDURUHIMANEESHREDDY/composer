@@ -161,7 +161,8 @@ impl CompositionModel for HttpCompositionModel {
             body["format"] = crate::application_layout::component_schema_for(input);
         }
         if matches!(self.provider, ModelProvider::Ollama)
-            && (system == REGENERATE
+            && (system == crate::glue::SYSTEM
+                || system == REGENERATE
                 || system == crate::contract_draft::SYSTEM
                 || system == crate::spec_extract::SYSTEM
                 || system == crate::spec_extract::CATALOG_SYSTEM

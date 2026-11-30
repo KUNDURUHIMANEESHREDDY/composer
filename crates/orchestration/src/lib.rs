@@ -21,6 +21,7 @@ mod contract_draft;
 pub use contract_draft::{BehavioralContractDraft, DraftExample, draft_behavioral_contract};
 mod core_import;
 mod core_sources;
+mod engineering_memory;
 mod executor;
 mod glue;
 mod glue_search;
@@ -49,7 +50,8 @@ pub use model::{
 };
 pub use scheduler::{
     ApplicationPipelineContract, AtomicArchitectureResult, BindingRequest, OrchestrationError,
-    RegeneratedExecution, binding_requests, execute_architecture, execute_architecture_with_model,
+    RegeneratedExecution, binding_requests, derive_discovery_repairs, execute_architecture,
+    execute_architecture_with_memory, execute_architecture_with_model,
     execute_architecture_with_regeneration, execute_architecture_with_repair,
     execute_atomic_architecture, execute_atomic_architecture_with_pipeline, route_family,
 };

@@ -12,8 +12,7 @@ use crate::{
     BindingManifest, BindingRule, DecisionBinding, DecisionExecutionRecord,
     DecisionExecutionStatus, EXECUTION_SCHEMA_VERSION, EngineEvidence, EngineFamily,
     EvidenceAssurance, ExecutionOutcome, ExecutionSummary, MAX_BINDING_RULES,
-    MAX_ENGINE_EXECUTIONS, SchedulerOptions,
-    executor::{EngineFailure, execute_binding_with_model},
+    MAX_ENGINE_EXECUTIONS, SchedulerOptions, executor::EngineFailure,
 };
 
 #[derive(Debug, Error)]
@@ -93,10 +92,99 @@ pub fn execute_architecture_with_repair(
     alternatives: &BTreeMap<String, Vec<DecisionBinding>>,
     options: &SchedulerOptions,
 ) -> Result<ExecutionOutcome, OrchestrationError> {
-    execute_architecture_internal(plan, manifest, alternatives, options, None)
+    execute_architecture_internal(plan, manifest, alternatives, options, None, None)
 }
 
-/// Run model-proposed typed glue inside the same reviewed scheduler boundary.
+/// Advisory local history only reorders reviewed retries; all engines run fresh.
+pub fn execute_architecture_with_memory(
+    plan: &ArchitecturePlan,
+    manifest: &BindingManifest,
+    alternatives: &BTreeMap<String, Vec<DecisionBinding>>,
+    options: &SchedulerOptions,
+    memory_dir: &std::path::Path,
+) -> Result<ExecutionOutcome, OrchestrationError> {
+    let memory = crate::engineering_memory::EngineeringMemory::open(memory_dir)
+        .map_err(|e| OrchestrationError::Repair(format!("engineering memory unavailable: {e}")))?;
+    execute_architecture_internal(plan, manifest, alternatives, options, Some(&memory), None)
+}
+
+/// Derive source-only recovery queries from an explicitly bound public search.
+/// No new execution binding, contract, owner exception or license review is granted.
+/// The ordinary repair validator and scheduler enforce the same scope and budget.
+pub fn derive_discovery_repairs(
+    plan: &ArchitecturePlan,
+    manifest: &BindingManifest,
+    reviewed: &BTreeMap<String, Vec<DecisionBinding>>,
+) -> Result<BTreeMap<String, Vec<DecisionBinding>>, OrchestrationError> {
+    plan.validate()
+        .map_err(|e| OrchestrationError::Architecture(e.to_string()))?;
+    validate_manifest(plan, manifest)?;
+    validate_repair_alternatives(plan, manifest, reviewed)?;
+    let mut result = reviewed.clone();
+    let mut total: usize = result.values().map(Vec::len).sum();
+    for decision in &plan.decisions {
+        if total >= MAX_BINDING_RULES {
+            break;
+        }
+        if result.contains_key(&decision.id) {
+            continue;
+        }
+        let Some(DecisionBinding::DiscoverPublicGit {
+            query,
+            limit,
+            exclude_owners,
+            registry_absent_only,
+        }) = resolve_binding(decision, manifest)?
+        else {
+            continue;
+        };
+        if !(1..=5).contains(limit)
+            || query.len() > 64
+            || query.trim_start().starts_with('-')
+            || !query
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_'))
+        {
+            continue;
+        }
+        let terms: Vec<_> = query.split_whitespace().collect();
+        if terms.len() < 2 {
+            continue;
+        }
+        // Preserve original terms and order. Broaden progressively by removing
+        // trailing qualifiers, then try the final two terms. Never use model
+        // or failure text as a query and never change public-search filters.
+        let mut variants = vec![terms[..terms.len() - 1].join(" "), terms[..1].join(" ")];
+        if terms.len() > 2 {
+            variants.push(terms[terms.len() - 2..].join(" "));
+        }
+        let mut seen = std::collections::BTreeSet::from([query.trim().to_ascii_lowercase()]);
+        let mut candidates = Vec::new();
+        for q in variants {
+            if total >= MAX_BINDING_RULES {
+                break;
+            }
+            if q.len() < 2 || !seen.insert(q.to_ascii_lowercase()) {
+                continue;
+            }
+            candidates.push(DecisionBinding::DiscoverPublicGit {
+                query: q,
+                limit: *limit,
+                exclude_owners: exclude_owners.clone(),
+                registry_absent_only: *registry_absent_only,
+            });
+            total += 1;
+        }
+        if !candidates.is_empty() {
+            result.insert(decision.id.clone(), candidates);
+        }
+    }
+    validate_repair_alternatives(plan, manifest, &result)?;
+    Ok(result)
+}
+
+/// Reuse the same scheduler and trusted bindings, allowing a model to propose
+/// typed glue only within the reviewed verifier contract and attempt budget.
 pub fn execute_architecture_with_model(
     model: &dyn crate::CompositionModel,
     plan: &ArchitecturePlan,
@@ -105,12 +193,18 @@ pub fn execute_architecture_with_model(
     options: &SchedulerOptions,
     memory_dir: Option<&std::path::Path>,
 ) -> Result<ExecutionOutcome, OrchestrationError> {
-    if memory_dir.is_some() {
-        return Err(OrchestrationError::Repair(
-            "engineering memory is not available in this revision".into(),
-        ));
-    }
-    execute_architecture_internal(plan, manifest, alternatives, options, Some(model))
+    let memory = memory_dir
+        .map(crate::engineering_memory::EngineeringMemory::open)
+        .transpose()
+        .map_err(|e| OrchestrationError::Repair(format!("engineering memory unavailable: {e}")))?;
+    execute_architecture_internal(
+        plan,
+        manifest,
+        alternatives,
+        options,
+        memory.as_ref(),
+        Some(model),
+    )
 }
 
 fn execute_architecture_internal(
@@ -118,6 +212,7 @@ fn execute_architecture_internal(
     manifest: &BindingManifest,
     alternatives: &BTreeMap<String, Vec<DecisionBinding>>,
     options: &SchedulerOptions,
+    memory: Option<&crate::engineering_memory::EngineeringMemory>,
     model: Option<&dyn crate::CompositionModel>,
 ) -> Result<ExecutionOutcome, OrchestrationError> {
     plan.validate()
@@ -223,7 +318,8 @@ fn execute_architecture_internal(
                         .filter(|e| e.engine == crate::EngineKind::DiscoverExternalRust)
                 })
                 .collect();
-            let mut result = execute_binding_with_model(
+            let mut active_binding = binding;
+            let mut result = crate::executor::execute_binding_with_model(
                 binding,
                 &discovery,
                 model.map(|m| (m, plan.requirement.as_str())),
@@ -231,12 +327,28 @@ fn execute_architecture_internal(
             if options.auto_repair
                 && let Some(replacements) = alternatives.get(&decision.id)
             {
-                for replacement in replacements {
+                let mut ordered = replacements
+                    .iter()
+                    .map(|replacement| {
+                        let mut sha = digest_json(replacement)?;
+                        if replacement.family() == EngineFamily::Verifier {
+                            sha = digest_json(&(sha, decision.id.as_str()))?;
+                        }
+                        let score =
+                            memory.map_or(0, |m| m.score(&source_plan_sha256, &decision.id, &sha));
+                        Ok::<_, serde_json::Error>((score, sha, replacement))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                ordered.sort_by_key(|(score, _, _)| std::cmp::Reverse(*score));
+                for (_, replacement_sha, replacement) in ordered {
                     let Err(ref failure) = result else { break };
-                    if !retryable_repair_failure(binding, failure)
+                    if !retryable_repair_failure(active_binding, failure)
                         || engine_executions >= options.max_engine_executions
                     {
                         break;
+                    }
+                    if let Some(m) = memory {
+                        m.record(&source_plan_sha256, &decision.id, &fingerprint, false);
                     }
                     repair_attempts.push(crate::RepairAttempt {
                         decision_id: decision.id.clone(),
@@ -244,13 +356,11 @@ fn execute_architecture_internal(
                         failure_class: failure.class,
                         failure: failure.message.clone(),
                     });
-                    fingerprint = digest_json(replacement)?;
-                    if replacement.family() == EngineFamily::Verifier {
-                        fingerprint = digest_json(&(fingerprint, decision.id.as_str()))?;
-                    }
+                    fingerprint = replacement_sha;
+                    active_binding = replacement;
                     engine_executions += 1;
                     // A retry is a fresh engine invocation, never cached proof.
-                    result = execute_binding_with_model(
+                    result = crate::executor::execute_binding_with_model(
                         replacement,
                         &discovery,
                         model.map(|m| (m, plan.requirement.as_str())),
@@ -260,6 +370,11 @@ fn execute_architecture_internal(
             match result {
                 Ok(evidence) => {
                     let status = status_for_evidence(&evidence);
+                    if status == DecisionExecutionStatus::Verified
+                        && let Some(m) = memory
+                    {
+                        m.record(&source_plan_sha256, &decision.id, &fingerprint, true);
+                    }
                     cache.insert(fingerprint, evidence.clone());
                     evidence_by_sha
                         .entry(evidence.payload_sha256.clone())
@@ -268,7 +383,13 @@ fn execute_architecture_internal(
                     records[index].evidence_sha256 = Some(evidence.payload_sha256.clone());
                     records[index].reused_evidence = false;
                 }
-                Err(EngineFailure { class, message }) => {
+                Err(failure) => {
+                    if retryable_repair_failure(active_binding, &failure)
+                        && let Some(m) = memory
+                    {
+                        m.record(&source_plan_sha256, &decision.id, &fingerprint, false);
+                    }
+                    let EngineFailure { class, message } = failure;
                     records[index].status = DecisionExecutionStatus::Failed;
                     records[index].failure_class = Some(class);
                     records[index].failure = Some(message.clone());
@@ -4092,6 +4213,77 @@ mod source_repair_tests {
         ];
         let approved = crate::assisted::approved_repairs(&manifest, &catalog).unwrap();
         assert_eq!(approved[&id].len(), 1);
+    }
+    #[test]
+    fn derived_discovery_repairs_preserve_scope_and_reviewed_priority() {
+        let (plan, mut manifest, id) = fixture();
+        manifest.rules[0].binding = DecisionBinding::DiscoverPublicGit {
+            query: "strsim nonexistent qualifier".into(),
+            limit: 2,
+            exclude_owners: vec!["excluded".into()],
+            registry_absent_only: true,
+        };
+        let generated = derive_discovery_repairs(&plan, &manifest, &BTreeMap::new()).unwrap();
+        assert_eq!(generated[&id].len(), 3);
+        for candidate in &generated[&id] {
+            let DecisionBinding::DiscoverPublicGit {
+                query,
+                limit,
+                exclude_owners,
+                registry_absent_only,
+            } = candidate
+            else {
+                panic!("wrong engine")
+            };
+            assert!(
+                ["strsim nonexistent", "strsim", "nonexistent qualifier"].contains(&query.as_str())
+            );
+            assert_eq!(*limit, 2);
+            assert_eq!(exclude_owners, &["excluded"]);
+            assert!(*registry_absent_only);
+        }
+        let explicit = BTreeMap::from([(
+            id.clone(),
+            vec![DecisionBinding::DiscoverPublicGit {
+                query: "similarity".into(),
+                limit: 2,
+                exclude_owners: vec!["excluded".into()],
+                registry_absent_only: true,
+            }],
+        )]);
+        let kept = derive_discovery_repairs(&plan, &manifest, &explicit).unwrap();
+        assert_eq!(
+            serde_json::to_value(kept).unwrap(),
+            serde_json::to_value(explicit).unwrap()
+        );
+    }
+    #[test]
+    #[ignore = "requires authenticated GitHub CLI and network"]
+    fn live_generated_source_repair() {
+        let (plan, mut manifest, id) = fixture();
+        manifest.rules[0].binding = binding("strsim zq8f9k2nonexistent", vec![]);
+        let alternatives = derive_discovery_repairs(&plan, &manifest, &BTreeMap::new()).unwrap();
+        let outcome = execute_architecture_with_repair(
+            &plan,
+            &manifest,
+            &alternatives,
+            &SchedulerOptions::default(),
+        )
+        .unwrap();
+        let record = outcome
+            .records
+            .iter()
+            .find(|r| r.decision_id == id)
+            .unwrap();
+        assert_eq!(
+            record.status,
+            DecisionExecutionStatus::Executed,
+            "{:?}",
+            record.failure
+        );
+        assert_eq!(outcome.repair_attempts.len(), 1);
+        assert!(!outcome.summary.verification_complete);
+        println!("generated discovery fallback succeeded; no implementation verification claimed");
     }
     #[test]
     #[ignore = "requires authenticated GitHub CLI and network"]

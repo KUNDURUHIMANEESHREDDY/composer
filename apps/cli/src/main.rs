@@ -268,6 +268,12 @@ enum Command {
         /// Disable automatic architecture repair generation when an engine fails.
         #[arg(long)]
         no_auto_repair: bool,
+        /// Local advisory repair history; never reuses verification evidence.
+        #[arg(long, conflicts_with = "regenerate_provider")]
+        engineering_memory: Option<PathBuf>,
+        /// Derive bounded public-source fallback queries; never auto-approve sources.
+        #[arg(long, conflicts_with_all = ["no_auto_repair", "regenerate_provider"])]
+        discover_replacements: bool,
         /// Bound the number of real engine invocations in this scheduler run.
         #[arg(long, default_value_t = 512)]
         max_engine_executions: usize,
@@ -1267,6 +1273,8 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             regenerate_provider,
             regenerate_model,
             no_auto_repair,
+            engineering_memory,
+            discover_replacements,
             max_engine_executions,
         } => {
             let plan_bytes = read_bounded_regular(&plan, 12 * 1024 * 1024)?;
@@ -1281,6 +1289,11 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
                     serde_json::from_slice(&read_bounded_regular(&path, 8 * 1024 * 1024)?)?
                 }
                 None => std::collections::BTreeMap::new(),
+            };
+            let alternatives = if discover_replacements {
+                composer_orchestration::derive_discovery_repairs(&plan, &manifest, &alternatives)?
+            } else {
+                alternatives
             };
             if let (Some(provider), Some(model)) = (regenerate_provider, regenerate_model) {
                 use composer_orchestration::{
@@ -1323,15 +1336,21 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
                 }
                 return Ok(());
             }
-            let outcome = execute_architecture_with_repair(
-                &plan,
-                &manifest,
-                &alternatives,
-                &SchedulerOptions {
-                    auto_repair: !no_auto_repair,
-                    max_engine_executions,
-                },
-            )?;
+            let options = SchedulerOptions {
+                auto_repair: !no_auto_repair,
+                max_engine_executions,
+            };
+            let outcome = if let Some(path) = engineering_memory {
+                composer_orchestration::execute_architecture_with_memory(
+                    &plan,
+                    &manifest,
+                    &alternatives,
+                    &options,
+                    &path,
+                )?
+            } else {
+                execute_architecture_with_repair(&plan, &manifest, &alternatives, &options)?
+            };
             let bytes = serde_json::to_vec_pretty(&outcome)?;
             if bytes.len() > 32 * 1024 * 1024 {
                 return Err("execution ledger exceeds 32 MiB".into());
