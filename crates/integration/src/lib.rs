@@ -11,6 +11,8 @@ mod contract_batch;
 mod contract_driven;
 mod dependencies;
 mod native_resolution;
+mod polyglot_dependencies;
+pub use polyglot_dependencies::PolyglotDependencyRequest;
 pub use native_resolution::resolve_native_dependencies;
 mod external_discovery;
 mod git_discovery;
@@ -63,7 +65,7 @@ pub use polyglot::{
     ApplicationServiceSession, ApplicationSqliteContract, ApplicationStateTrace,
     ApplicationStateTransition, PolyglotComponent, PolyglotComponentEvidence, PolyglotContractCase,
     PolyglotError, PolyglotOptions, PolyglotPipelineCase, PolyglotResult, ServiceRequestRef,
-    compose_verified_polyglot, validate_application_state_traces,
+    compose_verified_polyglot, compose_verified_polyglot_with_dependencies, validate_application_state_traces,
     verify_staged_application_pipeline, verify_staged_application_workflows,
 };
 pub use upstream_crate::{UpstreamCrateOptions, UpstreamCrateResult, verify_upstream_crate};

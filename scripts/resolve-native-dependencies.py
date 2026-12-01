@@ -134,7 +134,7 @@ def python_resolve(req, cache, root, env):
         sha = info.get("archive_info", {}).get("hashes", {}).get("sha256")
         require(isinstance(sha, str) and sha == digest(wheel), "wheel digest mismatch")
         packages.append({"name": row["metadata"]["name"], "version": row["metadata"]["version"],
-                         "sha256": sha, "requested": row.get("requested", False),
+                         "wheel": wheel.name, "sha256": sha, "requested": row.get("requested", False),
                          "requires": row["metadata"].get("requires_dist", [])})
     return packages, {"wheel_only": True, "target": "native Python interpreter",
                       "native_report_sha256": digest(report)}

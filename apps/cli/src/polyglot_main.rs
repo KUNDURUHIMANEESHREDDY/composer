@@ -1,7 +1,7 @@
 use std::{error::Error, fs, path::PathBuf};
 
 use clap::Parser;
-use composer_integration::{PolyglotOptions, compose_verified_polyglot};
+use composer_integration::{PolyglotDependencyRequest, PolyglotOptions, compose_verified_polyglot_with_dependencies};
 
 const MAX_SPEC_BYTES: u64 = 1024 * 1024;
 
@@ -14,6 +14,9 @@ struct Cli {
     /// JSON file containing PolyglotOptions.
     #[arg(long)]
     spec: PathBuf,
+    /// Optional operator-reviewed JSON array of native dependency requests.
+    #[arg(long)]
+    dependency_spec: Option<PathBuf>,
 }
 
 fn main() {
@@ -34,7 +37,14 @@ fn run() -> Result<(), Box<dyn Error>> {
     }
 
     let options: PolyglotOptions = serde_json::from_slice(&fs::read(&cli.spec)?)?;
-    let result = compose_verified_polyglot(&options)?;
+    let requests: Vec<PolyglotDependencyRequest> = if let Some(path) = cli.dependency_spec {
+        let meta = fs::symlink_metadata(&path)?;
+        if !meta.file_type().is_file() || meta.len() > MAX_SPEC_BYTES {
+            return Err("dependency spec must be a bounded regular file".into());
+        }
+        serde_json::from_slice(&fs::read(path)?)?
+    } else { Vec::new() };
+    let result = compose_verified_polyglot_with_dependencies(&options, &requests)?;
     println!("{}", serde_json::to_string_pretty(&result)?);
     Ok(())
 }

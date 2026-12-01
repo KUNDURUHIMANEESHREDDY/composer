@@ -176,7 +176,18 @@ enum RuntimeFamily {
 pub fn compose_verified_polyglot(
     options: &PolyglotOptions,
 ) -> Result<PolyglotResult, PolyglotError> {
+    compose_verified_polyglot_with_dependencies(options, &[])
+}
+
+/// Opt-in operator-reviewed dependency closures; the original no-dependency
+/// API remains unchanged. No dependency package is installed on the host.
+pub fn compose_verified_polyglot_with_dependencies(
+    options: &PolyglotOptions,
+    requests: &[crate::PolyglotDependencyRequest],
+) -> Result<PolyglotResult, PolyglotError> {
+    use crate::polyglot_dependencies::{prepare, validate_requests};
     validate_options(options)?;
+    validate_requests(options, requests)?;
 
     let target = options.target_root.canonicalize()?;
     let parent = options
@@ -223,10 +234,11 @@ pub fn compose_verified_polyglot(
 
         let mut capability_ids = HashSet::new();
         let mut evidence = Vec::new();
-        let mut prepared_components = Vec::<(String, PathBuf, PathBuf)>::new();
+        let mut prepared_components = Vec::<(String, PathBuf, PathBuf, Option<PathBuf>)>::new();
+        let mut dependency_evidence = Vec::new();
         let mut languages = BTreeSet::new();
 
-        for component in &options.components {
+        for (component_index, component) in options.components.iter().enumerate() {
             let verified = verify_capsule(&component.capsule_root)?;
             let capability_id = verified.manifest.capability_id.clone();
             validate_capability_id(&capability_id)?;
@@ -259,6 +271,17 @@ pub fn compose_verified_polyglot(
 
             let runtime_root = staged_component.join("runtime");
             materialize_runtime_tree(&staged_verified, &runtime_root)?;
+            let dependency_root = if let Some(request) = requests.iter().find(|r| r.component_index == component_index) {
+                let root = staged_component.join("reviewed-dependencies");
+                let report = prepare(request, &root)?;
+                dependency_evidence.push(serde_json::json!({
+                    "component_index": component_index, "capability_id": capability_id,
+                    "runtime_image_id": component.runtime_image_id, "resolution": report
+                }));
+                Some(root)
+            } else {
+                None
+            };
             for (index, case) in component.contract_cases.iter().enumerate() {
                 run_contract_case(
                     &capability_id,
@@ -267,6 +290,7 @@ pub fn compose_verified_polyglot(
                     &staged_component,
                     index + 1,
                     case,
+                    dependency_root.as_deref(),
                 )?;
             }
 
@@ -275,6 +299,7 @@ pub fn compose_verified_polyglot(
                 capability_id.clone(),
                 runtime_root,
                 staged_component.clone(),
+                dependency_root,
             ));
             evidence.push(PolyglotComponentEvidence {
                 capability_id,
@@ -294,8 +319,8 @@ pub fn compose_verified_polyglot(
                 .zip(prepared_components.iter())
                 .enumerate()
             {
-                let (capability_id, runtime_root, staged_component) = prepared;
-                current = execute_component(
+                let (capability_id, runtime_root, staged_component, dependency_root) = prepared;
+                current = execute_component_in_mode_with_dependencies(
                     capability_id,
                     component,
                     runtime_root,
@@ -306,6 +331,8 @@ pub fn compose_verified_polyglot(
                     )),
                     pipeline_index + 1,
                     &current,
+                    ComponentMode::Stateless,
+                    dependency_root.as_deref(),
                 )?;
             }
             if current != pipeline_case.expected_output {
@@ -346,6 +373,7 @@ pub fn compose_verified_polyglot(
                 },
                 "languages": languages,
                 "components": evidence,
+                "reviewed_dependency_closures": dependency_evidence,
             }))?,
         )?;
 
@@ -1467,6 +1495,12 @@ pub fn verify_staged_application_workflows(
             validate_component(component, &staged)?;
             validate_image_id(&component.runtime_image_id)?;
             verify_local_image_id(&component.runtime_image_id)?;
+            // The original cross-group re-verifier has no dependency request
+            // or trusted package identity input. Refuse instead of silently
+            // dropping the dependency closure on replay.
+            if path.join("reviewed-dependencies").exists() {
+                return Err(invalid("dependency-enabled groups require explicit dependency-aware replay"));
+            }
             let runtime = path.join("runtime");
             let mut expected = BTreeMap::new();
             let mut bytes = 0u64;
@@ -2185,14 +2219,17 @@ fn run_contract_case(
     staged_component: &Path,
     case_index: usize,
     case: &PolyglotContractCase,
+    dependency_root: Option<&Path>,
 ) -> Result<(), PolyglotError> {
-    let actual = execute_component(
+    let actual = execute_component_in_mode_with_dependencies(
         capability_id,
         component,
         runtime_root,
         &staged_component.join(format!("contract-{case_index}")),
         case_index,
         &case.input,
+        ComponentMode::Stateless,
+        dependency_root,
     )?;
     if actual != case.expected_output {
         return Err(PolyglotError::OutputMismatch {
@@ -2309,6 +2346,21 @@ fn execute_component_in_mode(
     input: &serde_json::Value,
     mode: ComponentMode<'_>,
 ) -> Result<serde_json::Value, PolyglotError> {
+    execute_component_in_mode_with_dependencies(
+        capability_id, component, runtime_root, case_dir, case_index, input, mode, None,
+    )
+}
+
+fn execute_component_in_mode_with_dependencies(
+    capability_id: &str,
+    component: &PolyglotComponent,
+    runtime_root: &Path,
+    case_dir: &Path,
+    case_index: usize,
+    input: &serde_json::Value,
+    mode: ComponentMode<'_>,
+    dependency_root: Option<&Path>,
+) -> Result<serde_json::Value, PolyglotError> {
     let (storage, session) = match mode {
         ComponentMode::Stateless => (None, None),
         ComponentMode::Storage { root, readonly } => (Some((root, readonly)), None),
@@ -2336,7 +2388,12 @@ fn execute_component_in_mode(
 
     let image_id = &component.runtime_image_id;
     let entrypoint = component.entrypoint.to_string_lossy().replace('\\', "/");
-    let script = runtime_script(component.language);
+    let script = if let Some(root) = dependency_root {
+        crate::polyglot_dependencies::validate_prepared(root, component.language)?;
+        crate::polyglot_dependencies::dependency_runtime_script(component.language, runtime_script(component.language))?
+    } else {
+        runtime_script(component.language).to_owned()
+    };
 
     let name = format!("composer-polyglot-{}", Uuid::new_v4().simple());
     let mut command = Command::new("docker");
@@ -2419,7 +2476,10 @@ fn execute_component_in_mode(
             "fsize=16777216:16777216",
         ]);
     }
-    command.args(["--entrypoint", "sh", image_id, "-c", script]);
+    if let Some(root) = dependency_root {
+        command.args(["--mount", &mount_arg(root, "/deps", true)?]);
+    }
+    command.args(["--entrypoint", "sh", image_id, "-c", &script]);
 
     let docker_log = fs::File::create(case_dir.join("docker.log"))?;
     let docker_err = docker_log.try_clone()?;
