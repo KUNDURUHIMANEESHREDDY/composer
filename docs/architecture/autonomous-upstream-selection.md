@@ -66,3 +66,42 @@ isolation and publication. This bridge does not automatically synthesize
 library adapters, approve sources, or infer independent oracle outputs.
 It has compiled and passed admission regressions but has not completed a
 live selected-source application.
+
+
+## Model-selected unary library process adapters
+
+The reviewed handoff optionally accepts a library interface with input and
+output kinds text, integer or boolean. The constructor CLI accepts an optional
+explicit Ollama model argument. When a library interface is present, it
+extracts a verified source capsule from the exact reviewed repository and
+enumerates bounded top-level callable names. The model chooses an observed
+callable ID, never a code snippet, entrypoint, permission or expected value.
+For Rust, both by-value String and borrowed text are available where supported;
+the compiler must accept the actual selected signature. For Python, the
+runtime enforces types and invokes the chosen function. Independent cases go
+only to the existing isolated component/pipeline verifier.
+
+The generated Python process supports a flat module and one scalar argument.
+The Rust process supports a root library with a simple edition-2021 Cargo
+manifest and string dependency constraints. The adapter adds an explicitly
+reviewed exact serde_json transport dependency. Unsupported features,
+workspaces, build settings and changed upstream constraints are rejected,
+not rewritten into a superficially compatible dependency graph. The original
+Cargo manifest is retained as evidence in the derived capsule; only the
+generated reviewed runtime manifest is materialized. Generated source and
+transport metadata are labeled as derived rather than upstream commit content.
+No upstream source file is overwritten.
+
+The separate main checkout contains ongoing reviewed library-bridge work.
+This worktree preserves that checkout and adapts its bounded callable-selection
+and deterministic Python bridge pattern to the scalar sequential runner.
+It does not supersede that work or establish arbitrary API/ABI synthesis.
+
+The opt-in live_generated_unary_library_pipeline diagnostic requires a
+COMPOSER_UNARY_LIBRARY_FIXTURE directory containing pinned reviewed Python
+reverse_words.py and license bytes, and an authored simple Rust length
+library. Provide COMPOSER_CARGO_LOCAL_REGISTRY with the approved serde_json
+1.0.154 closure, normal native resolver configuration, and exact local
+COMPOSER_PYTHON_IMAGE_ID and COMPOSER_RUST_IMAGE_ID. The test uses a
+deterministic selector to verify actual adapter creation and isolated
+execution, not requirements-only model-driven construction.

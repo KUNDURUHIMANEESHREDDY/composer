@@ -1,4 +1,7 @@
-use composer_orchestration::{DiscoveredPipelineRequest, construct_discovered_pipeline};
+use composer_orchestration::{
+    DiscoveredPipelineRequest, HttpCompositionModel, ModelProvider, construct_discovered_pipeline,
+    construct_discovered_pipeline_with_model,
+};
 use std::{
     fs,
     io::{self, Read},
@@ -6,9 +9,9 @@ use std::{
 };
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
-    if args.len() != 1 {
+    if !(1..=2).contains(&args.len()) {
         return Err(
-            "usage: composer-construct-discovered <independently-reviewed-request.json>".into(),
+            "usage: composer-construct-discovered <independently-reviewed-request.json> [ollama-model]".into(),
         );
     }
     let path = Path::new(&args[0]);
@@ -24,7 +27,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("review request too large".into());
     }
     let request: DiscoveredPipelineRequest = serde_json::from_slice(&bytes)?;
-    let proof = construct_discovered_pipeline(&request).map_err(io::Error::other)?;
+    let proof = if let Some(model) = args.get(1) {
+        construct_discovered_pipeline_with_model(
+            &HttpCompositionModel {
+                provider: ModelProvider::Ollama,
+                model: model.clone(),
+            },
+            &request,
+        )
+    } else {
+        construct_discovered_pipeline(&request)
+    }
+    .map_err(io::Error::other)?;
     println!("{}", serde_json::to_string_pretty(&proof)?);
     Ok(())
 }

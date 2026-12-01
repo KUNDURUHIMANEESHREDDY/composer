@@ -28,6 +28,8 @@ pub struct DiscoveredSourceReview {
     pub contract_cases: Vec<PolyglotContractCase>,
     #[serde(default)]
     pub dependency: Option<PolyglotDependencyRequest>,
+    #[serde(default)]
+    pub library: Option<crate::LibraryProcessInterface>,
 }
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -145,7 +147,18 @@ fn stages(r: &DiscoveredPipelineRequest) -> Result<Vec<Stage>, String> {
             || !hex(&review.tree, 40)
             || !review.source_reviewed
             || !review.license_reviewed
-            || !safe_entrypoint(&review.entrypoint, lang)
+            || !(if review.library.is_some() {
+                match lang {
+                    SourceLanguage::Python => {
+                        safe_entrypoint(&review.entrypoint, lang)
+                            && review.entrypoint.components().count() == 1
+                    }
+                    SourceLanguage::Rust => review.entrypoint == Path::new("src/lib.rs"),
+                    _ => false,
+                }
+            } else {
+                safe_entrypoint(&review.entrypoint, lang)
+            })
             || review.contract_cases.is_empty()
             || review.contract_cases.len() > 32
             || !review.runtime_image_id.starts_with("sha256:")
@@ -175,7 +188,22 @@ fn stages(r: &DiscoveredPipelineRequest) -> Result<Vec<Stage>, String> {
 pub fn construct_discovered_pipeline(
     r: &DiscoveredPipelineRequest,
 ) -> Result<EngineEvidence, String> {
+    construct_discovered_pipeline_inner(r, None)
+}
+pub fn construct_discovered_pipeline_with_model(
+    model: &dyn crate::CompositionModel,
+    r: &DiscoveredPipelineRequest,
+) -> Result<EngineEvidence, String> {
+    construct_discovered_pipeline_inner(r, Some(model))
+}
+fn construct_discovered_pipeline_inner(
+    r: &DiscoveredPipelineRequest,
+    model: Option<&dyn crate::CompositionModel>,
+) -> Result<EngineEvidence, String> {
     let stages = stages(r)?;
+    if model.is_none() && stages.iter().any(|s| s.review.library.is_some()) {
+        return Err("library synthesis requires explicitly configured model".into());
+    }
     if !r.workspace.is_absolute()
         || r.workspace.exists()
         || !r.output_root.is_absolute()
@@ -226,7 +254,7 @@ pub fn construct_discovered_pipeline(
             );
         }
         let graph = analyze_repository(&acquired.checkout_path).map_err(|e| e.to_string())?;
-        let entry = if stage.language == SourceLanguage::Rust {
+        let entry = if stage.language == SourceLanguage::Rust && review.library.is_none() {
             PathBuf::from("src/main.rs")
         } else {
             review.entrypoint.clone()
@@ -238,15 +266,22 @@ pub fn construct_discovered_pipeline(
                 s.file_path == entry
                     && s.parent_symbol_id.is_none()
                     && s.kind == SymbolKind::Function
-                    && s.name == "main"
+                    && if review.library.is_some() {
+                        !s.name.starts_with('_') && s.name != "main"
+                    } else {
+                        s.name == "main"
+                    }
             })
             .map(|s| s.id.clone())
             .collect::<Vec<_>>();
-        if seeds.len() != 1
-            || !graph
-                .files
-                .iter()
-                .any(|f| f.path == entry && f.language == stage.language && !f.has_syntax_errors)
+        if (if review.library.is_some() {
+            seeds.is_empty() || seeds.len() > 16
+        } else {
+            seeds.len() != 1
+        }) || !graph
+            .files
+            .iter()
+            .any(|f| f.path == entry && f.language == stage.language && !f.has_syntax_errors)
         {
             return Err(
                 "selected upstream lacks a unique analyzable reviewed main function".into(),
@@ -275,13 +310,50 @@ pub fn construct_discovered_pipeline(
                 "capsule source identity or license evidence differs from reviewed source".into(),
             );
         }
-        components.push(PolyglotComponent {
-            capsule_root: capsule,
-            language: stage.language,
-            entrypoint: review.entrypoint.clone(),
-            runtime_image_id: review.runtime_image_id.clone(),
-            contract_cases: review.contract_cases.clone(),
-        });
+        if let Some(interface) = &review.library {
+            let mut symbols = Vec::new();
+            let source = fs::read_to_string(acquired.checkout_path.join(&entry))
+                .map_err(|e| e.to_string())?;
+            for sym in graph.symbols.iter().filter(|s| {
+                s.file_path == entry
+                    && s.parent_symbol_id.is_none()
+                    && s.kind == SymbolKind::Function
+            }) {
+                if sym.name.starts_with('_') || sym.name == "main" {
+                    continue;
+                }
+                // Source coordinates from the pinned graph; only public Rust free functions.
+                if stage.language == SourceLanguage::Rust
+                    && !source
+                        .get(sym.start_byte..sym.end_byte)
+                        .is_some_and(|s| s.trim_start().starts_with("pub fn "))
+                {
+                    continue;
+                }
+                symbols.push(sym.name.clone());
+            }
+            components.push(crate::unary_library_process::prepare_library_process(
+                model.ok_or("missing adapter model")?,
+                &capsule,
+                &r.workspace.join(format!("derived-{index}")),
+                &entry,
+                stage.language,
+                &symbols,
+                interface,
+                &stage.description,
+                &review.runtime_image_id,
+                &review.contract_cases,
+                review.dependency.as_ref(),
+            )?);
+        } else {
+            components.push(PolyglotComponent {
+                capsule_root: capsule,
+                language: stage.language,
+                entrypoint: review.entrypoint.clone(),
+                runtime_image_id: review.runtime_image_id.clone(),
+                contract_cases: review.contract_cases.clone(),
+            });
+        }
         if let Some(dep) = &review.dependency {
             dependencies.push(dep.clone());
         }
@@ -322,6 +394,7 @@ mod tests {
                 expected_output: json!(2),
             }],
             dependency: None,
+            library: None,
         };
         let a = review("https://github.com/example/one.git", "main.py");
         let b = review("https://github.com/example/two.git", "main.go");

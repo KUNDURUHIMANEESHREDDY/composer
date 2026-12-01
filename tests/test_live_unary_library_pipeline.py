@@ -1,0 +1,67 @@
+"""Opt-in diagnostic of generated unary process adapters, not a requirements-only benchmark."""
+import argparse
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+REPO = "TheAlgorithms/Python"
+COMMIT = "a6831c898a12e568c2e611d457dd71bd89488ce2"
+FILES = [
+    ("strings/reverse_words.py", "reverse_words.py", "504c1c2089dd5cfbeac5e561061fa07e83c847f5"),
+    ("LICENSE.md", "LICENSE.md", "3b7951527ab346eaae8bc8498a4741a8b9792c55"),
+]
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--reviewed-cache", type=Path, required=True)
+    parser.add_argument("--python-image", required=True)
+    parser.add_argument("--rust-image", required=True)
+    args = parser.parse_args()
+    cache = args.reviewed_cache.resolve(strict=True)
+    for image in (args.python_image, args.rust_image):
+        if not re.fullmatch("sha256:[0-9a-f]{64}", image):
+            raise ValueError("exact reviewed image ID required")
+    root = Path(__file__).resolve().parents[1]
+    fixture = Path(tempfile.mkdtemp(prefix="composer-unary-live-"))
+    print("Retained diagnostic fixture:", fixture, flush=True)
+    py, rust = fixture / "python", fixture / "rust"
+    py.mkdir()
+    (rust / "src").mkdir(parents=True)
+    for name, dest, pin in FILES:
+        response = json.loads(subprocess.check_output(
+            ["gh", "api", f"repos/{REPO}/contents/{name}?ref={COMMIT}"], timeout=25))
+        if response["type"] != "file" or response["encoding"] != "base64":
+            raise ValueError("unexpected upstream artifact")
+        blob = base64.b64decode(response["content"])
+        observed = hashlib.sha1(b"blob " + str(len(blob)).encode() + b"\0" + blob).hexdigest()
+        if len(blob) >= 131072 or observed != pin or response["sha"] != pin:
+            raise ValueError("upstream blob mismatch")
+        (py / dest).write_bytes(blob)
+    (rust / "Cargo.toml").write_text(
+        '[package]\nname="composer-length-fixture"\nversion="0.1.0"\nedition="2021"\n',
+        encoding="utf-8")
+    (rust / "src/lib.rs").write_text(
+        "pub fn length(input: String) -> i64 { input.len() as i64 }\n", encoding="utf-8")
+    (rust / "LICENSE-MIT").write_bytes((root / "LICENSE-MIT").read_bytes())
+    env = os.environ.copy()
+    env.update(COMPOSER_UNARY_LIBRARY_FIXTURE=str(fixture),
+               COMPOSER_NATIVE_CACHE_ROOT=str(cache.parent),
+               COMPOSER_CARGO_LOCAL_REGISTRY=str(cache),
+               COMPOSER_NATIVE_PYTHON=sys.executable,
+               COMPOSER_NATIVE_CARGO=subprocess.check_output(
+                   ["rustup", "which", "cargo"], text=True).strip(),
+               COMPOSER_PYTHON_IMAGE_ID=args.python_image,
+               COMPOSER_RUST_IMAGE_ID=args.rust_image)
+    return subprocess.run(["cargo", "test", "--offline", "--locked", "-j", "1",
+                           "-p", "composer-orchestration", "--lib",
+                           "live_generated_unary_library_pipeline", "--",
+                           "--ignored", "--nocapture"], cwd=root, env=env, timeout=300).returncode
+
+if __name__ == "__main__":
+    raise SystemExit(main())

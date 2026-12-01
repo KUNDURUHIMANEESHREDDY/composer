@@ -1,0 +1,561 @@
+//! Typed unary library adapters, derived from the existing reviewed library-process bridge.
+//! The model selects observed callable IDs, never source code, paths or contracts.
+use crate::CompositionModel;
+use composer_integration::{
+    PolyglotComponent, PolyglotContractCase, PolyglotDependencyRequest, verify_capsule,
+};
+use composer_intelligence::{CapsuleFile, SourceLanguage};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryScalar {
+    Text,
+    Integer,
+    Boolean,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LibraryProcessInterface {
+    pub input: LibraryScalar,
+    pub output: LibraryScalar,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Choice {
+    candidate_id: Option<String>,
+}
+fn ident(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.as_bytes()[0].is_ascii_alphabetic()
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && !matches!(
+            s,
+            "constructor" | "prototype" | "main" | "self" | "super" | "crate"
+        )
+}
+fn kind(k: LibraryScalar) -> &'static str {
+    match k {
+        LibraryScalar::Text => "text",
+        LibraryScalar::Integer => "integer",
+        LibraryScalar::Boolean => "boolean",
+    }
+}
+fn rust_type(k: LibraryScalar) -> &'static str {
+    match k {
+        LibraryScalar::Text => "String",
+        LibraryScalar::Integer => "i64",
+        LibraryScalar::Boolean => "bool",
+    }
+}
+fn hash(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+fn python(entry: &str, symbol: &str, i: &LibraryProcessInterface) -> Result<String, String> {
+    if !entry.strip_suffix(".py").is_some_and(ident) || !ident(symbol) {
+        return Err("unsupported flat Python library entry".into());
+    }
+    let spec = json!({"entry":entry,"symbol":symbol,"input":kind(i.input),"output":kind(i.output)});
+    let spec = serde_json::to_string(&spec.to_string()).map_err(|e| e.to_string())?;
+    Ok(format!(
+        r#"import json,sys,importlib.util,pathlib
+spec=json.loads({spec})
+def valid(v,k):
+    return (k=="integer" and type(v) is int and abs(v)<=9007199254740991) or (k=="boolean" and type(v) is bool) or (k=="text" and type(v) is str)
+raw=sys.stdin.buffer.read(1048577)
+if len(raw)>1048576: raise ValueError("request too large")
+req=json.loads(raw)
+if not valid(req,spec["input"]): raise ValueError("wrong input type")
+p=pathlib.Path(__file__).resolve().parent/spec["entry"]
+m=importlib.util.spec_from_file_location("composer_upstream",p)
+module=importlib.util.module_from_spec(m)
+sys.modules[m.name]=module
+m.loader.exec_module(module)
+result=getattr(module,spec["symbol"])(req)
+if not valid(result,spec["output"]): raise ValueError("wrong result type")
+out=json.dumps(result,allow_nan=False,separators=(",",":"))
+if len(out.encode())>1048576: raise ValueError("output too large")
+print(out)
+"#
+    ))
+}
+fn rust(
+    crate_key: &str,
+    symbol: &str,
+    i: &LibraryProcessInterface,
+    borrow: bool,
+) -> Result<String, String> {
+    if !ident(crate_key) || !ident(symbol) {
+        return Err("invalid Rust library identity".into());
+    }
+    if borrow && !matches!(i.input, LibraryScalar::Text) {
+        return Err("only text may be borrowed".into());
+    }
+    let input = rust_type(i.input);
+    let output = rust_type(i.output);
+    let arg = if borrow { "input.as_str()" } else { "input" };
+    let input_guard = if matches!(i.input, LibraryScalar::Integer) {
+        "if !(-9007199254740991..=9007199254740991).contains(&input) { return Err(\"unsafe integer\".into()); }"
+    } else {
+        ""
+    };
+    let output_guard = if matches!(i.output, LibraryScalar::Integer) {
+        "if !(-9007199254740991..=9007199254740991).contains(&result) { return Err(\"unsafe integer\".into()); }"
+    } else {
+        ""
+    };
+    Ok(format!(
+        r#"use std::io::{{self,Read}};
+fn main() -> Result<(),Box<dyn std::error::Error>> {{
+ let mut bytes=Vec::new(); io::stdin().take(1048577).read_to_end(&mut bytes)?;
+ if bytes.len()>1048576 {{ return Err("request too large".into()); }}
+ let input:{input}=serde_json::from_slice(&bytes)?;
+ {input_guard}
+ let result:{output}={crate_key}::{symbol}({arg});
+ {output_guard}
+ let encoded=serde_json::to_vec(&result)?;
+ if encoded.len()>1048576 {{ return Err("output too large".into()); }}
+ println!("{{}}",std::str::from_utf8(&encoded)?); Ok(())
+}}
+"#
+    ))
+}
+fn rust_manifest(raw: &str, dep: &PolyglotDependencyRequest) -> Result<(String, String), String> {
+    let v: toml::Value = toml::from_str(raw).map_err(|e| e.to_string())?;
+    let root = v.as_table().ok_or("invalid upstream manifest")?;
+    if root
+        .keys()
+        .any(|k| !matches!(k.as_str(), "package" | "dependencies"))
+    {
+        return Err("unsupported upstream Cargo manifest features, targets or workspace".into());
+    }
+    let p = root
+        .get("package")
+        .and_then(|v| v.as_table())
+        .ok_or("missing package")?;
+    if p.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "name"
+                | "version"
+                | "edition"
+                | "license"
+                | "description"
+                | "authors"
+                | "repository"
+                | "homepage"
+                | "documentation"
+                | "readme"
+                | "keywords"
+                | "categories"
+                | "publish"
+        )
+    }) || p.get("edition").and_then(|v| v.as_str()) != Some("2021")
+    {
+        return Err("unsupported Cargo package settings or edition".into());
+    }
+    let name = p
+        .get("name")
+        .and_then(|v| v.as_str())
+        .ok_or("missing name")?;
+    let key = name.replace('-', "_");
+    let version = p
+        .get("version")
+        .and_then(|v| v.as_str())
+        .ok_or("missing version")?;
+    if !ident(&key)
+        || key == "serde_json"
+        || !version
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".+-".contains(c))
+    {
+        return Err("unsafe package identity".into());
+    }
+    let original = root.get("dependencies").and_then(|d| d.as_table());
+    for (n, req) in original.into_iter().flatten() {
+        if dep.requirements.get(n).map(String::as_str) != req.as_str() {
+            return Err("reviewed Rust adapter dependency changes upstream constraint".into());
+        }
+    }
+    if dep.ecosystem != "cargo"
+        || !dep.reviewed_local_cache
+        || !dep.requirements.get("serde_json").is_some_and(|s| {
+            s.starts_with('=') && s[1..].chars().all(|c| c.is_ascii_digit() || c == '.')
+        })
+        || dep
+            .requirements
+            .keys()
+            .any(|n| n != "serde_json" && !original.is_some_and(|o| o.contains_key(n)))
+    {
+        return Err(
+            "adapter requires exact reviewed serde_json and unchanged original dependencies".into(),
+        );
+    }
+    let mut out = format!(
+        "[package]\nname = {}\nversion = {}\nedition = \"2021\"\npublish = false\n[dependencies]\n",
+        json!(name),
+        json!(version)
+    );
+    for (n, v) in &dep.requirements {
+        out.push_str(&format!("{} = {}\n", json!(n), json!(v)));
+    }
+    Ok((key, out))
+}
+
+pub(crate) fn prepare_library_process(
+    model: &dyn CompositionModel,
+    original: &Path,
+    derived: &Path,
+    entry: &Path,
+    language: SourceLanguage,
+    symbols: &[String],
+    interface: &LibraryProcessInterface,
+    purpose: &str,
+    image: &str,
+    cases: &[PolyglotContractCase],
+    dependency: Option<&PolyglotDependencyRequest>,
+) -> Result<PolyglotComponent, String> {
+    let verified = verify_capsule(original).map_err(|e| e.to_string())?;
+    let mut manifest = verified.manifest.clone();
+    if !manifest
+        .included_source_files
+        .contains(&entry.to_path_buf())
+        || cases.is_empty()
+    {
+        return Err("verified library source and independent cases required".into());
+    }
+    let names = symbols
+        .iter()
+        .filter(|s| ident(s))
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    if names.is_empty() || names.len() > 16 {
+        return Err("unsupported bounded callable inventory".into());
+    }
+    let rust_plan = if language == SourceLanguage::Rust {
+        if entry != Path::new("src/lib.rs") {
+            return Err("root Rust library required".into());
+        }
+        let dep = dependency.ok_or("reviewed Cargo closure required for Rust JSON adapter")?;
+        let item = manifest
+            .files
+            .iter()
+            .find(|f| {
+                f.file_kind == "dependency_manifest"
+                    && f.source_path.as_deref() == Some(Path::new("Cargo.toml"))
+            })
+            .ok_or("missing verified Cargo.toml")?;
+        let raw = fs::read_to_string(verified.root.join(&item.capsule_path))
+            .map_err(|e| e.to_string())?;
+        Some(rust_manifest(&raw, dep)?)
+    } else if language == SourceLanguage::Python {
+        if !entry
+            .to_str()
+            .and_then(|s| s.strip_suffix(".py"))
+            .is_some_and(ident)
+        {
+            return Err("flat Python module required".into());
+        }
+        None
+    } else {
+        return Err("unary library synthesis currently supports Python and Rust".into());
+    };
+    let mut candidates = Vec::new();
+    for name in names {
+        candidates.push((name.clone(), false));
+        if language == SourceLanguage::Rust && matches!(interface.input, LibraryScalar::Text) {
+            candidates.push((name, true));
+        }
+    }
+    let options=candidates.iter().enumerate().map(|(i,(symbol,borrow))|json!({"candidate_id":format!("call-{i}"),"symbol":symbol,"argument":if *borrow{"borrowed text"}else{"value"}})).collect::<Vec<_>>();
+    let selected = crate::assisted::retry_json::<Choice, _>(
+        model,
+        crate::unified_construction::SELECT_STAGE,
+        json!({"purpose":purpose,"interface":interface,"candidates":options}),
+        |c| {
+            let Some(id) = c.candidate_id else {
+                return Ok(None);
+            };
+            (0..candidates.len())
+                .find(|i| id == format!("call-{i}"))
+                .map(Some)
+                .ok_or("invalid library callable selection".into())
+        },
+    )?
+    .ok_or("model declined library interface")?;
+    let (symbol, borrow) = &candidates[selected];
+    let (name, code) = match &rust_plan {
+        Some((key, _)) => ("src/main.rs", rust(key, symbol, interface, *borrow)?),
+        None => (
+            "composer_library_process.py",
+            python(entry.to_str().ok_or("invalid entry")?, symbol, interface)?,
+        ),
+    };
+    if manifest.files.iter().any(|f| {
+        f.source_path.as_ref().is_some_and(|p| {
+            p.to_string_lossy()
+                .replace('\\', "/")
+                .eq_ignore_ascii_case(name)
+        }) || f
+            .capsule_path
+            .eq_ignore_ascii_case(&format!("source/{name}"))
+    }) {
+        return Err("generated adapter collision".into());
+    }
+    fs::create_dir(derived).map_err(|e| e.to_string())?;
+    for file in &manifest.files {
+        let dest = derived.join(&file.capsule_path);
+        fs::create_dir_all(dest.parent().ok_or("invalid capsule path")?)
+            .map_err(|e| e.to_string())?;
+        fs::copy(verified.root.join(&file.capsule_path), dest).map_err(|e| e.to_string())?;
+    }
+    if let Some((_, generated)) = &rust_plan {
+        let original = manifest
+            .files
+            .iter_mut()
+            .find(|f| {
+                f.file_kind == "dependency_manifest"
+                    && f.source_path.as_deref() == Some(Path::new("Cargo.toml"))
+            })
+            .ok_or("missing original manifest")?;
+        original.file_kind = "upstream_manifest_evidence".into();
+        let rel = "generated/Cargo.toml";
+        if manifest
+            .files
+            .iter()
+            .any(|f| f.capsule_path.eq_ignore_ascii_case(rel))
+        {
+            return Err("generated manifest collision".into());
+        }
+        fs::create_dir_all(derived.join("generated")).map_err(|e| e.to_string())?;
+        fs::write(derived.join(rel), generated).map_err(|e| e.to_string())?;
+        manifest.files.push(CapsuleFile {
+            source_path: Some("Cargo.toml".into()),
+            capsule_path: rel.into(),
+            file_kind: "dependency_manifest".into(),
+            size_bytes: generated.len() as u64,
+            sha256: hash(generated.as_bytes()),
+        });
+    }
+    let rel = format!("source/{name}");
+    let dest = derived.join(&rel);
+    fs::create_dir_all(dest.parent().ok_or("invalid adapter path")?).map_err(|e| e.to_string())?;
+    fs::write(dest, &code).map_err(|e| e.to_string())?;
+    manifest.files.push(CapsuleFile {
+        source_path: Some(name.into()),
+        capsule_path: rel,
+        file_kind: "source".into(),
+        size_bytes: code.len() as u64,
+        sha256: hash(code.as_bytes()),
+    });
+    manifest.included_source_files.push(name.into());
+    let manifest_digest = rust_plan
+        .as_ref()
+        .map(|(_, m)| hash(m.as_bytes()))
+        .unwrap_or_default();
+    manifest.capsule_id = format!(
+        "library-{}",
+        hash(
+            format!(
+                "{}{}{}",
+                verified.verification.manifest_sha256,
+                hash(code.as_bytes()),
+                manifest_digest
+            )
+            .as_bytes()
+        )
+    );
+    manifest.boundary_warnings.push(format!("Generated scalar adapter and any transport manifest are derived, not upstream commit content; parent manifest {}",verified.verification.manifest_sha256));
+    fs::write(
+        derived.join("manifest.json"),
+        serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    verify_capsule(derived).map_err(|e| e.to_string())?;
+    Ok(PolyglotComponent {
+        capsule_root: derived.into(),
+        language,
+        entrypoint: if rust_plan.is_some() {
+            PathBuf::from("Cargo.toml")
+        } else {
+            name.into()
+        },
+        runtime_image_id: image.into(),
+        contract_cases: cases.to_vec(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn typed_renderers_and_dependency_guards() {
+        let i = LibraryProcessInterface {
+            input: LibraryScalar::Text,
+            output: LibraryScalar::Text,
+        };
+        assert!(
+            python("library.py", "normalize", &i)
+                .unwrap()
+                .contains("getattr(module,spec")
+        );
+        assert!(python("../library.py", "normalize", &i).is_err());
+        assert!(
+            rust("upstream", "digest", &i, true)
+                .unwrap()
+                .contains("upstream::digest(input.as_str())")
+        );
+        assert!(rust("upstream", "digest;evil", &i, true).is_err());
+        let mut d = PolyglotDependencyRequest {
+            component_index: 0,
+            ecosystem: "cargo".into(),
+            requirements: std::collections::BTreeMap::from([
+                ("serde_json".into(), "=1.0.154".into()),
+                ("itoa".into(), "1".into()),
+            ]),
+            cache: "unused".into(),
+            reviewed_local_cache: true,
+        };
+        let raw = "[package]\nname='some-lib'\nversion='1.0.0'\nedition='2021'\n[dependencies]\nitoa='1'\n";
+        assert_eq!(rust_manifest(raw, &d).unwrap().0, "some_lib");
+        d.requirements.insert("itoa".into(), "2".into());
+        assert!(rust_manifest(raw, &d).is_err());
+        assert!(rust_manifest(&format!("{raw}\n[features]\ndefault=[]"), &d).is_err());
+    }
+    #[test]
+    #[ignore = "requires pinned Python source fixture, reviewed Cargo cache and immutable Docker images"]
+    fn live_generated_unary_library_pipeline() {
+        use composer_integration::{
+            PolyglotOptions, PolyglotPipelineCase, compose_verified_polyglot_with_dependencies,
+        };
+        use composer_intelligence::{CapsuleOptions, analyze_repository, create_feature_capsule};
+        use std::collections::BTreeMap;
+        struct SelectFirst;
+        impl CompositionModel for SelectFirst {
+            fn complete(&self, _: &str, input: &serde_json::Value) -> Result<String, String> {
+                assert!(!input.to_string().contains("expected_output"));
+                Ok(r#"{"candidate_id":"call-0"}"#.into())
+            }
+        }
+        let base = PathBuf::from(std::env::var_os("COMPOSER_UNARY_LIBRARY_FIXTURE").unwrap());
+        let py = base.join("python");
+        let rust_source = base.join("rust");
+        let build = |root: &Path, id: &str, symbol: &str| {
+            let graph = analyze_repository(root).unwrap();
+            let seed = graph
+                .symbols
+                .iter()
+                .find(|s| s.name == symbol)
+                .unwrap()
+                .id
+                .clone();
+            let output = base.join(format!("capsule-{id}"));
+            create_feature_capsule(
+                &graph,
+                &CapsuleOptions {
+                    capability_id: id.into(),
+                    description: format!("diagnostic {id}"),
+                    seed_symbol_ids: vec![seed],
+                    output_dir: output.clone(),
+                },
+            )
+            .unwrap();
+            output
+        };
+        let py_cap = build(&py, "upstream-word-reverse", "reverse_words");
+        let rust_cap = build(&rust_source, "rust-length-fixture", "length");
+        let text = LibraryScalar::Text;
+        let integer = LibraryScalar::Integer;
+        let dep = PolyglotDependencyRequest {
+            component_index: 1,
+            ecosystem: "cargo".into(),
+            requirements: BTreeMap::from([("serde_json".into(), "=1.0.154".into())]),
+            cache: PathBuf::from(std::env::var_os("COMPOSER_CARGO_LOCAL_REGISTRY").unwrap()),
+            reviewed_local_cache: true,
+        };
+        let py_component = prepare_library_process(
+            &SelectFirst,
+            &py_cap,
+            &base.join("derived-python"),
+            Path::new("reverse_words.py"),
+            SourceLanguage::Python,
+            &["reverse_words".into()],
+            &LibraryProcessInterface {
+                input: text,
+                output: text,
+            },
+            "reverse words",
+            &std::env::var("COMPOSER_PYTHON_IMAGE_ID").unwrap(),
+            &[PolyglotContractCase {
+                input: json!("red blue"),
+                expected_output: json!("blue red"),
+            }],
+            None,
+        )
+        .unwrap();
+        let rust_component = prepare_library_process(
+            &SelectFirst,
+            &rust_cap,
+            &base.join("derived-rust"),
+            Path::new("src/lib.rs"),
+            SourceLanguage::Rust,
+            &["length".into()],
+            &LibraryProcessInterface {
+                input: text,
+                output: integer,
+            },
+            "count bytes of input String",
+            &std::env::var("COMPOSER_RUST_IMAGE_ID").unwrap(),
+            &[PolyglotContractCase {
+                input: json!("abcd"),
+                expected_output: json!(4),
+            }],
+            Some(&dep),
+        )
+        .unwrap();
+        assert!(
+            verify_capsule(&rust_component.capsule_root)
+                .unwrap()
+                .manifest
+                .files
+                .iter()
+                .any(|f| f.file_kind == "upstream_manifest_evidence")
+        );
+        let target = base.join("target");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("README.md"), "unchanged").unwrap();
+        let options = PolyglotOptions {
+            components: vec![py_component, rust_component],
+            pipeline_cases: vec![
+                PolyglotPipelineCase {
+                    input: json!("a    b"),
+                    expected_output: json!(3),
+                },
+                PolyglotPipelineCase {
+                    input: json!("  alpha beta "),
+                    expected_output: json!(10),
+                },
+            ],
+            target_root: target.clone(),
+            output_root: base.join("published"),
+            license_reviewed: true,
+        };
+        let result = compose_verified_polyglot_with_dependencies(&options, &[dep]).unwrap();
+        assert_eq!(result.pipeline_cases_passed, 2);
+        assert_eq!(
+            fs::read_to_string(target.join("README.md")).unwrap(),
+            "unchanged"
+        );
+        println!(
+            "Generated adapter diagnostic: actual pinned Python source, authored Rust library, real Cargo JSON transport. 2 component and 2 pipeline cases passed; not requirements-only construction."
+        );
+    }
+}

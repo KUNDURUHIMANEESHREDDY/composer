@@ -14,9 +14,12 @@ mod application_reference;
 mod assisted;
 mod autonomous_sources;
 mod discovered_pipeline;
+mod unary_library_process;
+pub use discovered_pipeline::construct_discovered_pipeline_with_model;
 pub use discovered_pipeline::{
     DiscoveredPipelineRequest, DiscoveredSourceReview, construct_discovered_pipeline,
 };
+pub use unary_library_process::{LibraryProcessInterface, LibraryScalar};
 mod explicit_languages;
 pub use application_reference::{
     ApplicationContractDraft, ExtractedApplicationModel, derive_application_contract,
