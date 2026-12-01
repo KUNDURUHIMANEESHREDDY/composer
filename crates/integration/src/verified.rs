@@ -133,6 +133,9 @@ struct BuildEvidence {
     reviewed_api_rule: Option<String>,
     reviewed_contract_test: Option<PathBuf>,
     repair_actions: Vec<String>,
+    resolved_lock_sha256: String,
+    resolved_package_count: usize,
+    dependency_resolution_before_build: bool,
     tests_passed: bool,
     elapsed_seconds: f64,
     log_tail: String,
@@ -257,14 +260,32 @@ pub fn compose_verified_rust(
         let image_id = inspect_local_image_id()?;
         let user = nonroot_container_user()?;
         let start = Instant::now();
-        let logs = docker_build(
+        // Resolve incrementally using Cargo, before any third-party build or
+        // test code can execute. Preserve existing compatible lock entries.
+        let original_lock = if staged.join("Cargo.lock").is_file() {
+            Some(read_bounded_cargo_lock(&staged.join("Cargo.lock"))?)
+        } else {
+            None
+        };
+        let policy = |resolve_only| DockerBuildPolicy {
+            scope: VerifierTestScope {
+                contract_focused: false,
+                member_package: None,
+            },
+            check_only: false,
+            resolve_only,
+            strict_locked: true,
+            strict_workspace: false,
+        };
+        docker_build_internal(
             &staged,
             &results,
             options.registry_cache.as_deref(),
+            None,
             &image_id,
             &user,
+            policy(true),
         )?;
-        let elapsed = start.elapsed().as_secs_f64();
         let resolved_lock = results.join("Cargo.lock");
         let lock_meta = fs::symlink_metadata(&resolved_lock)?;
         if !lock_meta.file_type().is_file() || lock_meta.len() > 8 * 1024 * 1024 {
@@ -278,7 +299,26 @@ pub fn compose_verified_rust(
             &staged.join("Cargo.toml"),
             &resolved_lock,
         )?;
+        let resolved_bytes = read_bounded_cargo_lock(&resolved_lock)?;
+        let resolved_package_count = count_lock_packages(&resolved_bytes)?;
+        let lock_changed = original_lock.as_deref() != Some(resolved_bytes.as_slice());
         fs::copy(&resolved_lock, staged.join("Cargo.lock"))?;
+        fs::remove_file(&resolved_lock)?;
+        let logs = docker_build_internal(
+            &staged,
+            &results,
+            options.registry_cache.as_deref(),
+            None,
+            &image_id,
+            &user,
+            policy(false),
+        )?;
+        if read_bounded_cargo_lock(&resolved_lock)? != resolved_bytes {
+            return Err(VerifiedRustError::Dependency(
+                "lockfile changed after pre-build dependency resolution".into(),
+            ));
+        }
+        let elapsed = start.elapsed().as_secs_f64();
         let evidence_name = PathBuf::from("composer-build-evidence.json");
         let evidence = BuildEvidence {
             schema_version: 1,
@@ -291,10 +331,8 @@ pub fn compose_verified_rust(
             cpu_limit: "1".into(),
             memory_limit: format!("{}m", selected_verifier_memory_mb()?),
             commands: vec![
-                "cargo test --locked --offline --all-targets (initial attempt)".into(),
-                "cargo generate-lockfile --offline (at most once on explicit stale lockfile error)"
-                    .into(),
-                "cargo test --locked --offline --all-targets (only after lock repair)".into(),
+                "cargo tree --offline --depth 2 (incremental resolution before build)".into(),
+                "cargo test --locked --offline --all-targets (selected feature profile)".into(),
                 "cargo tree --locked --offline --depth 2".into(),
             ],
             dependencies_added: added.clone(),
@@ -304,11 +342,14 @@ pub fn compose_verified_rust(
             verified_api_signatures: verified_api_signatures.clone(),
             reviewed_api_rule: reviewed_api_rule.clone(),
             reviewed_contract_test: reviewed_contract_test.clone(),
-            repair_actions: if logs.contains("COMPOSER_REPAIR: lockfile_regenerated") {
-                vec!["lockfile_regenerated_once_after_missing_or_stale_check".into()]
+            repair_actions: if lock_changed {
+                vec!["cargo_incremental_offline_lock_resolution_before_build".into()]
             } else {
                 Vec::new()
             },
+            resolved_lock_sha256: format!("{:x}", Sha256::digest(&resolved_bytes)),
+            resolved_package_count,
+            dependency_resolution_before_build: true,
             tests_passed: true,
             elapsed_seconds: elapsed,
             log_tail: logs,
@@ -1258,6 +1299,40 @@ fn verify_locked_source_constraints(
     Ok(reconciled)
 }
 
+fn read_bounded_cargo_lock(path: &Path) -> Result<Vec<u8>, VerifiedRustError> {
+    use std::io::Read;
+    const LIMIT: u64 = 8 * 1024 * 1024;
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.file_type().is_file() || meta.len() > LIMIT {
+        return Err(VerifiedRustError::Dependency("unsafe or oversized Cargo.lock".into()));
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(VerifiedRustError::Dependency("Cargo.lock exceeds size bound".into()));
+    }
+    Ok(bytes)
+}
+
+fn count_lock_packages(bytes: &[u8]) -> Result<usize, VerifiedRustError> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| VerifiedRustError::Dependency("Cargo.lock is not UTF-8".into()))?;
+    let lock: toml::Value = toml::from_str(text)
+        .map_err(|e| VerifiedRustError::Toml(e.to_string()))?;
+    let packages = lock.get("package").and_then(toml::Value::as_array)
+        .filter(|packages| !packages.is_empty())
+        .ok_or_else(|| VerifiedRustError::Dependency("Cargo.lock has no packages".into()))?;
+    Ok(packages.len())
+}
+
+#[test]
+fn resolved_lock_inventory_counts_transitive_packages_and_rejects_empty() {
+    let lock = b"version = 4\n[[package]]\nname='root'\nversion='0.1.0'\ndependencies=['direct']\n[[package]]\nname='direct'\nversion='1.0.0'\ndependencies=['transitive']\n[[package]]\nname='transitive'\nversion='2.0.0'\n";
+    assert_eq!(count_lock_packages(lock).unwrap(), 3);
+    assert!(count_lock_packages(b"version = 4").is_err());
+    assert!(count_lock_packages(&[255]).is_err());
+}
+
 fn mount_arg(path: &Path, target: &str, readonly: bool) -> Result<String, VerifiedRustError> {
     let source = path.canonicalize()?.to_string_lossy().into_owned();
     #[cfg(windows)]
@@ -1764,6 +1839,10 @@ fn docker_build_internal(
                 "set -eu; cp -R /input/. /work/; cargo check --locked --offline --all-targets; cp Cargo.lock /results/Cargo.lock"
             }
         }
+    } else if resolve_only && strict_locked {
+        // Capsule preflight: Cargo updates the existing lock incrementally
+        // rather than discarding compatible pins with generate-lockfile.
+        "set -eu; cp -R /input/. /work/; cargo tree --offline --depth 2; cp Cargo.lock /results/Cargo.lock"
     } else if resolve_only && (git_cache.is_some() || strict_workspace) {
         "set -eu; cp -R /input/. /work/; cargo generate-lockfile --offline; cargo metadata --locked --offline --all-features --format-version 1 > /results/cargo-metadata.json; cp Cargo.lock /results/Cargo.lock"
     } else if resolve_only {
