@@ -22,10 +22,13 @@ CONTRACT = "tests/composer_holdout_totient_contract.rs"
 TESTS = """use strsim::ported_totient;
 #[test]
 fn independent_euler_totient_behavior() {
-    for (input, expected) in [(1, 1), (2, 1), (9, 6),
-                              (10, 4), (13, 12), (36, 12), (100, 40)] {
-        assert_eq!(ported_totient(input), expected, "phi({input})");
-    }
+    assert_eq!(ported_totient(1), 1);
+    assert_eq!(ported_totient(2), 1);
+    assert_eq!(ported_totient(9), 6);
+    assert_eq!(ported_totient(10), 4);
+    assert_eq!(ported_totient(13), 12);
+    assert_eq!(ported_totient(36), 12);
+    assert_eq!(ported_totient(100), 40);
 }
 """
 

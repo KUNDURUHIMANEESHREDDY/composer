@@ -107,7 +107,7 @@ def main():
             assert evidence["original_target_unchanged"]
             assert len(evidence["registry_checksum"]) == 64
             log = json.loads((published / "composer-upstream-crate-evidence.json").read_text())
-            assert log["adapter_kind"] == "borrow_owned_strings_as_str"
+            assert log["adapter_kind"] == "compiler_checked_explicit_signature"
             assert log["network_disabled"]
             generated = (published / "src/lib.rs").read_text()
             assert "deunicode::deunicode(arg0.as_str())" in generated
