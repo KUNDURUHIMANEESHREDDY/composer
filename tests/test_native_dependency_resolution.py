@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "resolve-native-dependencies.py"
@@ -38,6 +39,18 @@ class NativeResolutionTests(unittest.TestCase):
         ]:
             with self.subTest(ecosystem=ecosystem, req=req), self.assertRaises(ValueError):
                 resolver.validate(ecosystem, req)
+
+    def test_cpp_package_planners_refuse_unconfigured_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp)
+            with mock.patch.dict(os.environ, {"COMPOSER_NATIVE_CPP_IMAGE_ID": ""}):
+                for ecosystem in ("conan", "vcpkg"):
+                    with self.subTest(ecosystem=ecosystem), self.assertRaisesRegex(ValueError, "image ID"):
+                        resolver.resolve(ecosystem, {"zlib": "1.3.1"}, cache)
+            for ecosystem in ("conan", "vcpkg"):
+                for version in ("https://example.invalid/x", "1.0;echo", "../1"):
+                    with self.assertRaises(ValueError):
+                        resolver.validate(ecosystem, {"zlib": version})
 
     def test_python_real_solver_transitive_and_conflict(self):
         with tempfile.TemporaryDirectory() as tmp:

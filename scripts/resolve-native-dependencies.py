@@ -258,8 +258,8 @@ def cpp_container_plan(ecosystem, req, cache, root, env):
         pin = baseline.read_text(encoding="ascii").strip()
         require(re.fullmatch(r"[0-9a-f]{40}", pin), "invalid vcpkg baseline commit")
         manifest.write_text(json.dumps({"name": "composer-native-resolution", "version-string": "0",
-            "builtin-baseline": pin, "dependencies": sorted(req),
-            "overrides": [{"name": name, "version": ver} for name, ver in sorted(req.items())]}),
+            "builtin-baseline": pin,
+            "dependencies": [{"name": name, "version>=": ver} for name, ver in sorted(req.items())]}),
             encoding="utf-8")
         script = ('set -eu; mkdir -p /work/vcpkg /work/project; cp -R /cache/. /work/vcpkg/; '
                   'cp /manifest /work/project/vcpkg.json; cd /work/project; '
@@ -322,7 +322,7 @@ def cpp_container_plan(ecosystem, req, cache, root, env):
         require(all(any(p["name"] == n and p["version"].split("#", 1)[0] == v
                         for p in packages) for n, v in req.items()),
                 "vcpkg dry-run omitted exact requested versions or format unsupported")
-    return packages, {"image_id": image, "network_disabled": True, "build_executed": False,
+    return packages, {"image_id": image, "container_network_disabled_requested": True, "build_executed": False,
                       "binary_availability_verified": False, "package_plan_only": True,
                       "native_output_sha256": hashlib.sha256(output.encode()).hexdigest(),
                       "native_output": output}
@@ -344,7 +344,8 @@ def resolve(ecosystem, requirements, cache):
     return {"schema_version": 1, "ecosystem": ecosystem, "requirements": requirements,
             "packages": packages, "package_count": len(packages), "evidence": evidence,
             "resolution_only": True, "behavior_verified": False, "production_ready": False,
-            "os_network_isolation_verified": ecosystem in ("conan", "vcpkg")}
+            "os_network_isolation_verified": False,
+            "container_network_disabled_requested": ecosystem in ("conan", "vcpkg")}
 
 
 def main():

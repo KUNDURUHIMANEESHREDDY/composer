@@ -613,3 +613,25 @@ mod candidate_tests {
         assert!(require_candidates(1, "external Rust discovery").is_ok());
     }
 }
+
+#[cfg(test)]
+mod native_resolution_binding_tests {
+    use super::*;
+
+    #[test]
+    fn resolution_binding_is_execution_only_and_rejects_unreviewed_cache() {
+        let binding: DecisionBinding = serde_json::from_value(serde_json::json!({
+            "engine": "resolve_native_dependencies",
+            "ecosystem": "python",
+            "requirements": {"sample": "==1.0.0"},
+            "cache": "unreviewed",
+            "reviewed_local_cache": false
+        })).unwrap();
+        assert_eq!(binding.engine_kind(), EngineKind::ResolveNativeDependencies);
+        assert_eq!(binding.family(), EngineFamily::Integration);
+        assert_eq!(binding.assurance(), EvidenceAssurance::Execution);
+        assert!(binding.supports_category(composer_core::DecisionCategory::Interface));
+        let failure = execute_binding(&binding, &[]).unwrap_err();
+        assert!(failure.message.contains("explicit operator review"));
+    }
+}
