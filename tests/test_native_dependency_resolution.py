@@ -61,6 +61,62 @@ class NativeResolutionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "direct URL"):
                 resolver.resolve("python", {"composer-alpha": "==1.0.0"}, cache)
 
+    @unittest.skipUnless(shutil.which("go"), "Go unavailable")
+    def test_go_local_proxy_minimum_version_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proxy = Path(tmp)
+            def module(name, version, requirements=""):
+                dest = proxy / name / "@v"
+                dest.mkdir(parents=True, exist_ok=True)
+                mod = f"module {name}\n\ngo 1.20\n{requirements}\n"
+                (dest / (version + ".mod")).write_text(mod, encoding="utf-8")
+                (dest / (version + ".info")).write_text(json.dumps(
+                    {"Version": version, "Time": "2024-01-01T00:00:00Z"}), encoding="utf-8")
+                with zipfile.ZipFile(dest / (version + ".zip"), "w") as archive:
+                    archive.writestr(f"{name}@{version}/go.mod", mod)
+                    archive.writestr(f"{name}@{version}/sample.go", "package sample\n")
+            module("example.org/beta", "v1.0.0")
+            module("example.org/beta", "v1.1.0")
+            module("example.org/alpha", "v1.0.0", "require example.org/beta v1.1.0")
+            result = resolver.resolve("go", {
+                "example.org/alpha": "v1.0.0", "example.org/beta": "v1.0.0"}, proxy)
+            self.assertEqual({p["name"]: p["version"] for p in result["packages"]},
+                             {"example.org/alpha": "v1.0.0", "example.org/beta": "v1.1.0"})
+            self.assertTrue(all(p["sum"] and p["go_mod_sum"] for p in result["packages"]))
+            with self.assertRaises(RuntimeError):
+                resolver.resolve("go", {"example.org/alpha": "v9.0.0"}, proxy)
+
+    @unittest.skipUnless(shutil.which("npm") and os.getenv("COMPOSER_NPM_LIVE") == "1",
+                         "explicit public npm metadata prefetch not enabled")
+    def test_npm_real_registry_transitive_and_peer_conflict(self):
+        # Prefetch PUBLIC metadata into a new disposable cache; no source
+        # checkout, installation, lifecycle script or user npm cache.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache = root / "cache"
+            cache.mkdir()
+            env = resolver.isolated_env(root)
+            env.update(NPM_CONFIG_USERCONFIG=os.devnull, NPM_CONFIG_GLOBALCONFIG=os.devnull)
+            for i, deps in enumerate([
+                {"is-odd": "3.0.1"},
+                {"react": "17.0.2"},
+                {"react": "18.2.0", "react-dom": "18.2.0"},
+            ]):
+                work = root / f"prefetch-{i}"
+                work.mkdir()
+                (work / "package.json").write_text(json.dumps({
+                    "name": "composer-npm-fixture", "version": "1.0.0", "private": True,
+                    "dependencies": deps}), encoding="utf-8")
+                resolver.run(["npm", "install", "--package-lock-only", "--ignore-scripts",
+                              "--no-audit", "--no-fund", "--registry=https://registry.npmjs.org/",
+                              "--cache", str(cache)], work, env)
+                self.assertFalse((work / "node_modules").exists())
+            result = resolver.resolve("npm", {"is-odd": "3.0.1"}, cache)
+            self.assertEqual({p["path"]: p["version"] for p in result["packages"]},
+                             {"node_modules/is-odd": "3.0.1", "node_modules/is-number": "6.0.0"})
+            with self.assertRaisesRegex(RuntimeError, "ERESOLVE"):
+                resolver.resolve("npm", {"react": "17.0.2", "react-dom": "18.2.0"}, cache)
+
     @unittest.skipUnless(shutil.which("pkg-config"), "pkg-config unavailable")
     def test_native_cpp_public_private_and_conflict(self):
         with tempfile.TemporaryDirectory() as tmp:
