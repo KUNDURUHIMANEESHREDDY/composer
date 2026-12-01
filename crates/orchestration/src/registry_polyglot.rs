@@ -1,23 +1,23 @@
-//! Bounded Python/npm registry discovery and reviewed pipeline handoff.
+//! Bounded public registry discovery and reviewed pipeline handoff.
 //! Model suggestions and registry metadata are advisory, never review authority.
 use crate::{CompositionModel, assisted::retry_json, contract_draft::{clean, identifier}};
 use composer_integration::{
     PolyglotComponent, PolyglotDependencyRequest, PolyglotOptions, PolyglotPipelineCase,
-    compose_verified_polyglot_with_dependencies,
+    compose_verified_polyglot_with_dependencies, resolve_native_dependencies,
 };
 use composer_intelligence::SourceLanguage;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::{BTreeMap, BTreeSet}, path::PathBuf, process::Command};
 
-pub(crate) const SYSTEM: &str = "Infer an ordered pipeline of two to five Python or JavaScript components from the requirement. Preserve explicitly requested language and order. Return JSON stages, each with name, language (python or javascript), purpose, and package_candidates (one to three likely real unscoped package names from PyPI or npm, not module imports or URLs). Use only required stages, no code, versions, tests, paths, approval or execution claims. Return uncertainties as an empty array when the requirement is clear; otherwise explain missing facts. Package suggestions are advisory and will be looked up in the real registry.";
+pub(crate) const SYSTEM: &str = "Infer an ordered pipeline of two to five Python, JavaScript, Go, Rust, C or C++ components from the requirement. Preserve explicitly requested language and order. Return JSON stages, each with name, language (python, javascript, go, rust, c, cpp), purpose, and package_candidates (one to three likely real package names: PyPI/npm/crates.io names, lower-case github.com Go module paths, or C/C++ pkg-config names; no URLs). Use only required stages, no code, versions, tests, paths, approval or execution claims. Return uncertainties as an empty array when the requirement is clear; otherwise explain missing facts. Package suggestions are advisory and will be looked up in the real registry.";
 
 pub(crate) fn schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["stages","uncertainties"],"properties":{
         "stages":{"type":"array","minItems":2,"maxItems":5,"items":{"type":"object","additionalProperties":false,
             "required":["name","language","purpose","package_candidates"],"properties":{
-                "name":{"type":"string","maxLength":64},"language":{"enum":["python","javascript"]},
-                "purpose":{"type":"string","maxLength":512},"package_candidates":{"type":"array","minItems":1,"maxItems":3,"items":{"type":"string","maxLength":80}}
+                "name":{"type":"string","maxLength":64},"language":{"enum":["python","javascript","go","rust","c","cpp"]},
+                "purpose":{"type":"string","maxLength":512},"package_candidates":{"type":"array","minItems":1,"maxItems":3,"items":{"type":"string","maxLength":128}}
             }}},
         "uncertainties":{"type":"array","maxItems":8,"items":{"type":"string"}}}})
 }
@@ -76,6 +76,26 @@ fn package_name(name: &str) -> bool {
         && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
 }
 
+fn valid_name(registry: &str, name: &str) -> bool {
+    if registry == "go" {
+        let parts = name.split('/').collect::<Vec<_>>();
+        (3..=5).contains(&parts.len())
+            && name.len() <= 128
+            && parts[0] == "github.com"
+            && parts[1..].iter().all(|part| package_name(part))
+    } else {
+        package_name(name)
+    }
+}
+
+fn registry_version(registry: &str, version: &str) -> bool {
+    if registry == "go" {
+        version.strip_prefix('v').is_some_and(stable_version)
+    } else {
+        stable_version(version)
+    }
+}
+
 fn stable_version(version: &str) -> bool {
     let parts = version.split('.').collect::<Vec<_>>();
     (2..=4).contains(&parts.len()) && version.len() <= 32
@@ -86,6 +106,10 @@ fn ecosystem(language: &str) -> Option<(&'static str, SourceLanguage)> {
     match language {
         "python" => Some(("python", SourceLanguage::Python)),
         "javascript" => Some(("npm", SourceLanguage::JavaScript)),
+        "go" => Some(("go", SourceLanguage::Go)),
+        "rust" => Some(("cargo", SourceLanguage::Rust)),
+        "c" => Some(("cpp", SourceLanguage::C)),
+        "cpp" => Some(("cpp", SourceLanguage::Cpp)),
         _ => None,
     }
 }
@@ -96,6 +120,34 @@ fn metadata_identity(
     name: &str,
     pin: Option<&str>,
 ) -> Result<RegistryPackage, String> {
+    if registry == "go" {
+        // Go proxy .info provides Version/Time, not a module identity.
+        // The validated module-specific HTTPS path supplies that identity.
+        let version = data["Version"].as_str().ok_or("Go version missing")?;
+        if !registry_version(registry, version)
+            || pin.is_some_and(|v| v != version)
+            || data["Time"].as_str().is_none_or(str::is_empty)
+        {
+            return Err("Go proxy version or timestamp mismatch".into());
+        }
+        return Ok(RegistryPackage {
+            name: name.into(), version: version.into(), ecosystem: registry.into(),
+        });
+    }
+    if registry == "cargo" {
+        let (actual, version) = if pin.is_some() {
+            (data["version"]["crate"].as_str(), data["version"]["num"].as_str())
+        } else {
+            (data["crate"]["id"].as_str(), data["crate"]["max_stable_version"].as_str())
+        };
+        let version = version.ok_or("crate version missing")?;
+        if actual != Some(name) || !stable_version(version) || pin.is_some_and(|v| v != version) {
+            return Err("crate identity or release mismatch".into());
+        }
+        return Ok(RegistryPackage {
+            name: name.into(), version: version.into(), ecosystem: registry.into(),
+        });
+    }
     let info = if registry == "python" { &data["info"] } else { data };
     let actual = info["name"].as_str().ok_or("registry name missing")?;
     let actual = if registry == "python" {
@@ -113,7 +165,7 @@ fn metadata_identity(
 }
 
 fn lookup_registry(registry: &str, name: &str, pin: Option<&str>) -> Result<Option<RegistryPackage>, String> {
-    if !package_name(name) || pin.is_some_and(|v| !stable_version(v)) {
+    if !valid_name(registry, name) || pin.is_some_and(|v| !registry_version(registry, v)) {
         return Err("invalid registry lookup identity".into());
     }
     let url = match (registry, pin) {
@@ -121,13 +173,17 @@ fn lookup_registry(registry: &str, name: &str, pin: Option<&str>) -> Result<Opti
         ("python", Some(v)) => format!("https://pypi.org/pypi/{name}/{v}/json"),
         ("npm", None) => format!("https://registry.npmjs.org/{name}/latest"),
         ("npm", Some(v)) => format!("https://registry.npmjs.org/{name}/{v}"),
+        ("go", None) => format!("https://proxy.golang.org/{name}/@latest"),
+        ("go", Some(v)) => format!("https://proxy.golang.org/{name}/@v/{v}.info"),
+        ("cargo", None) => format!("https://crates.io/api/v1/crates/{name}"),
+        ("cargo", Some(v)) => format!("https://crates.io/api/v1/crates/{name}/{v}"),
         _ => return Err("unsupported registry".into()),
     };
     // No model-supplied URL, redirects, config file, shell or authentication.
     // Bounded metadata transfer; no artifact downloads or installation here.
     let out = Command::new("curl").args([
         "--disable", "--silent", "--show-error", "--proto", "=https",
-        "--connect-timeout", "5", "--max-time", "20", "--max-filesize", "4194304",
+        "--user-agent", "Composer-Registry-Discovery/0.1", "--connect-timeout", "5", "--max-time", "20", "--max-filesize", "4194304",
         "--write-out", "\n%{http_code}", "--", &url,
     ]).output().map_err(|e| format!("registry transport unavailable: {e}"))?;
     if !out.status.success() || out.stdout.len() > 4_194_309 {
@@ -161,17 +217,51 @@ fn infer(model: &dyn CompositionModel, requirement: &str) -> Result<Vec<Stage>, 
                 || !clean(&s.purpose, 512) || ecosystem(&s.language).is_none()
                 || !(1..=3).contains(&s.package_candidates.len())
                 || unique.len() != s.package_candidates.len()
-                || s.package_candidates.iter().any(|n| !package_name(n))
+                || s.package_candidates.iter().any(|n| !ecosystem(&s.language).is_some_and(|(r, _)| valid_name(r, n)))
             {
                 return Err("invalid stage or package suggestions".into());
             }
-            languages.insert(s.language.as_str());
+            languages.insert(ecosystem(&s.language).unwrap().0);
         }
-        if languages.len() != 2 {
-            return Err("this bounded pipeline requires Python and JavaScript".into());
+        if languages.len() < 2 {
+            return Err("this bounded pipeline requires distinct runtime families".into());
         }
         Ok(p.stages)
     })
+}
+
+/// Public metadata discovery only. C/C++ has no universal package registry;
+/// native package admission requires a reviewed local pkg-config cache.
+pub fn discover_polyglot_requirements(
+    model: &dyn CompositionModel, requirement: &str,
+) -> Result<Value, String> {
+    let stages = infer(model, requirement)?;
+    let mut report = Vec::new();
+    for stage in stages {
+        let (registry, _) = ecosystem(&stage.language).ok_or("unsupported language")?;
+        let mut hits = Vec::new();
+        if registry != "cpp" {
+            for name in &stage.package_candidates {
+                if let Some(found) = lookup_registry(registry, name, None)? {
+                    hits.push(found);
+                }
+            }
+        }
+        report.push(json!({"stage":stage,"registry_hits":hits,
+            "reviewed_local_metadata_required":registry=="cpp",
+            "execution_authorized":false}));
+    }
+    Ok(json!({"stages":report,"execution_authorized":false,"independently_verified":false}))
+}
+
+fn component_ecosystem(language: SourceLanguage) -> Option<&'static str> {
+    match language {
+        SourceLanguage::Python => Some("python"),
+        SourceLanguage::JavaScript => Some("npm"),
+        SourceLanguage::Go => Some("go"),
+        SourceLanguage::C | SourceLanguage::Cpp => Some("cpp"),
+        _ => None,
+    }
 }
 
 fn prepare(
@@ -187,10 +277,10 @@ fn prepare(
     }
     let mut keys = BTreeSet::new();
     for entry in &request.inventory {
-        if !entry.reviewed || !package_name(&entry.package) || !stable_version(&entry.version)
+        let registry = component_ecosystem(entry.component.language).ok_or("unsupported reviewed capsule language; Rust dependency staging is not connected")?;
+        if !entry.reviewed || !valid_name(registry, &entry.package) || !registry_version(registry, &entry.version)
             || entry.component.contract_cases.is_empty()
             || entry.component.contract_cases.len() > 32
-            || !matches!(entry.component.language, SourceLanguage::Python | SourceLanguage::JavaScript)
             || !keys.insert((format!("{:?}",entry.component.language), &entry.package))
         {
             return Err("invalid or ambiguous reviewed inventory entry".into());
@@ -203,9 +293,29 @@ fn prepare(
     let mut used = BTreeSet::new();
     for (i, stage) in stages.iter().enumerate() {
         let (registry, language) = ecosystem(&stage.language).ok_or("unsupported language")?;
+        if registry == "cargo" {
+            return Err("Rust metadata discovery supported; reviewed Cargo closure staging into polyglot execution is not implemented".into());
+        }
         let mut observed = Vec::new();
         let mut choice = None;
         for name in &stage.package_candidates {
+            if registry == "cpp" {
+                let Some(entry) = request.inventory.iter().find(|e| e.package == *name && e.component.language == language) else { continue };
+                if used.contains(&(stage.language.clone(), name.clone())) {
+                    continue;
+                }
+                let closure = resolve_native_dependencies("cpp",
+                    &BTreeMap::from([(name.clone(), format!("= {}", entry.version))]),
+                    &entry.cache, true).map_err(|e| e.to_string())?;
+                if !closure["packages"].as_array().is_some_and(|rows| rows.iter().any(|row|
+                    row["name"] == *name && row["version"] == entry.version)) {
+                    return Err("pkg-config reviewed release mismatch".into());
+                }
+                let found = RegistryPackage { name:name.clone(), version:entry.version.clone(), ecosystem:"cpp".into() };
+                observed.push(found.clone());
+                choice = Some((entry, found));
+                break;
+            }
             let Some(found) = lookup(registry, name, None)? else { continue };
             if found.name != *name || found.ecosystem != registry {
                 return Err("registry discovery identity mismatch".into());
@@ -228,7 +338,11 @@ fn prepare(
         let (entry, pin) = choice.ok_or_else(|| format!("no discovered reviewed package for {}", stage.name))?;
         used.insert((stage.language.clone(), entry.package.clone()));
         components.push(entry.component.clone());
-        let constraint = if registry == "python" { format!("=={}", entry.version) } else { entry.version.clone() };
+        let constraint = match registry {
+            "python" => format!("=={}", entry.version),
+            "cpp" => format!("= {}", entry.version),
+            _ => entry.version.clone(),
+        };
         dependencies.push(PolyglotDependencyRequest {
             component_index: i, ecosystem: registry.into(),
             requirements: BTreeMap::from([(entry.package.clone(), constraint)]),
@@ -258,7 +372,7 @@ pub fn compose_discovered_polyglot(
         return Err("incomplete independent pipeline verification".into());
     }
     Ok(json!({"discovery":discovery,"verification":verified,
-        "scope":"Python/npm metadata discovery and reviewed capsule assembly; adapter generation and general architecture are not verified"}))
+        "scope":"Python/npm/Go discovery and reviewed native pkg-config capsule assembly; adapter generation and general architecture are not verified"}))
 }
 
 #[cfg(test)]
@@ -330,14 +444,45 @@ mod tests {
         assert!(prepare(&Model,&r,|registry,name,_| fixture(registry,name,Some("0.0.1"))).is_err());
         assert!(prepare(&Model,&r,|_,_,_| Ok(None)).is_err());
         assert!(!package_name("../evil") && !package_name("@scope/pkg"));
+        assert!(valid_name("go","github.com/google/uuid"));
+        assert!(!valid_name("go","github.com/../uuid") && !valid_name("go","evil.example/foo/bar"));
+        assert!(!registry_version("go","1.6.0"));
+        assert!(registry_version("go","v1.6.0"));
+        assert!(metadata_identity(&json!({"Version":"v1.5.0","Time":"2025-01-01T00:00:00Z"}),"go","github.com/google/uuid",Some("v1.6.0")).is_err());
+        assert!(metadata_identity(&json!({"version":{"crate":"other","num":"0.11.1"}}),"cargo","strsim",Some("0.11.1")).is_err());
         assert!(metadata_identity(&json!({"name":"wrong","version":"3.0.1"}),"npm","is-odd",Some("3.0.1")).is_err());
     }
 
     #[test]
-    #[ignore = "requires public PyPI and npm registry metadata"]
+    fn go_package_selection_uses_exact_reviewed_module_pin() {
+        struct GoModel;
+        impl CompositionModel for GoModel {
+            fn complete(&self, _: &str, _: &Value) -> Result<String, String> {
+                Ok(json!({"stages":[
+                    {"name":"classify","language":"javascript","purpose":"classify parity","package_candidates":["is-odd"]},
+                    {"name":"identifier","language":"go","purpose":"produce identifier","package_candidates":["github.com/google/uuid"]}
+                ],"uncertainties":[]}).to_string())
+            }
+        }
+        let mut r=request();
+        r.inventory[1].package="github.com/google/uuid".into();
+        r.inventory[1].version="v1.6.0".into();
+        r.inventory[1].component.language=SourceLanguage::Go;
+        r.inventory[1].component.entrypoint="main.go".into();
+        let (options, deps, report)=prepare(&GoModel,&r,fixture).unwrap();
+        assert_eq!(options.components[1].language,SourceLanguage::Go);
+        assert_eq!(deps[1].ecosystem,"go");
+        assert_eq!(deps[1].requirements["github.com/google/uuid"],"v1.6.0");
+        assert_eq!(report["execution_authorized"],false);
+    }
+
+    #[test]
+    #[ignore = "requires public PyPI, npm, Go and Cargo registry metadata"]
     fn live_registry_identity_lookup() {
         assert_eq!(lookup_registry("python","idna",Some("3.11")).unwrap().unwrap().version,"3.11");
         assert_eq!(lookup_registry("npm","is-odd",Some("3.0.1")).unwrap().unwrap().version,"3.0.1");
+        assert_eq!(lookup_registry("go","github.com/google/uuid",Some("v1.6.0")).unwrap().unwrap().version,"v1.6.0");
+        assert_eq!(lookup_registry("cargo","strsim",Some("0.11.1")).unwrap().unwrap().version,"0.11.1");
     }
     #[test]
     #[ignore = "requires pinned real model, reviewed caches and engine image"]
