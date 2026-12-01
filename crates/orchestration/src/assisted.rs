@@ -94,6 +94,8 @@ fn structured_schema(system: &str) -> Value {
             "description":{"type":"string","maxLength":2000},
             "search_queries":{"type":"array","minItems":1,"maxItems":5,"items":{"type":"string","maxLength":160}},
             "depends_on":{"type":"array","maxItems":MAX_INFERRED_CAPABILITIES-1,"items":{"type":"string"}}}})
+    } else if system == crate::registry_polyglot::SYSTEM {
+        crate::registry_polyglot::schema()
     } else if system == crate::inferred_interfaces::SYSTEM {
         crate::inferred_interfaces::schema()
     } else if system == crate::semantic_inference::SYSTEM {

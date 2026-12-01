@@ -1,0 +1,22 @@
+name: Registry discovery to polyglot assembly bridge
+on:
+  push:
+    branches: [p0-polyglot-discovery]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bridge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+      - name: Compile bridge and CLI
+        run: cargo check --locked -j 2 -p composer-cli --bin composer-construct-polyglot
+      - name: Exercise reviewed matching and failure controls
+        run: cargo test --locked -j 2 -p composer-orchestration --lib registry_polyglot::tests
+      - name: Check actual pinned registry metadata
+        run: cargo test --locked -j 2 -p composer-orchestration --lib live_registry_identity_lookup -- --ignored --nocapture
