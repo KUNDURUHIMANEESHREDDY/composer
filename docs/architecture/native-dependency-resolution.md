@@ -197,3 +197,24 @@ a wrong final oracle. COMPOSER_FIVE_EVIDENCE optionally retains positive
 execution evidence after the negative control passes. This is an authored
 fixture and does not establish requirements-only autonomous application
 construction, package publisher authenticity, or all-package compatibility.
+
+
+## Python target marker normalization
+
+Before application execution the reviewed Python image runs a fixed metadata
+evaluator over the staged wheel closure, with read-only mounts, no network,
+no elevated capabilities and bounded resources. It uses pip's vendored
+packaging implementation to parse PEP 508 requirements, evaluate environment
+markers, propagate requested extras, validate selected versions and enforce
+Requires-Python. It reads wheel metadata without importing package code.
+The recorded target environment determines active and inactive references.
+A missing active target, incompatible version or surplus host-only package
+causes refusal; it is not silently normalized to an unrelated dependency.
+The actual pinned runtime is used rather than assuming that host and target
+marker environments are identical. Cross-target resolution itself is still
+host-based and fails closed if the selected closure differs. Other ecosystems'
+unsupported platform/optional dependency conditions are not claimed complete.
+
+The opt-in live_python_target_marker_graph test checks the retained real
+requests closure in Docker. With the December 1, 2026 fixture it has four
+active references and thirteen inactive extra references.

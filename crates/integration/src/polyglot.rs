@@ -277,7 +277,7 @@ pub fn compose_verified_polyglot_with_dependencies(
                 .find(|r| r.component_index == component_index)
             {
                 let root = staged_component.join("reviewed-dependencies");
-                let report = prepare(request, &root, &runtime_root)?;
+                let report = prepare(request, &root, &runtime_root, &component.runtime_image_id)?;
                 dependency_evidence.push(serde_json::json!({
                     "component_index": component_index, "capability_id": capability_id,
                     "runtime_image_id": component.runtime_image_id,
@@ -2873,7 +2873,11 @@ fn safe_relative(path: &Path) -> Result<PathBuf, PolyglotError> {
     Ok(path.to_path_buf())
 }
 
-fn mount_arg(path: &Path, target: &str, readonly: bool) -> Result<String, PolyglotError> {
+pub(crate) fn mount_arg(
+    path: &Path,
+    target: &str,
+    readonly: bool,
+) -> Result<String, PolyglotError> {
     let source = path.canonicalize()?.to_string_lossy().into_owned();
     #[cfg(windows)]
     let source = {
@@ -2896,12 +2900,12 @@ fn mount_arg(path: &Path, target: &str, readonly: bool) -> Result<String, Polygl
 }
 
 #[cfg(windows)]
-fn container_user() -> Result<String, PolyglotError> {
+pub(crate) fn container_user() -> Result<String, PolyglotError> {
     Ok("65534:65534".into())
 }
 
 #[cfg(unix)]
-fn container_user() -> Result<String, PolyglotError> {
+pub(crate) fn container_user() -> Result<String, PolyglotError> {
     let mut values = Vec::new();
     for flag in ["-u", "-g"] {
         let output = Command::new("id").arg(flag).output().map_err(|error| {

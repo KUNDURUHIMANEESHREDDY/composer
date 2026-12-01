@@ -59,7 +59,10 @@ pub use dependencies::{
 pub use external_discovery::{
     ExternalDiscoveryOptions, ExternalDiscoveryResult, discover_external_rust,
 };
-pub use git_discovery::{GitDiscoveryReport, discover_public_git};
+pub use git_discovery::{
+    GitDiscoveryReport, PublicComponentMetadata, discover_public_git,
+    pin_public_component_metadata, search_public_component_metadata,
+};
 pub use polyglot::{
     ApplicationConcurrentCall, ApplicationPostgresContract, ApplicationPostgresTwoPhaseContract,
     ApplicationServiceSession, ApplicationSqliteContract, ApplicationStateTrace,

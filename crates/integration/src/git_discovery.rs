@@ -342,3 +342,129 @@ mod tests {
         );
     }
 }
+
+// Public multi-language metadata discovery. Selection remains advisory:
+// a repository's description and declared license do not establish usable APIs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublicComponentMetadata {
+    pub repository: String,
+    pub language: String,
+    pub description: String,
+    pub declared_license: String,
+}
+
+pub fn search_public_component_metadata(
+    query: &str,
+    language: &str,
+) -> Result<Vec<PublicComponentMetadata>, VerifiedRustError> {
+    if !valid_query(query)
+        || !matches!(
+            language,
+            "Rust" | "Python" | "TypeScript" | "Go" | "C" | "C++"
+        )
+    {
+        return Err(VerifiedRustError::Unsafe("invalid component search".into()));
+    }
+    let search = format!(
+        "{} language:\"{}\" is:public archived:false",
+        query.trim(),
+        language
+    );
+    let raw = gh(&[
+        "api",
+        "--hostname",
+        "github.com",
+        "--method",
+        "GET",
+        "search/repositories",
+        "-f",
+        &format!("q={search}"),
+        "-f",
+        "per_page=10",
+        "--jq",
+        "{incomplete:.incomplete_results,items:[.items[]|{repository:.html_url,language:.language,description:(.description//\"\"),declared_license:(.license.spdx_id//\"\"),private:.private,archived:.archived}]}",
+    ])?;
+    let page: serde_json::Value = serde_json::from_str(&raw)?;
+    if page["incomplete"] != false {
+        return Err(VerifiedRustError::Dependency(
+            "incomplete public component search".into(),
+        ));
+    }
+    let mut result = Vec::new();
+    let mut seen = BTreeSet::new();
+    for row in page["items"]
+        .as_array()
+        .ok_or_else(|| VerifiedRustError::Unsafe("invalid component search page".into()))?
+        .iter()
+        .take(10)
+    {
+        if row["private"] != false || row["archived"] != false || row["language"] != language {
+            continue;
+        }
+        let Ok(mut candidate) = serde_json::from_value::<PublicComponentMetadata>(row.clone())
+        else {
+            continue;
+        };
+        let Ok(repo) = GitHubRepository::parse(&candidate.repository) else {
+            continue;
+        };
+        if candidate.declared_license.is_empty()
+            || candidate.declared_license == "NOASSERTION"
+            || candidate.declared_license.len() > 80
+            || !seen.insert(repo.clone_url.to_ascii_lowercase())
+        {
+            continue;
+        }
+        candidate.repository = repo.clone_url;
+        candidate.description = candidate
+            .description
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(240)
+            .collect();
+        result.push(candidate);
+        if result.len() == 5 {
+            break;
+        }
+    }
+    Ok(result)
+}
+
+pub fn pin_public_component_metadata(
+    candidate: &PublicComponentMetadata,
+) -> Result<String, VerifiedRustError> {
+    let repo = GitHubRepository::parse(&candidate.repository)
+        .map_err(|_| VerifiedRustError::Unsafe("invalid selected repository".into()))?;
+    let base = format!("repos/{}/{}", repo.owner, repo.name);
+    let raw = gh(&[
+        "api",
+        "--hostname",
+        "github.com",
+        &base,
+        "--jq",
+        "{private:.private,archived:.archived,language:.language,license:.license.spdx_id}",
+    ])?;
+    let metadata: serde_json::Value = serde_json::from_str(&raw)?;
+    if metadata["private"] != false
+        || metadata["archived"] != false
+        || metadata["language"] != candidate.language
+        || metadata["license"] != candidate.declared_license
+    {
+        return Err(VerifiedRustError::Unsafe(
+            "selected repository identity changed".into(),
+        ));
+    }
+    let commit = gh(&[
+        "api",
+        "--hostname",
+        "github.com",
+        &format!("{base}/commits/HEAD"),
+        "--jq",
+        ".sha",
+    ])?;
+    let commit = commit.trim();
+    if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(VerifiedRustError::Unsafe("invalid selected commit".into()));
+    }
+    Ok(commit.to_ascii_lowercase())
+}

@@ -257,6 +257,7 @@ pub(crate) fn prepare(
     request: &PolyglotDependencyRequest,
     root: &Path,
     runtime_root: &Path,
+    runtime_image: &str,
 ) -> Result<serde_json::Value, PolyglotError> {
     let fallback = std::env::var_os(format!(
         "COMPOSER_NATIVE_FALLBACK_{}",
@@ -310,6 +311,55 @@ pub(crate) fn prepare(
         root.join("resolution.json"),
         serde_json::to_vec_pretty(&report)?,
     )?;
+    if request.ecosystem == "python" {
+        let mut command = std::process::Command::new("docker");
+        let name = format!("composer-python-markers-{}", uuid::Uuid::new_v4().simple());
+        command.args([
+            "run",
+            "--rm",
+            "--pull=never",
+            "--name",
+            &name,
+            "--network=none",
+            "--read-only",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--pids-limit=32",
+            "--memory=128m",
+            "--cpus=1",
+            "--user",
+            &crate::polyglot::container_user()?,
+            "--mount",
+            &crate::polyglot::mount_arg(root, "/deps", true)?,
+            "--entrypoint",
+            "python3",
+            runtime_image,
+            "-I",
+            "-c",
+            include_str!("../../../scripts/evaluate-python-target-closure.py"),
+        ]);
+        let output = crate::external_discovery::bounded_command_with_timeout(
+            &mut command,
+            "target Python dependency markers",
+            std::time::Duration::from_secs(30),
+        );
+        let output = match output {
+            Ok(value) => value,
+            Err(error) => {
+                let _ = std::process::Command::new("docker")
+                    .args(["rm", "-f", &name])
+                    .output();
+                return Err(invalid(&format!("target Python closure refused: {error}")));
+            }
+        };
+        let evaluated: serde_json::Value = serde_json::from_str(&output)?;
+        report["target_python_markers"] = evaluated;
+        report["target_python_image_id"] = serde_json::json!(runtime_image);
+        fs::write(
+            root.join("resolution.json"),
+            serde_json::to_vec_pretty(&report)?,
+        )?;
+    }
     validate_prepared(
         root,
         match request.ecosystem.as_str() {
@@ -418,6 +468,7 @@ pub(crate) fn closure_graph(
     let mut nodes = Vec::new();
     let mut edges = Vec::new();
     let mut pending = Vec::new();
+    let mut inactive = Vec::new();
     for (i, name) in components.iter().enumerate() {
         nodes.push(serde_json::json!({"id": format!("component:{i}"), "kind":"component", "capability_id":name}));
         if i > 0 {
@@ -454,7 +505,7 @@ pub(crate) fn closure_graph(
             );
             edges.push(serde_json::json!({"from":format!("component:{i}"),"to":id,"kind":"resolved_closure_member"}));
         }
-        dependency_edges::normalize(i, report, &mut edges, &mut pending)?;
+        dependency_edges::normalize(i, report, &mut edges, &mut pending, &mut inactive)?;
     }
     let isolated_version_variants = variants
         .into_iter()
@@ -471,7 +522,7 @@ pub(crate) fn closure_graph(
         .collect::<Vec<_>>();
     Ok(
         serde_json::json!({"schema_version":1,"nodes":nodes,"edges":edges,
-        "isolated_version_variants":isolated_version_variants,"package_edges_normalized":pending.is_empty(),"unresolved_native_references":pending,"component_scope_preserved":true}),
+        "isolated_version_variants":isolated_version_variants,"package_edges_normalized":pending.is_empty(),"unresolved_native_references":pending,"inactive_native_references":inactive,"component_scope_preserved":true}),
     )
 }
 

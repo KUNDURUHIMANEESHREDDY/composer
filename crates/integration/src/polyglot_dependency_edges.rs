@@ -21,6 +21,7 @@ pub(super) fn normalize(
     report: &Value,
     edges: &mut Vec<Value>,
     pending: &mut Vec<Value>,
+    inactive: &mut Vec<Value>,
 ) -> Result<(), PolyglotError> {
     let ecosystem = field(report, "ecosystem")?;
     let packages = rows(report)?;
@@ -69,16 +70,44 @@ pub(super) fn normalize(
                 for d in row["requires"].as_array().into_iter().flatten() {
                     let raw = d.as_str().ok_or_else(|| invalid("invalid Python edge"))?;
                     let name = raw
+                        .trim_start()
                         .split(|c: char| !(c.is_ascii_alphanumeric() || "._-".contains(c)))
                         .next()
                         .unwrap_or("");
-                    // Marker activation and extras cannot be inferred from a selected package alone.
-                    let candidates = if raw.contains([';', '[']) {
-                        vec![]
+                    let evaluation = &report["target_python_markers"]["references"]
+                        [canonical_python(field(row, "name")?)];
+                    if let Some(items) = evaluation.as_array() {
+                        let matches = items
+                            .iter()
+                            .filter(|v| v["reference"] == raw)
+                            .collect::<Vec<_>>();
+                        if matches.len() != 1 {
+                            return Err(invalid(
+                                "missing or duplicate target Python marker evidence",
+                            ));
+                        }
+                        let evaluated = matches[0];
+                        let target = field(evaluated, "target")?;
+                        if target != canonical_python(name) {
+                            return Err(invalid("Python marker target mismatch"));
+                        }
+                        match evaluated["active"].as_bool() {
+                            Some(true)=> {
+                                let candidates=lookup(target);
+                                if candidates.len()!=1 { return Err(invalid("active Python target missing or ambiguous")); }
+                                record(j,candidates,raw,"python_selected_requirement");
+                            },
+                            Some(false)=>inactive.push(json!({"component_index":i,"from":format!("package:{i}:{j}"),"ecosystem":"python","native_reference":raw,"reason":"inactive_in_reviewed_runtime"})),
+                            None=>return Err(invalid("invalid target Python marker evidence")),
+                        }
                     } else {
-                        lookup(&canonical_python(name))
-                    };
-                    record(j, candidates, raw, "python_selected_requirement");
+                        let candidates = if raw.contains([';', '[']) {
+                            vec![]
+                        } else {
+                            lookup(&canonical_python(name))
+                        };
+                        record(j, candidates, raw, "python_selected_requirement");
+                    }
                 }
             }
             "npm" => {

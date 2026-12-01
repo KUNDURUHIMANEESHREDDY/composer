@@ -12,10 +12,12 @@ pub use application_layout::{
 };
 mod application_reference;
 mod assisted;
+mod autonomous_sources;
 pub use application_reference::{
     ApplicationContractDraft, ExtractedApplicationModel, derive_application_contract,
     extract_application_model,
 };
+pub use autonomous_sources::discover_requirement_sources;
 mod context;
 mod contract_draft;
 pub use contract_draft::{BehavioralContractDraft, DraftExample, draft_behavioral_contract};

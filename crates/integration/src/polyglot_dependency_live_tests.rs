@@ -648,3 +648,52 @@ int main() {
         fs::write(path, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
     }
 }
+
+#[test]
+#[ignore = "requires the reviewed requests wheelhouse and an exact Python Docker image ID"]
+fn live_python_target_marker_graph() {
+    let scratch = Scratch(
+        std::env::temp_dir().join(format!("composer-target-marker-{}", uuid::Uuid::new_v4())),
+    );
+    fs::create_dir_all(&scratch.0).unwrap();
+    let runtime = scratch.0.join("runtime");
+    fs::create_dir(&runtime).unwrap();
+    let request = PolyglotDependencyRequest {
+        component_index: 0,
+        ecosystem: "python".into(),
+        requirements: BTreeMap::from([("requests".into(), "==2.32.5".into())]),
+        cache: PathBuf::from(std::env::var_os("COMPOSER_REQUESTS_WHEELHOUSE").unwrap()),
+        reviewed_local_cache: true,
+    };
+    let image = std::env::var("COMPOSER_PYTHON_IMAGE_ID").unwrap();
+    let report = prepare(&request, &scratch.0.join("deps"), &runtime, &image).unwrap();
+    let graph = closure_graph(
+        &["python-requests".into()],
+        &[json!({"component_index":0,"resolution":report})],
+    )
+    .unwrap();
+    assert_eq!(graph["package_edges_normalized"], true);
+    assert_eq!(
+        graph["unresolved_native_references"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        graph["inactive_native_references"]
+            .as_array()
+            .unwrap()
+            .len(),
+        13
+    );
+    assert_eq!(
+        graph["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["kind"] == "python_selected_requirement")
+            .count(),
+        4
+    );
+}
