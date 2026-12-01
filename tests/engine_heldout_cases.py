@@ -19,7 +19,8 @@ EXTRA = [
 ]
 INVENTORY = {
     "schema_version":2,
-    "archive_sha256":{**BASE["archive_sha256"],**{p+"@"+v:h for p,v,r,c,h,syms in EXTRA}},
+    "archive_sha256":{**BASE["archive_sha256"],**{p+"@"+v:h for p,v,r,c,h,syms in EXTRA},
+                      "rustc-std-workspace-core@1.0.1":"aa9c45b374136f52f2d6311062c7146bff20fec063c3f5d46a410bd937746955"},
     "approved_sources":BASE["approved_sources"] + [
         candidate(p,v,s,r,c) for p,v,r,c,h,syms in EXTRA for s in syms
     ] + [candidate("fuzzy-string-distance","1.0.0","levenshtein_distance_ignore_ascii_case",

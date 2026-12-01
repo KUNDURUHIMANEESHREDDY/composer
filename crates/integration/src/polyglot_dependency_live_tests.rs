@@ -295,3 +295,141 @@ func main() {
         "untouched"
     );
 }
+
+/// Newly authored cross-language requirements fixture, not autonomous discovery.
+/// Both real packages are installed from operator-provisioned, reviewed caches.
+#[test]
+#[ignore = "requires pinned IDNA wheel, is-odd npm cache and exact engine image"]
+fn live_domain_label_parity_pipeline() {
+    let scratch = Scratch(std::env::temp_dir().join(format!(
+        "composer-live-domain-parity-{}",
+        uuid::Uuid::new_v4()
+    )));
+    let root = &scratch.0;
+    fs::create_dir_all(root).unwrap();
+    let target = root.join("target");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("README.md"), "original").unwrap();
+    let image = std::env::var("COMPOSER_ENGINE_IMAGE_ID").unwrap();
+    let make =
+        |id: &str, language, entry: &str, source: &str, seed: &str, input, expected_output| {
+            let src = root.join(format!("{id}-source"));
+            fs::create_dir(&src).unwrap();
+            fs::write(src.join(entry), source).unwrap();
+            fs::write(
+                src.join("LICENSE-MIT"),
+                include_str!("../../../LICENSE-MIT"),
+            )
+            .unwrap();
+            let graph = analyze_repository(&src).unwrap();
+            let symbol = graph.symbols.iter().find(|s| s.name == seed).unwrap();
+            let capsule = root.join(id);
+            create_feature_capsule(
+            &graph,
+            &CapsuleOptions {
+                capability_id: id.into(),
+                description: "Normalize an international label and classify encoded length parity"
+                    .into(),
+                seed_symbol_ids: vec![symbol.id.clone()],
+                output_dir: capsule.clone(),
+            },
+        )
+        .unwrap();
+            PolyglotComponent {
+                capsule_root: capsule,
+                language,
+                entrypoint: entry.into(),
+                runtime_image_id: image.clone(),
+                contract_cases: vec![PolyglotContractCase {
+                    input,
+                    expected_output,
+                }],
+            }
+        };
+    let normalize = make(
+        "normalize-label",
+        SourceLanguage::Python,
+        "main.py",
+        "import json,sys,idna\ndef normalize(v):\n    return len(idna.encode(v))\nprint(json.dumps({'value':normalize(json.load(sys.stdin)['value'])}))\n",
+        "normalize",
+        json!({"value":"bücher"}),
+        json!({"value":13}),
+    );
+    let classify = make(
+        "classify-length",
+        SourceLanguage::JavaScript,
+        "main.js",
+        "const fs=require('node:fs'); const odd=require('is-odd'); function classify(n){ return odd(n); } const v=JSON.parse(fs.readFileSync(0,'utf8')); console.log(JSON.stringify({value:classify(v.value)}));\n",
+        "classify",
+        json!({"value":13}),
+        json!({"value":true}),
+    );
+    let requests = vec![
+        PolyglotDependencyRequest {
+            component_index: 0,
+            ecosystem: "python".into(),
+            requirements: BTreeMap::from([("idna".into(), "==3.11".into())]),
+            cache: PathBuf::from(std::env::var_os("COMPOSER_IDNA_WHEELHOUSE").unwrap()),
+            reviewed_local_cache: true,
+        },
+        PolyglotDependencyRequest {
+            component_index: 1,
+            ecosystem: "npm".into(),
+            requirements: BTreeMap::from([("is-odd".into(), "3.0.1".into())]),
+            cache: PathBuf::from(std::env::var_os("COMPOSER_IS_ODD_NPM_CACHE").unwrap()),
+            reviewed_local_cache: true,
+        },
+    ];
+    let options = PolyglotOptions {
+        components: vec![normalize, classify],
+        pipeline_cases: vec![
+            PolyglotPipelineCase {
+                input: json!({"value":"bücher"}),
+                expected_output: json!({"value":true}),
+            },
+            PolyglotPipelineCase {
+                input: json!({"value":"test"}),
+                expected_output: json!({"value":false}),
+            },
+            PolyglotPipelineCase {
+                input: json!({"value":"example"}),
+                expected_output: json!({"value":true}),
+            },
+        ],
+        target_root: target.clone(),
+        output_root: root.join("published"),
+        license_reviewed: true,
+    };
+    let result = compose_verified_polyglot_with_dependencies(&options, &requests).unwrap();
+    assert_eq!(result.pipeline_cases_passed, 3);
+    let report: serde_json::Value =
+        serde_json::from_slice(&fs::read(result.evidence_path).unwrap()).unwrap();
+    let closures = report["reviewed_dependency_closures"].as_array().unwrap();
+    assert_eq!(closures.len(), 2);
+    assert!(
+        closures[0]["resolution"]["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["name"] == "idna")
+    );
+    assert!(
+        closures[1]["resolution"]["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["path"] == "node_modules/is-number")
+    );
+    let mut wrong = options.clone();
+    wrong.output_root = root.join("rejected");
+    wrong.pipeline_cases[1].expected_output = json!({"value":true});
+    assert!(compose_verified_polyglot_with_dependencies(&wrong, &requests).is_err());
+    assert!(!wrong.output_root.exists());
+    assert_eq!(
+        fs::read_to_string(target.join("README.md")).unwrap(),
+        "original"
+    );
+    println!(
+        "PASS Python/JavaScript domain parity: 2 components, 3 pipeline records, rollback control"
+    );
+}

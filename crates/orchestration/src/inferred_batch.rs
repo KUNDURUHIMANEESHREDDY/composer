@@ -264,6 +264,31 @@ fn discover_requirement_components_with(
         let anchor = explicit_identifier(&query_requirement);
         let record = json!({"query":query,"capability":inferred.capability});
         let mut queue = search_attempts(&query_requirement, &record);
+        // Keep a compact registry query ahead of verbose alternatives.
+        // Registry search and symbol ranking are distinct operations.
+        if anchor.is_none() {
+            let mut compact = Vec::new();
+            let words = query
+                .split_whitespace()
+                .filter(|w| {
+                    !matches!(
+                        w.to_ascii_lowercase().as_str(),
+                        "rust" | "crate" | "library" | "property" | "function"
+                    )
+                })
+                .collect::<Vec<_>>();
+            for n in [3, 2] {
+                if words.len() >= n {
+                    add_search(&mut compact, &words[..n].join(" "), None);
+                }
+            }
+            let mut prioritized = Vec::new();
+            add_search(&mut prioritized, &query, None);
+            for attempt in compact.into_iter().chain(queue) {
+                add_search(&mut prioritized, &attempt.query, attempt.function);
+            }
+            queue = prioritized;
+        }
         // Recover from overly verbose search strings without weakening the
         // explicit algorithm anchor or allowing arbitrary command arguments.
         for q in discovery_queries(&query, anchor.is_some()) {

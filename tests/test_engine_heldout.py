@@ -33,10 +33,13 @@ def discovery():
                 req=Path(tmp)/"requirements.txt"
                 req.write_text(case["requirement"],encoding="utf-8")
                 proc=run("composer-discover-requirements",MODEL,req,cache,"KUNDURUHIMANEESHREDDY",timeout=600,check=False)
+                # CLI emits a partial report even when candidate discovery
+                # fails. Preserve it instead of losing diagnostic evidence.
+                if proc.stdout.strip():
+                    row["report"]=json.loads(proc.stdout)
                 if proc.returncode:
                     raise RuntimeError(proc.stderr[-3000:])
-                report=json.loads(proc.stdout)
-                row["report"]=report
+                report=row["report"]
                 assert report["requirement_sha256"]==hashlib.sha256(case["requirement"].encode()).hexdigest()
                 assert report["discovery_complete"] is True and report["execution_authorized"] is False
                 assert {c["interface"]["name"]:c["signature"] for c in report["components"]}==case["signatures"]
@@ -59,8 +62,16 @@ def prefetch(cache,root):
         assert matches,f"reviewed archive absent: {key}"
         with tarfile.open(matches[0],"r:gz") as archive:
             manifest=tomllib.loads(archive.extractfile(f"{p}-{v}/Cargo.toml").read().decode())
-            assert manifest["package"]["license"] in ("MIT","MIT OR Apache-2.0","MIT/Apache-2.0","Apache-2.0 OR MIT","Apache-2.0","0BSD"), key
-            assert not manifest.get("dependencies") and not manifest.get("build-dependencies"),key
+            allowed={
+                "adler2@2.0.1":{"0BSD OR MIT OR Apache-2.0"},
+                "unicode-id-start@1.5.0":{"(MIT OR Apache-2.0) AND Unicode-3.0"},
+            }
+            ordinary={"MIT","MIT OR Apache-2.0","MIT/Apache-2.0","Apache-2.0 OR MIT","Apache-2.0","0BSD"}
+            assert manifest["package"]["license"] in allowed.get(key,ordinary), key
+            # The reviewed Adler archive has an inactive optional std-workspace
+            # edge. Freeze its actual identity too, not an unbounded exception.
+            expected_deps={"core":{"version":"1.0.0","optional":True,"package":"rustc-std-workspace-core"}} if key=="adler2@2.0.1" else {}
+            assert manifest.get("dependencies",{})==expected_deps and not manifest.get("build-dependencies"),key
             assert not manifest["package"].get("build",False) and f"{p}-{v}/build.rs" not in archive.getnames(),key
 
 def assembly(log):
@@ -70,12 +81,18 @@ def assembly(log):
     cache=Path(os.environ["CARGO_HOME"])/"registry"
     image=run("docker","image","inspect","--format","{{.Id}}","composer-engine:acceptance").stdout.strip()
     results=[]
-    with tempfile.TemporaryDirectory(prefix="heldout-prefetch-") as tmp:
-        prefetch(cache,Path(tmp))
+    prefetch_error=None
+    try:
+        with tempfile.TemporaryDirectory(prefix="heldout-prefetch-") as tmp:
+            prefetch(cache,Path(tmp))
+    except Exception as e:
+        prefetch_error=str(e)[:3000]
     for case in CASES:
         row={"id":case["id"],"discovery":reports[case["id"]]["passed"],"assembly":False,"runtime":False,"records_passed":0}
         try:
             assert row["discovery"],reports[case["id"]].get("error","discovery failed")
+            if prefetch_error is not None:
+                raise RuntimeError("reviewed prefetch: "+prefetch_error)
             with tempfile.TemporaryDirectory(prefix="heldout-case-") as tmp:
                 root=Path(tmp)
                 target=root/"target"

@@ -322,6 +322,18 @@ fn query_terms(value: &str) -> BTreeSet<String> {
                     | "implement"
             )
         })
+        // Inflection variants are advisory only; exact typed contracts
+        // still determine semantic correctness. Keep short terms unchanged.
+        .map(|word| {
+            for suffix in ["ing", "ed"] {
+                if let Some(stem) = word.strip_suffix(suffix)
+                    && stem.len() >= 5
+                {
+                    return stem.to_owned();
+                }
+            }
+            word
+        })
         .collect()
 }
 
@@ -749,6 +761,15 @@ mod tests {
             Some("jaro_winkler")
         );
         assert!(rank_query_api("unrelated trajectory", &paths).is_none());
+        let mirroring = ["is_mirroring"].map(str::to_owned);
+        assert_eq!(
+            rank_query_api("unicode bidi mirrored property", &mirroring).as_deref(),
+            Some("is_mirroring")
+        );
+        assert_eq!(
+            query_api_score("unicode bidi mirrored property", "is_mirroring"),
+            Some((1, 0))
+        );
         let ambiguous = ["edit_distance", "hamming_distance"].map(str::to_owned);
         assert!(rank_query_api("calculate distance", &ambiguous).is_none());
         let ambiguous_paths = ["a::distance", "b::distance"].map(str::to_owned);
