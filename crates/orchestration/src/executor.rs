@@ -209,12 +209,25 @@ pub(crate) fn execute_binding_with_model(
             )
         }
         DecisionBinding::ResolveNativeDependencies {
-            ecosystem, requirements, cache, reviewed_local_cache,
+            ecosystem,
+            requirements,
+            cache,
+            reviewed_local_cache,
         } => {
             let report = composer_integration::resolve_native_dependencies(
-                ecosystem, requirements, cache, *reviewed_local_cache,
-            ).map_err(|error| EngineFailure::new(FailureClass::Dependency, error))?;
-            (format!("resolved native {} dependency metadata (not behavioral verification)", ecosystem), report)
+                ecosystem,
+                requirements,
+                cache,
+                *reviewed_local_cache,
+            )
+            .map_err(|error| EngineFailure::new(FailureClass::Dependency, error))?;
+            (
+                format!(
+                    "resolved native {} dependency metadata (not behavioral verification)",
+                    ecosystem
+                ),
+                report,
+            )
         }
         DecisionBinding::StageIntegration {
             capsule_root,
@@ -294,11 +307,12 @@ pub(crate) fn execute_binding_with_model(
             max_attempts,
         } => {
             let result = match model {
-                Some((model, requirement)) => crate::glue::compose_glue_bounded(
-                    model, requirement, options, *max_attempts,
-                ),
+                Some((model, requirement)) => {
+                    crate::glue::compose_glue_bounded(model, requirement, options, *max_attempts)
+                }
                 None => crate::compose_glue_search(options, *max_attempts),
-            }.map_err(|error| EngineFailure::new(FailureClass::Contract, error))?;
+            }
+            .map_err(|error| EngineFailure::new(FailureClass::Contract, error))?;
             if result["completed"] != true || result["verification"]["completed"] != true {
                 return Err(EngineFailure::new(
                     FailureClass::Contract,
@@ -310,19 +324,38 @@ pub(crate) fn execute_binding_with_model(
                 result,
             )
         }
-        DecisionBinding::VerifyPolyglotWithDependencies { options, dependency_requests } => {
+        DecisionBinding::VerifyPolyglotWithDependencies {
+            options,
+            dependency_requests,
+        } => {
             if dependency_requests.is_empty() {
-                return Err(EngineFailure::new(FailureClass::Dependency, "dependency-aware verification requires an explicit dependency request"));
+                return Err(EngineFailure::new(
+                    FailureClass::Dependency,
+                    "dependency-aware verification requires an explicit dependency request",
+                ));
             }
-            let result = composer_integration::compose_verified_polyglot_with_dependencies(options, dependency_requests)
-                .map_err(|error| {
-                    let class = if matches!(error, composer_integration::PolyglotError::OutputMismatch { .. }) {
-                        FailureClass::Contract
-                    } else { FailureClass::Dependency };
-                    EngineFailure::new(class, error)
-                })?;
-            (format!("verified {} dependency-aware cross-language pipeline contracts", result.pipeline_cases_passed),
-                to_value(result, FailureClass::Contract)?)
+            let result = composer_integration::compose_verified_polyglot_with_dependencies(
+                options,
+                dependency_requests,
+            )
+            .map_err(|error| {
+                let class = if matches!(
+                    error,
+                    composer_integration::PolyglotError::OutputMismatch { .. }
+                ) {
+                    FailureClass::Contract
+                } else {
+                    FailureClass::Dependency
+                };
+                EngineFailure::new(class, error)
+            })?;
+            (
+                format!(
+                    "verified {} dependency-aware cross-language pipeline contracts",
+                    result.pipeline_cases_passed
+                ),
+                to_value(result, FailureClass::Contract)?,
+            )
         }
         DecisionBinding::VerifyPolyglot { options } => {
             let result = compose_verified_polyglot(options).map_err(|error| {
@@ -640,7 +673,8 @@ mod native_resolution_binding_tests {
             "requirements": {"sample": "==1.0.0"},
             "cache": "unreviewed",
             "reviewed_local_cache": false
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(binding.engine_kind(), EngineKind::ResolveNativeDependencies);
         assert_eq!(binding.family(), EngineFamily::Integration);
         assert_eq!(binding.assurance(), EvidenceAssurance::Execution);

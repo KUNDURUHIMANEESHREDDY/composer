@@ -1130,9 +1130,19 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             write_new_file(&output, &bytes)?;
             println!("Advisory plan imported; execution and verification not performed");
         }
-        Command::DraftInferredFullstack { requirement, provider, model, initial, output } => {
-            use composer_orchestration::{HttpCompositionModel, ModelProvider, draft_inferred_fullstack};
-            if output.exists() { return Err("inferred draft output already exists".into()); }
+        Command::DraftInferredFullstack {
+            requirement,
+            provider,
+            model,
+            initial,
+            output,
+        } => {
+            use composer_orchestration::{
+                HttpCompositionModel, ModelProvider, draft_inferred_fullstack,
+            };
+            if output.exists() {
+                return Err("inferred draft output already exists".into());
+            }
             let provider = match provider.as_str() {
                 "openai" => ModelProvider::OpenAi,
                 "anthropic" => ModelProvider::Anthropic,
@@ -1141,19 +1151,33 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
                 _ => return Err("invalid provider".into()),
             };
             let initial = serde_json::from_slice(&read_bounded_regular(&initial, 65536)?)?;
-            let result = draft_inferred_fullstack(&HttpCompositionModel { provider, model },
-                &requirement, &initial)?;
+            let result = draft_inferred_fullstack(
+                &HttpCompositionModel { provider, model },
+                &requirement,
+                &initial,
+            )?;
             let bytes = serde_json::to_vec_pretty(&result)?;
-            if bytes.len() > 16 * 1024 * 1024 { return Err("draft exceeds 16 MiB".into()); }
+            if bytes.len() > 16 * 1024 * 1024 {
+                return Err("draft exceeds 16 MiB".into());
+            }
             write_new_file(&output, &bytes)?;
             println!("Typed fullstack draft written; runtime verification required.");
         }
         Command::ComposeInferred {
-            requirement, provider, model, catalog, context, discover_public,
-            output, execute, engineering_memory,
+            requirement,
+            provider,
+            model,
+            catalog,
+            context,
+            discover_public,
+            output,
+            execute,
+            engineering_memory,
         } => {
-            use composer_orchestration::{BindingCandidate, BindingContext, HttpCompositionModel,
-                ModelProvider, compose_inferred_assisted};
+            use composer_orchestration::{
+                BindingCandidate, BindingContext, HttpCompositionModel, ModelProvider,
+                compose_inferred_assisted,
+            };
             if output.exists() {
                 return Err("inferred output already exists".into());
             }
@@ -1165,16 +1189,26 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
                 _ => return Err("invalid provider".into()),
             };
             let candidates: Vec<BindingCandidate> = match catalog {
-                Some(path) => serde_json::from_slice(&read_bounded_regular(&path, 8 * 1024 * 1024)?)?,
+                Some(path) => {
+                    serde_json::from_slice(&read_bounded_regular(&path, 8 * 1024 * 1024)?)?
+                }
                 None => Vec::new(),
             };
             let context: Option<BindingContext> = match context {
-                Some(path) => Some(serde_json::from_slice(&read_bounded_regular(&path, 8 * 1024 * 1024)?)?),
+                Some(path) => Some(serde_json::from_slice(&read_bounded_regular(
+                    &path,
+                    8 * 1024 * 1024,
+                )?)?),
                 None => None,
             };
             let result = compose_inferred_assisted(
-                &HttpCompositionModel { provider, model }, &requirement, &candidates,
-                context.as_ref(), discover_public, execute, &SchedulerOptions::default(),
+                &HttpCompositionModel { provider, model },
+                &requirement,
+                &candidates,
+                context.as_ref(),
+                discover_public,
+                execute,
+                &SchedulerOptions::default(),
                 engineering_memory.as_deref(),
             )?;
             let bytes = serde_json::to_vec_pretty(&result)?;
@@ -1182,10 +1216,17 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
                 return Err("inferred result exceeds 16 MiB".into());
             }
             write_new_file(&output, &bytes)?;
-            println!("Inferred result: unresolved decisions={}; execution requested={}",
-                result.unresolved_decisions.len(), execute);
-            if execute && !result.execution.as_ref().is_some_and(|e|
-                e.summary.dispatch_complete && e.summary.verification_complete) {
+            println!(
+                "Inferred result: unresolved decisions={}; execution requested={}",
+                result.unresolved_decisions.len(),
+                execute
+            );
+            if execute
+                && !result
+                    .execution
+                    .as_ref()
+                    .is_some_and(|e| e.summary.dispatch_complete && e.summary.verification_complete)
+            {
                 return Err("inferred composition incomplete; inspect execution ledger".into());
             }
         }
@@ -1285,7 +1326,9 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
         } => {
             let plan = match (provider, model) {
                 (Some(provider), Some(model)) => {
-                    use composer_orchestration::{HttpCompositionModel, ModelProvider, infer_architecture};
+                    use composer_orchestration::{
+                        HttpCompositionModel, ModelProvider, infer_architecture,
+                    };
                     let provider = match provider.as_str() {
                         "openai" => ModelProvider::OpenAi,
                         "anthropic" => ModelProvider::Anthropic,
@@ -1459,7 +1502,11 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             };
             let outcome = if let Some(path) = engineering_memory {
                 composer_orchestration::execute_architecture_with_memory(
-                    &plan, &manifest, &alternatives, &options, &path,
+                    &plan,
+                    &manifest,
+                    &alternatives,
+                    &options,
+                    &path,
                 )?
             } else {
                 execute_architecture_with_repair(&plan, &manifest, &alternatives, &options)?
@@ -1694,13 +1741,21 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             // Existing compiler and independent contract gates remain mandatory.
             let inference = if let Some(model) = infer_query_model {
                 if !semantic_compiler_filter || !license_reviewed {
-                    return Err("inferred component requires compiler admission and reviewed sources".into());
+                    return Err(
+                        "inferred component requires compiler admission and reviewed sources"
+                            .into(),
+                    );
                 }
                 Some(composer_orchestration::infer_reviewed_component_query(
                     &composer_orchestration::HttpCompositionModel {
-                        provider: composer_orchestration::ModelProvider::Ollama, model,
-                    }, &query)?)
-            } else { None };
+                        provider: composer_orchestration::ModelProvider::Ollama,
+                        model,
+                    },
+                    &query,
+                )?)
+            } else {
+                None
+            };
             let query = inference.as_ref().map(|i| i.query.clone()).unwrap_or(query);
             let options = ContractDrivenOptions {
                 query,
@@ -1730,10 +1785,13 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
                 compose_contract_driven(&options)?
             };
             if let Some(inferred) = inference {
-                println!("{}", serde_json::to_string_pretty(&serde_json::json!({
-                    "inferred": inferred, "component": &report,
-                    "application_verified": false
-                }))?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "inferred": inferred, "component": &report,
+                        "application_verified": false
+                    }))?
+                );
             } else {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             }

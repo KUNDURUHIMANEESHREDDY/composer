@@ -24,10 +24,14 @@ pub(crate) fn stage_verified_relational(
     root: &Path,
     contract: &RelationalBuildContract,
 ) -> Result<Value, String> {
-    stage_relational(root,contract,None)
+    stage_relational(root, contract, None)
 }
 
-pub(crate) fn stage_relational(root:&Path,contract:&RelationalBuildContract,pairs:Option<usize>)->Result<Value,String>{
+pub(crate) fn stage_relational(
+    root: &Path,
+    contract: &RelationalBuildContract,
+    pairs: Option<usize>,
+) -> Result<Value, String> {
     let draft = draft_relational_application(&contract.model)?;
     let payload = serde_json::to_vec(contract).map_err(|e| e.to_string())?;
     if payload.len() > 1024 * 1024 {
@@ -46,36 +50,66 @@ pub(crate) fn stage_relational(root:&Path,contract:&RelationalBuildContract,pair
     let (library, _) = source
         .split_once("\nif __name__==\"__main__\":")
         .ok_or("missing verifier boundary")?;
-    let mut tuning_report=None;
-    if let Some(pairs)=pairs{
-        if !(3..=7).contains(&pairs){return Err("pairs must be 3-7".into());}
-        let script=format!("{library}\n{}\ncontract=json.load(sys.stdin)\nprint(json.dumps(tune(Path(sys.argv[1]),contract,int(sys.argv[2]))))\n",include_str!("relational_tuning.py"));
-        let report=run_verifier(&script,&stage,&payload,Some(pairs))?;
-        let source=fs::read(stage.join("server.py")).map_err(|e|e.to_string())?;
-        if hash(&source)!=hashes["server.py"]{return Err("source changed during tuning".into());}
-        if report["gate"]["admitted"]==true{
-            let indexes=report["indexes"].as_array().ok_or("invalid index plan")?;
-            if indexes.len()>16{return Err("index budget exceeded".into());}
+    let mut tuning_report = None;
+    if let Some(pairs) = pairs {
+        if !(3..=7).contains(&pairs) {
+            return Err("pairs must be 3-7".into());
+        }
+        let script = format!(
+            "{library}\n{}\ncontract=json.load(sys.stdin)\nprint(json.dumps(tune(Path(sys.argv[1]),contract,int(sys.argv[2]))))\n",
+            include_str!("relational_tuning.py")
+        );
+        let report = run_verifier(&script, &stage, &payload, Some(pairs))?;
+        let source = fs::read(stage.join("server.py")).map_err(|e| e.to_string())?;
+        if hash(&source) != hashes["server.py"] {
+            return Err("source changed during tuning".into());
+        }
+        if report["gate"]["admitted"] == true {
+            let indexes = report["indexes"].as_array().ok_or("invalid index plan")?;
+            if indexes.len() > 16 {
+                return Err("index budget exceeded".into());
+            }
             // Only literals built from compiler identifiers are allowed.
-            for item in indexes{
-                let row=item.as_array().filter(|v|v.len()==2).ok_or("invalid index pair")?;
-                let table=row[0].as_str().ok_or("invalid table")?;
-                let col=row[1].as_str().ok_or("invalid column")?;
-                if col=="id" || !contract.model.schema.tables.get(table).is_some_and(|t|t.columns.contains_key(col)){
+            for item in indexes {
+                let row = item
+                    .as_array()
+                    .filter(|v| v.len() == 2)
+                    .ok_or("invalid index pair")?;
+                let table = row[0].as_str().ok_or("invalid table")?;
+                let col = row[1].as_str().ok_or("invalid column")?;
+                if col == "id"
+                    || !contract
+                        .model
+                        .schema
+                        .tables
+                        .get(table)
+                        .is_some_and(|t| t.columns.contains_key(col))
+                {
                     return Err("unknown index column".into());
                 }
             }
-            let source=String::from_utf8(source).map_err(|e|e.to_string())?;
-            let tuned=source.replace("TUNING_DEFAULT=\"baseline\"","TUNING_DEFAULT=\"indexed_cache\"").replace("TUNING_INDEXES=None",&format!("TUNING_INDEXES={}",serde_json::to_string(indexes).map_err(|e|e.to_string())?));
-            fs::write(stage.join("server.py"),&tuned).map_err(|e|e.to_string())?;
-            hashes.insert("server.py".into(),hash(tuned.as_bytes()));
+            let source = String::from_utf8(source).map_err(|e| e.to_string())?;
+            let tuned = source
+                .replace(
+                    "TUNING_DEFAULT=\"baseline\"",
+                    "TUNING_DEFAULT=\"indexed_cache\"",
+                )
+                .replace(
+                    "TUNING_INDEXES=None",
+                    &format!(
+                        "TUNING_INDEXES={}",
+                        serde_json::to_string(indexes).map_err(|e| e.to_string())?
+                    ),
+                );
+            fs::write(stage.join("server.py"), &tuned).map_err(|e| e.to_string())?;
+            hashes.insert("server.py".into(), hash(tuned.as_bytes()));
         }
-        tuning_report=Some(report);
+        tuning_report = Some(report);
     }
     let script = format!(
         "{library}\ncontract=json.load(sys.stdin)\nprint(json.dumps(verify(Path(sys.argv[1]),contract['model'],contract['acceptance'])))\n"
     );
-    let proof=run_verifier(&script,&stage,&payload,None)?;
+    let proof = run_verifier(&script, &stage, &payload, None)?;
     if proof["all_crud_routes_exercised"] != true
         || proof["independent_database_rows_checked"] != true
     {
@@ -107,7 +141,9 @@ pub(crate) fn stage_relational(root:&Path,contract:&RelationalBuildContract,pair
         return Err("relational source changed during verification".into());
     }
     let mut evidence = json!({"scope":"independently verified loopback relational bundle; not cross-component integration","runtime":proof,"source_sha256":hashes,"contract_sha256":hash(&payload)});
-    if let Some(report)=tuning_report{evidence["performance"]=report;}
+    if let Some(report) = tuning_report {
+        evidence["performance"] = report;
+    }
     fs::write(
         stage.join("composer-relational-evidence.json"),
         serde_json::to_vec_pretty(&evidence).map_err(|e| e.to_string())?,
@@ -115,11 +151,18 @@ pub(crate) fn stage_relational(root:&Path,contract:&RelationalBuildContract,pair
     .map_err(|e| e.to_string())?;
     Ok(evidence)
 }
-fn run_verifier(script:&str,stage:&Path,payload:&[u8],pairs:Option<usize>)->Result<Value,String>{
-    let mut cmd=Command::new("python");
-    cmd.args(["-I","-B","-c",script]).arg(stage);
-    if let Some(pairs)=pairs{cmd.arg(pairs.to_string());}
-    let mut proc=cmd
+fn run_verifier(
+    script: &str,
+    stage: &Path,
+    payload: &[u8],
+    pairs: Option<usize>,
+) -> Result<Value, String> {
+    let mut cmd = Command::new("python");
+    cmd.args(["-I", "-B", "-c", script]).arg(stage);
+    if let Some(pairs) = pairs {
+        cmd.arg(pairs.to_string());
+    }
+    let mut proc = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -142,23 +185,38 @@ fn run_verifier(script:&str,stage:&Path,payload:&[u8],pairs:Option<usize>)->Resu
     if out.stdout.len() > 65536 {
         return Err("relational evidence exceeds limit".into());
     }
-    serde_json::from_slice(&out.stdout).map_err(|e|e.to_string())
+    serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())
 }
 /// Publish a new independently verified tuned bundle, never edit a live DB.
-pub fn tune_verified_relational(contract:&RelationalBuildContract,destination:&Path,pairs:usize)->Result<Value,String>{
-    if !cfg!(windows)||!destination.is_absolute()||destination.exists(){return Err("fresh absolute Windows destination required".into());}
-    let parent=destination.parent().ok_or("missing parent")?.canonicalize().map_err(|e|e.to_string())?;
-    let dest=parent.join(destination.file_name().ok_or("missing destination name")?);
-    let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e|e.to_string())?.as_nanos();
-    let stage=parent.join(format!(".composer-tune-{}-{nonce}",std::process::id()));
-    fs::create_dir(&stage).map_err(|e|e.to_string())?;
-    let result=(||{
-        let proof=stage_relational(&stage,contract,Some(pairs))?;
-        if fs::symlink_metadata(&dest).is_ok(){return Err("destination exists".into());}
-        fs::rename(stage.join("relational-application"),&dest).map_err(|e|e.to_string())?;
+pub fn tune_verified_relational(
+    contract: &RelationalBuildContract,
+    destination: &Path,
+    pairs: usize,
+) -> Result<Value, String> {
+    if !cfg!(windows) || !destination.is_absolute() || destination.exists() {
+        return Err("fresh absolute Windows destination required".into());
+    }
+    let parent = destination
+        .parent()
+        .ok_or("missing parent")?
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let dest = parent.join(destination.file_name().ok_or("missing destination name")?);
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let stage = parent.join(format!(".composer-tune-{}-{nonce}", std::process::id()));
+    fs::create_dir(&stage).map_err(|e| e.to_string())?;
+    let result = (|| {
+        let proof = stage_relational(&stage, contract, Some(pairs))?;
+        if fs::symlink_metadata(&dest).is_ok() {
+            return Err("destination exists".into());
+        }
+        fs::rename(stage.join("relational-application"), &dest).map_err(|e| e.to_string())?;
         Ok(proof)
     })();
-    fs::remove_dir_all(&stage).map_err(|e|e.to_string())?;
+    fs::remove_dir_all(&stage).map_err(|e| e.to_string())?;
     result
 }
 #[cfg(test)]
@@ -174,43 +232,69 @@ pub(crate) mod tests {
     }
     #[test]
     #[ignore = "requires local Python runtime"]
-    fn live_relational_tuning_preserves_reads_writes_and_independent_rows(){
-        let root=std::env::temp_dir().join(format!("composer-relational-tuning-{}",std::process::id()));
+    fn live_relational_tuning_preserves_reads_writes_and_independent_rows() {
+        let root =
+            std::env::temp_dir().join(format!("composer-relational-tuning-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
-        let result=std::panic::catch_unwind(||{
-            let mut c=fixture();
-            let cases=c.acceptance["cases"].as_array_mut().unwrap();
+        let result = std::panic::catch_unwind(|| {
+            let mut c = fixture();
+            let cases = c.acceptance["cases"].as_array_mut().unwrap();
             // Repeat filtered reads before and after an update; exact expected
             // results are authored independently from both strategies.
-            let mut workload=vec![cases[0].clone(),cases[1].clone()];
-            for _ in 0..30{workload.push(json!({"path":"/api/notes/by_label","request":{"limit":10,"offset":0,"match_value":"first"},"status":200,"response":[{"id":1,"label":"first"}]}));}
+            let mut workload = vec![cases[0].clone(), cases[1].clone()];
+            for _ in 0..30 {
+                workload.push(json!({"path":"/api/notes/by_label","request":{"limit":10,"offset":0,"match_value":"first"},"status":200,"response":[{"id":1,"label":"first"}]}));
+            }
             workload.push(cases[2].clone());
-            for _ in 0..30{workload.push(json!({"path":"/api/notes/by_label","request":{"limit":10,"offset":0,"match_value":"first"},"status":200,"response":[]}));}
+            for _ in 0..30 {
+                workload.push(json!({"path":"/api/notes/by_label","request":{"limit":10,"offset":0,"match_value":"first"},"status":200,"response":[]}));
+            }
             workload.push(cases[3].clone());
-            c.acceptance["cases"]=json!(workload);
-            let destination=root.join("result");
-            let result=tune_verified_relational(&c,&destination,3).unwrap();
-            assert_eq!(result["runtime"]["http_cases_passed"],64);
-            assert_eq!(result["runtime"]["independent_database_rows_checked"],true);
-            assert_eq!(result["performance"]["candidate_indexes"],json!([["notes","label"]]));
-            assert_eq!(result["performance"]["gate"]["pairs"],3);
-            println!("RELATIONAL_GATE {}",result["performance"]["gate"]);
-            println!("RELATIONAL_SELECTED {}",result["performance"]["selected"]);
-            let test=root.join("test.py");
-            fs::write(&test,include_str!("../../../tests/test_relational_tuning.py")).unwrap();
-            let output=Command::new("python").args(["-I","-B"]).arg(&test).arg(destination.join("server.py")).output().unwrap();
-            assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
-            println!("DATABASE_PROFILE {}",String::from_utf8_lossy(&output.stdout));
-            let profile:Value=serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(profile["cache_invalidations"],3);
-            assert_eq!(profile["independent_expected_rows"],true);
-            assert!(tune_verified_relational(&c,&destination,3).is_err());
-            c.acceptance["expected_rows"]["notes"]=json!([{"id":999,"label":"wrong"}]);
-            assert!(tune_verified_relational(&c,&root.join("rejected"),3).is_err());
+            c.acceptance["cases"] = json!(workload);
+            let destination = root.join("result");
+            let result = tune_verified_relational(&c, &destination, 3).unwrap();
+            assert_eq!(result["runtime"]["http_cases_passed"], 64);
+            assert_eq!(result["runtime"]["independent_database_rows_checked"], true);
+            assert_eq!(
+                result["performance"]["candidate_indexes"],
+                json!([["notes", "label"]])
+            );
+            assert_eq!(result["performance"]["gate"]["pairs"], 3);
+            println!("RELATIONAL_GATE {}", result["performance"]["gate"]);
+            println!("RELATIONAL_SELECTED {}", result["performance"]["selected"]);
+            let test = root.join("test.py");
+            fs::write(
+                &test,
+                include_str!("../../../tests/test_relational_tuning.py"),
+            )
+            .unwrap();
+            let output = Command::new("python")
+                .args(["-I", "-B"])
+                .arg(&test)
+                .arg(destination.join("server.py"))
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            println!(
+                "DATABASE_PROFILE {}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            let profile: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(profile["cache_invalidations"], 3);
+            assert_eq!(profile["independent_expected_rows"], true);
+            assert!(tune_verified_relational(&c, &destination, 3).is_err());
+            c.acceptance["expected_rows"]["notes"] = json!([{"id":999,"label":"wrong"}]);
+            assert!(tune_verified_relational(&c, &root.join("rejected"), 3).is_err());
             assert!(!root.join("rejected").exists());
         });
         fs::remove_dir_all(root).unwrap();
-        if let Err(e)=result{std::panic::resume_unwind(e);}
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
+        }
     }
     #[test]
     #[ignore = "requires local Python runtime"]

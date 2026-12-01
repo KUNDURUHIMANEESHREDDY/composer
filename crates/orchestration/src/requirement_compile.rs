@@ -764,7 +764,7 @@ mod tests {
 
 #[path = "fullstack.rs"]
 mod fullstack;
-pub use fullstack::{FullstackDraft,draft_fullstack_application};
+pub use fullstack::{FullstackDraft, draft_fullstack_application};
 
 #[path = "relational_rules.rs"]
 mod relational_rules;

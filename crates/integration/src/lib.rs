@@ -12,8 +12,8 @@ mod contract_driven;
 mod dependencies;
 mod native_resolution;
 mod polyglot_dependencies;
-pub use polyglot_dependencies::PolyglotDependencyRequest;
 pub use native_resolution::resolve_native_dependencies;
+pub use polyglot_dependencies::PolyglotDependencyRequest;
 mod external_discovery;
 mod git_discovery;
 mod glue;
@@ -65,8 +65,9 @@ pub use polyglot::{
     ApplicationServiceSession, ApplicationSqliteContract, ApplicationStateTrace,
     ApplicationStateTransition, PolyglotComponent, PolyglotComponentEvidence, PolyglotContractCase,
     PolyglotError, PolyglotOptions, PolyglotPipelineCase, PolyglotResult, ServiceRequestRef,
-    compose_verified_polyglot, compose_verified_polyglot_with_dependencies, validate_application_state_traces,
-    verify_staged_application_pipeline, verify_staged_application_workflows,
+    compose_verified_polyglot, compose_verified_polyglot_with_dependencies,
+    validate_application_state_traces, verify_staged_application_pipeline,
+    verify_staged_application_workflows,
 };
 pub use upstream_crate::{UpstreamCrateOptions, UpstreamCrateResult, verify_upstream_crate};
 pub use upstream_git::{
@@ -85,21 +86,27 @@ pub use wire::{RustWiringError, RustWiringOptions, RustWiringResult, wire_rust_m
 pub use glue::{GlueApi, GlueContract, GlueExpr, GlueOptions, GlueType, render_glue, verify_glue};
 
 mod schema_migration;
-pub use schema_migration::{Column, ColumnType, DatabaseSchema, SchemaMigration, SchemaMigrationRequest, SqlDialect, Table, compile_schema_migration};
+pub use schema_migration::{
+    Column, ColumnType, DatabaseSchema, SchemaMigration, SchemaMigrationRequest, SqlDialect, Table,
+    compile_schema_migration,
+};
 
 pub use polyglot::{PostgresSchemaContract, verify_postgres_schema};
 
 mod api_bindings;
-pub use api_bindings::{ApiEndpoint, ApiBindings, ApiMethod, ApiScalar, compile_api_bindings};
+pub use api_bindings::{ApiBindings, ApiEndpoint, ApiMethod, ApiScalar, compile_api_bindings};
 
 pub use api_bindings::append_list_binding;
 
 mod json_adapter;
 pub use json_adapter::{JsonAdapterField, compile_json_adapter};
 
-pub use polyglot::{RelationalPostgresParticipant,RelationalPostgresTransaction,verify_relational_postgres_transaction};
+pub use polyglot::{
+    RelationalPostgresParticipant, RelationalPostgresTransaction,
+    verify_relational_postgres_transaction,
+};
 
 mod native_abi;
-pub use native_abi::{NativeAbiSpec, NativeAbiDraft, compile_native_abi};
+pub use native_abi::{NativeAbiDraft, NativeAbiSpec, compile_native_abi};
 mod semantic_fields;
 pub use semantic_fields::{SemanticField, derive_semantic_mapping};

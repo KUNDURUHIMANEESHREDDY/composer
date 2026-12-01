@@ -1,7 +1,9 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use composer_core::{ArchitecturePlan, ArchitectureRepair, DecisionCategory, FailureClass};
-use composer_integration::{GlueOptions, PolyglotDependencyRequest, PolyglotOptions, UpstreamRecoveryCandidate};
+use composer_integration::{
+    GlueOptions, PolyglotDependencyRequest, PolyglotOptions, UpstreamRecoveryCandidate,
+};
 use serde::{Deserialize, Serialize};
 
 pub const EXECUTION_SCHEMA_VERSION: u32 = 1;
@@ -69,9 +71,10 @@ impl EngineKind {
             | Self::BuildCapsule
             | Self::DiscoverExternalRust
             | Self::DiscoverPublicGit => EngineFamily::Source,
-            Self::PlanCompatibility | Self::ResolveNativeDependencies | Self::StageIntegration | Self::WireRust => {
-                EngineFamily::Integration
-            }
+            Self::PlanCompatibility
+            | Self::ResolveNativeDependencies
+            | Self::StageIntegration
+            | Self::WireRust => EngineFamily::Integration,
             Self::VerifyCapsule
             | Self::VerifyRust
             | Self::VerifyPolyglot
@@ -96,9 +99,10 @@ impl EngineKind {
                     DecisionCategory::Boundary | DecisionCategory::State
                 )
             }
-            Self::PlanCompatibility | Self::ResolveNativeDependencies | Self::StageIntegration | Self::WireRust => {
-                category == DecisionCategory::Interface
-            }
+            Self::PlanCompatibility
+            | Self::ResolveNativeDependencies
+            | Self::StageIntegration
+            | Self::WireRust => category == DecisionCategory::Interface,
             Self::VerifyCapsule => category == DecisionCategory::Verification,
             Self::VerifyRust
             | Self::VerifyPolyglot
@@ -363,7 +367,9 @@ impl DecisionBinding {
             Self::WireRust { .. } => EngineKind::WireRust,
             Self::VerifyRust { .. } => EngineKind::VerifyRust,
             Self::VerifyPolyglot { .. } => EngineKind::VerifyPolyglot,
-            Self::VerifyPolyglotWithDependencies { .. } => EngineKind::VerifyPolyglotWithDependencies,
+            Self::VerifyPolyglotWithDependencies { .. } => {
+                EngineKind::VerifyPolyglotWithDependencies
+            }
             Self::ComposeGlueSearch { .. } => EngineKind::ComposeGlueSearch,
             Self::ContractDrivenRust { .. } => EngineKind::ContractDrivenRust,
             Self::ContractBatchRust { .. } => EngineKind::ContractBatchRust,

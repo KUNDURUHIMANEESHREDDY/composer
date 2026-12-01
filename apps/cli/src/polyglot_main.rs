@@ -1,7 +1,9 @@
 use std::{error::Error, fs, path::PathBuf};
 
 use clap::Parser;
-use composer_integration::{PolyglotDependencyRequest, PolyglotOptions, compose_verified_polyglot_with_dependencies};
+use composer_integration::{
+    PolyglotDependencyRequest, PolyglotOptions, compose_verified_polyglot_with_dependencies,
+};
 
 const MAX_SPEC_BYTES: u64 = 1024 * 1024;
 
@@ -43,7 +45,9 @@ fn run() -> Result<(), Box<dyn Error>> {
             return Err("dependency spec must be a bounded regular file".into());
         }
         serde_json::from_slice(&fs::read(path)?)?
-    } else { Vec::new() };
+    } else {
+        Vec::new()
+    };
     let result = compose_verified_polyglot_with_dependencies(&options, &requests)?;
     println!("{}", serde_json::to_string_pretty(&result)?);
     Ok(())

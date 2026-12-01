@@ -13,7 +13,8 @@ pub struct JsonAdapterField {
 }
 
 fn field_name(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 48
+    !s.is_empty()
+        && s.len() <= 48
         && s.as_bytes()[0].is_ascii_alphabetic()
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         && !matches!(s, "__proto__" | "constructor" | "prototype")
@@ -23,19 +24,29 @@ fn field_name(s: &str) -> bool {
 /// reviewed bijective scalar-field mapping. The caller must still submit the
 /// resulting source to the independent capsule and pipeline verifier.
 pub fn compile_json_adapter(fields: &[JsonAdapterField]) -> Result<String, String> {
-    if fields.is_empty() || fields.len() > 32 { return Err("adapter field count out of bounds".into()); }
+    if fields.is_empty() || fields.len() > 32 {
+        return Err("adapter field count out of bounds".into());
+    }
     let mut sources = BTreeSet::new();
     let mut targets = BTreeSet::new();
     let mut rows = Vec::new();
     for f in fields {
-        if !field_name(&f.source) || !field_name(&f.target)
-            || !sources.insert(&f.source) || !targets.insert(&f.target) {
+        if !field_name(&f.source)
+            || !field_name(&f.target)
+            || !sources.insert(&f.source)
+            || !targets.insert(&f.target)
+        {
             return Err("invalid or duplicate adapter field".into());
         }
-        let kind = match f.kind { ApiScalar::Integer => "integer", ApiScalar::Boolean => "boolean", ApiScalar::Text => "text" };
+        let kind = match f.kind {
+            ApiScalar::Integer => "integer",
+            ApiScalar::Boolean => "boolean",
+            ApiScalar::Text => "text",
+        };
         rows.push(format!("    ({:?}, {:?}, {:?}),", f.source, f.target, kind));
     }
-    Ok(format!(r#"import json
+    Ok(format!(
+        r#"import json
 import sys
 
 FIELDS = [
@@ -79,7 +90,9 @@ def main():
 
 if __name__ == "__main__":
     main()
-"#, rows.join("\n")))
+"#,
+        rows.join("\n")
+    ))
 }
 
 #[cfg(test)]
@@ -87,8 +100,16 @@ mod tests {
     use super::*;
     #[test]
     fn adapter_rejects_duplicate_or_unsafe_names() {
-        let field = JsonAdapterField { source: "amount".into(), target: "value".into(), kind: ApiScalar::Integer };
-        assert!(compile_json_adapter(&[field.clone()]).unwrap().contains("def adapt(value)"));
+        let field = JsonAdapterField {
+            source: "amount".into(),
+            target: "value".into(),
+            kind: ApiScalar::Integer,
+        };
+        assert!(
+            compile_json_adapter(&[field.clone()])
+                .unwrap()
+                .contains("def adapt(value)")
+        );
         assert!(compile_json_adapter(&[field.clone(), field.clone()]).is_err());
         let mut bad = field;
         bad.target = "a\nprint".into();

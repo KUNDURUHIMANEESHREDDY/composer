@@ -276,8 +276,8 @@ fn execute_architecture_internal(
 
             let mut fingerprint = digest_json(binding)?;
             if binding.family() == EngineFamily::Verifier
-                || matches!(binding, DecisionBinding::ResolveNativeDependencies { .. }) {
-
+                || matches!(binding, DecisionBinding::ResolveNativeDependencies { .. })
+            {
                 fingerprint = digest_json(&(fingerprint, decision.id.as_str()))?;
             }
             records[index].engine = Some(binding.engine_kind());
@@ -4540,12 +4540,21 @@ fn validate_manifest(
 
     for decision in &plan.decisions {
         if let Some(DecisionBinding::ContractDrivenRust {
-            semantic_compiler_filter: true, semantic_model, strict_closure,
-            license_reviewed, discovery_decision_id, ..
+            semantic_compiler_filter: true,
+            semantic_model,
+            strict_closure,
+            license_reviewed,
+            discovery_decision_id,
+            ..
         }) = resolve_binding(decision, manifest)?
-            && (semantic_model.is_none() || !strict_closure || !license_reviewed || discovery_decision_id.is_some())
+            && (semantic_model.is_none()
+                || !strict_closure
+                || !license_reviewed
+                || discovery_decision_id.is_some())
         {
-            return Err(OrchestrationError::InvalidDiscoveryLink(decision.id.clone()));
+            return Err(OrchestrationError::InvalidDiscoveryLink(
+                decision.id.clone(),
+            ));
         }
         if let Some(DecisionBinding::ContractBatchRust {
             discovery_decision_ids,
@@ -4947,8 +4956,11 @@ mod tests {
     #[test]
     fn compiler_admission_binding_requires_reviewed_semantic_mode() {
         let plan = compile_architecture("build a local task app").unwrap();
-        let verifier = plan.decisions.iter().find(|d|
-            crate::EngineKind::ContractDrivenRust.supports_category(d.category)).unwrap();
+        let verifier = plan
+            .decisions
+            .iter()
+            .find(|d| crate::EngineKind::ContractDrivenRust.supports_category(d.category))
+            .unwrap();
         let mut binding = serde_json::json!({
             "engine":"contract_driven_rust","query":"string comparison",
             "inventory":"inventory.json","target":"target","output":"output",
@@ -4956,10 +4968,19 @@ mod tests {
             "registry_cache":"cache","license_reviewed":true,"strict_closure":true,
             "semantic_compiler_filter":true
         });
-        let check = |b: serde_json::Value| binding_requests(&plan, &manifest(vec![BindingRule {
-            selector: BindingSelector { decision_id: Some(verifier.id.clone()), subsystem: None, category: None },
-            binding: serde_json::from_value(b).unwrap(),
-        }]));
+        let check = |b: serde_json::Value| {
+            binding_requests(
+                &plan,
+                &manifest(vec![BindingRule {
+                    selector: BindingSelector {
+                        decision_id: Some(verifier.id.clone()),
+                        subsystem: None,
+                        category: None,
+                    },
+                    binding: serde_json::from_value(b).unwrap(),
+                }]),
+            )
+        };
         assert!(check(binding.clone()).is_err());
         binding["semantic_model"] = serde_json::json!("local-model");
         assert!(check(binding.clone()).is_ok());

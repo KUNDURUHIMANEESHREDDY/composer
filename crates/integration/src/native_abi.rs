@@ -17,7 +17,9 @@ pub struct NativeAbiDraft {
 }
 
 fn identifier(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 48 && s.as_bytes()[0].is_ascii_alphabetic()
+    !s.is_empty()
+        && s.len() <= 48
+        && s.as_bytes()[0].is_ascii_alphabetic()
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
@@ -30,11 +32,20 @@ pub fn compile_native_abi(spec: &NativeAbiSpec) -> Result<NativeAbiDraft, String
         || spec.function.starts_with("composer_")
         || !spec.header.strip_suffix(".hpp").is_some_and(identifier)
         || spec.header == "composer_abi.hpp"
-    { return Err("unsupported native ABI specification".into()); }
+    {
+        return Err("unsupported native ABI specification".into());
+    }
     let types = vec!["int64_t"; spec.arity].join(", ");
-    let params = (0..spec.arity).map(|i| format!("int64_t arg{i}")).collect::<Vec<_>>().join(", ");
-    let args = (0..spec.arity).map(|i| format!("arg{i}")).collect::<Vec<_>>().join(", ");
-    let header = format!(r#"#ifndef COMPOSER_ABI_H
+    let params = (0..spec.arity)
+        .map(|i| format!("int64_t arg{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let args = (0..spec.arity)
+        .map(|i| format!("arg{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let header = format!(
+        r#"#ifndef COMPOSER_ABI_H
 #define COMPOSER_ABI_H
 #include <stdint.h>
 #ifdef __cplusplus
@@ -45,8 +56,10 @@ int32_t composer_invoke({params}, int64_t *out);
 }}
 #endif
 #endif
-"#);
-    let cpp = format!(r#"#include "composer_abi.h"
+"#
+    );
+    let cpp = format!(
+        r#"#include "composer_abi.h"
 #include "{source_header}"
 #include <type_traits>
 using Expected = int64_t (*)({types});
@@ -60,8 +73,12 @@ extern "C" int32_t composer_invoke({params}, int64_t *out) {{
         return 2;
     }}
 }}
-"#, source_header=spec.header, function=spec.function);
-    let python = format!(r#"import ctypes
+"#,
+        source_header = spec.header,
+        function = spec.function
+    );
+    let python = format!(
+        r#"import ctypes
 
 def invoke(library, *args):
     if len(args) != {arity} or any(type(v) is not int or not -(1 << 63) <= v < (1 << 63) for v in args):
@@ -73,8 +90,14 @@ def invoke(library, *args):
     if fn(*args, ctypes.byref(output)) != 0:
         raise RuntimeError("native invocation failed")
     return output.value
-"#, arity=spec.arity);
-    Ok(NativeAbiDraft { header, cpp, python })
+"#,
+        arity = spec.arity
+    );
+    Ok(NativeAbiDraft {
+        header,
+        cpp,
+        python,
+    })
 }
 
 #[cfg(test)]
@@ -82,15 +105,22 @@ mod tests {
     use super::*;
     #[test]
     fn native_abi_rejects_untrusted_syntax() {
-        let spec = NativeAbiSpec { header: "math.hpp".into(), function: "sum".into(), arity: 2 };
+        let spec = NativeAbiSpec {
+            header: "math.hpp".into(),
+            function: "sum".into(),
+            arity: 2,
+        };
         let draft = compile_native_abi(&spec).unwrap();
         assert!(draft.cpp.contains("static_assert"));
         assert!(draft.python.contains("ctypes.c_int64"));
-        let mut bad = spec.clone(); bad.header = "../math.hpp".into();
+        let mut bad = spec.clone();
+        bad.header = "../math.hpp".into();
         assert!(compile_native_abi(&bad).is_err());
-        bad = spec.clone(); bad.function = "sum();".into();
+        bad = spec.clone();
+        bad.function = "sum();".into();
         assert!(compile_native_abi(&bad).is_err());
-        bad = spec; bad.arity = 0;
+        bad = spec;
+        bad.arity = 0;
         assert!(compile_native_abi(&bad).is_err());
     }
 }

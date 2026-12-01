@@ -17,18 +17,28 @@ pub fn construct_verified_relational(
     acceptance: &Value,
     destination: &Path,
 ) -> Result<Value, String> {
-    construct_relational_with_tuning(provider,requirement,acceptance,destination,None)
+    construct_relational_with_tuning(provider, requirement, acceptance, destination, None)
 }
 /// Opt-in independently measured tuning of a newly constructed relational app.
 pub fn construct_verified_tuned_relational(
-    provider:&dyn CompositionModel,requirement:&str,acceptance:&Value,destination:&Path,pairs:usize
-)->Result<Value,String>{
-    if !(3..=7).contains(&pairs){return Err("pairs must be 3-7".into());}
-    construct_relational_with_tuning(provider,requirement,acceptance,destination,Some(pairs))
+    provider: &dyn CompositionModel,
+    requirement: &str,
+    acceptance: &Value,
+    destination: &Path,
+    pairs: usize,
+) -> Result<Value, String> {
+    if !(3..=7).contains(&pairs) {
+        return Err("pairs must be 3-7".into());
+    }
+    construct_relational_with_tuning(provider, requirement, acceptance, destination, Some(pairs))
 }
 fn construct_relational_with_tuning(
-    provider:&dyn CompositionModel,requirement:&str,acceptance:&Value,destination:&Path,pairs:Option<usize>
-)->Result<Value,String>{
+    provider: &dyn CompositionModel,
+    requirement: &str,
+    acceptance: &Value,
+    destination: &Path,
+    pairs: Option<usize>,
+) -> Result<Value, String> {
     construct_native(
         provider,
         requirement,
@@ -42,7 +52,7 @@ fn construct_relational_with_tuning(
                 model: inferred.model,
                 acceptance: acceptance.clone(),
             };
-            let proof = crate::relational_publication::stage_relational(stage, &contract,pairs)?;
+            let proof = crate::relational_publication::stage_relational(stage, &contract, pairs)?;
             Ok((
                 serde_json::to_value(&contract.model).map_err(|e| e.to_string())?,
                 proof,
@@ -153,7 +163,7 @@ pub(crate) fn construct_native(
     fs::create_dir(&stage).map_err(|e| e.to_string())?;
     let result = (|| {
         let (model, proof) = build(&stage, &mut architecture)?;
-        architecture.validate().map_err(|e|e.to_string())?;
+        architecture.validate().map_err(|e| e.to_string())?;
         let plan_bytes = serde_json::to_vec_pretty(&architecture).map_err(|e| e.to_string())?;
         let model_bytes = serde_json::to_vec_pretty(&model).map_err(|e| e.to_string())?;
         let unresolved = architecture

@@ -1304,12 +1304,18 @@ fn read_bounded_cargo_lock(path: &Path) -> Result<Vec<u8>, VerifiedRustError> {
     const LIMIT: u64 = 8 * 1024 * 1024;
     let meta = fs::symlink_metadata(path)?;
     if !meta.file_type().is_file() || meta.len() > LIMIT {
-        return Err(VerifiedRustError::Dependency("unsafe or oversized Cargo.lock".into()));
+        return Err(VerifiedRustError::Dependency(
+            "unsafe or oversized Cargo.lock".into(),
+        ));
     }
     let mut bytes = Vec::new();
-    fs::File::open(path)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    fs::File::open(path)?
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > LIMIT {
-        return Err(VerifiedRustError::Dependency("Cargo.lock exceeds size bound".into()));
+        return Err(VerifiedRustError::Dependency(
+            "Cargo.lock exceeds size bound".into(),
+        ));
     }
     Ok(bytes)
 }
@@ -1317,9 +1323,11 @@ fn read_bounded_cargo_lock(path: &Path) -> Result<Vec<u8>, VerifiedRustError> {
 fn count_lock_packages(bytes: &[u8]) -> Result<usize, VerifiedRustError> {
     let text = std::str::from_utf8(bytes)
         .map_err(|_| VerifiedRustError::Dependency("Cargo.lock is not UTF-8".into()))?;
-    let lock: toml::Value = toml::from_str(text)
-        .map_err(|e| VerifiedRustError::Toml(e.to_string()))?;
-    let packages = lock.get("package").and_then(toml::Value::as_array)
+    let lock: toml::Value =
+        toml::from_str(text).map_err(|e| VerifiedRustError::Toml(e.to_string()))?;
+    let packages = lock
+        .get("package")
+        .and_then(toml::Value::as_array)
         .filter(|packages| !packages.is_empty())
         .ok_or_else(|| VerifiedRustError::Dependency("Cargo.lock has no packages".into()))?;
     Ok(packages.len())

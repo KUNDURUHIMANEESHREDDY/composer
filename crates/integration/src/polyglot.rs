@@ -272,7 +272,10 @@ pub fn compose_verified_polyglot_with_dependencies(
 
             let runtime_root = staged_component.join("runtime");
             materialize_runtime_tree(&staged_verified, &runtime_root)?;
-            let dependency_root = if let Some(request) = requests.iter().find(|r| r.component_index == component_index) {
+            let dependency_root = if let Some(request) = requests
+                .iter()
+                .find(|r| r.component_index == component_index)
+            {
                 let root = staged_component.join("reviewed-dependencies");
                 let report = prepare(request, &root)?;
                 dependency_evidence.push(serde_json::json!({
@@ -1502,7 +1505,9 @@ pub fn verify_staged_application_workflows(
             // or trusted package identity input. Refuse instead of silently
             // dropping the dependency closure on replay.
             if path.join("reviewed-dependencies").exists() {
-                return Err(invalid("dependency-enabled groups require explicit dependency-aware replay"));
+                return Err(invalid(
+                    "dependency-enabled groups require explicit dependency-aware replay",
+                ));
             }
             let runtime = path.join("runtime");
             let mut expected = BTreeMap::new();
@@ -2350,7 +2355,14 @@ fn execute_component_in_mode(
     mode: ComponentMode<'_>,
 ) -> Result<serde_json::Value, PolyglotError> {
     execute_component_in_mode_with_dependencies(
-        capability_id, component, runtime_root, case_dir, case_index, input, mode, None,
+        capability_id,
+        component,
+        runtime_root,
+        case_dir,
+        case_index,
+        input,
+        mode,
+        None,
     )
 }
 
@@ -2393,7 +2405,10 @@ fn execute_component_in_mode_with_dependencies(
     let entrypoint = component.entrypoint.to_string_lossy().replace('\\', "/");
     let script = if let Some(root) = dependency_root {
         crate::polyglot_dependencies::validate_prepared(root, component.language)?;
-        crate::polyglot_dependencies::dependency_runtime_script(component.language, runtime_script(component.language))?
+        crate::polyglot_dependencies::dependency_runtime_script(
+            component.language,
+            runtime_script(component.language),
+        )?
     } else {
         runtime_script(component.language).to_owned()
     };

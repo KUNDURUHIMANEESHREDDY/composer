@@ -85,7 +85,9 @@ enum OperationStep {
     Add { left: usize, right: usize },
 }
 fn parse_model_proposal(text: &str, inputs: usize) -> Result<GlueExpr, String> {
-    if text.len() > 65536 { return Err("proposal exceeds size limit".into()); }
+    if text.len() > 65536 {
+        return Err("proposal exceeds size limit".into());
+    }
     let proposal = match serde_json::from_str::<OperationProposal>(text) {
         Ok(p) => p,
         Err(_) => return parse_proposal(text),
@@ -93,7 +95,9 @@ fn parse_model_proposal(text: &str, inputs: usize) -> Result<GlueExpr, String> {
     if inputs > 8 || proposal.operations.is_empty() || inputs + proposal.operations.len() > 16 {
         return Err("invalid operation count".into());
     }
-    let mut nodes: Vec<(GlueExpr, usize, usize)> = (0..inputs).map(|index| (GlueExpr::Input { index }, 1, 1)).collect();
+    let mut nodes: Vec<(GlueExpr, usize, usize)> = (0..inputs)
+        .map(|index| (GlueExpr::Input { index }, 1, 1))
+        .collect();
     let mut used = std::collections::BTreeSet::new();
     for step in proposal.operations {
         let refs = match &step {
@@ -101,19 +105,32 @@ fn parse_model_proposal(text: &str, inputs: usize) -> Result<GlueExpr, String> {
             OperationStep::Add { left, right } => vec![*left, *right],
         };
         if refs.len() > 8 || refs.iter().any(|i| *i >= nodes.len()) {
-            return Err(format!("operation can only reference existing slots 0..{} (exclusive)", nodes.len()));
+            return Err(format!(
+                "operation can only reference existing slots 0..{} (exclusive)",
+                nodes.len()
+            ));
         }
         let cost = 1 + refs.iter().map(|i| nodes[*i].1).sum::<usize>();
         let depth = 1 + refs.iter().map(|i| nodes[*i].2).max().unwrap_or(0);
-        if cost > 64 || depth > 8 { return Err("expanded expression exceeds bounds".into()); }
+        if cost > 64 || depth > 8 {
+            return Err("expanded expression exceeds bounds".into());
+        }
         used.extend(refs);
         let expr = match step {
-            OperationStep::Call { api, args } => GlueExpr::Call { api, args: args.into_iter().map(|i| nodes[i].0.clone()).collect() },
-            OperationStep::Add { left, right } => GlueExpr::Add { left: Box::new(nodes[left].0.clone()), right: Box::new(nodes[right].0.clone()) },
+            OperationStep::Call { api, args } => GlueExpr::Call {
+                api,
+                args: args.into_iter().map(|i| nodes[i].0.clone()).collect(),
+            },
+            OperationStep::Add { left, right } => GlueExpr::Add {
+                left: Box::new(nodes[left].0.clone()),
+                right: Box::new(nodes[right].0.clone()),
+            },
         };
-        nodes.push((expr,cost,depth));
+        nodes.push((expr, cost, depth));
     }
-    if (inputs..nodes.len()-1).any(|i| !used.contains(&i)) { return Err("unused operations refused".into()); }
+    if (inputs..nodes.len() - 1).any(|i| !used.contains(&i)) {
+        return Err("unused operations refused".into());
+    }
     Ok(nodes.pop().unwrap().0)
 }
 
@@ -122,7 +139,13 @@ pub fn compose_glue(
     requirement: &str,
     options: &GlueOptions,
 ) -> Result<Value, String> {
-    compose_glue_inner(model, requirement, options, 3, crate::glue_search::MAX_GLUE_ATTEMPTS)
+    compose_glue_inner(
+        model,
+        requirement,
+        options,
+        3,
+        crate::glue_search::MAX_GLUE_ATTEMPTS,
+    )
 }
 
 /// The existing scheduler's reviewed budget is a hard upper bound across
@@ -137,7 +160,13 @@ pub(crate) fn compose_glue_bounded(
         return Err("invalid assisted glue budget".into());
     }
     let model_attempts = if budget == 1 { 1 } else { (budget - 1).min(3) };
-    compose_glue_inner(model, requirement, options, model_attempts, budget - model_attempts)
+    compose_glue_inner(
+        model,
+        requirement,
+        options,
+        model_attempts,
+        budget - model_attempts,
+    )
 }
 
 fn compose_glue_inner(
@@ -217,12 +246,33 @@ mod tests {
     #[test]
     fn prebound_inputs_accept_calls_and_reject_forward_or_unused_operations() {
         let valid = r#"{"operations":[{"kind":"call","api":"metric","args":[0,1]},{"kind":"add","left":2,"right":2}]}"#;
-        assert!(matches!(parse_model_proposal(valid,2).unwrap(), GlueExpr::Add { .. }));
-        assert!(parse_model_proposal(r#"{"operations":[{"kind":"call","api":"metric","args":[2,1]}]}"#,2).is_err());
+        assert!(matches!(
+            parse_model_proposal(valid, 2).unwrap(),
+            GlueExpr::Add { .. }
+        ));
+        assert!(
+            parse_model_proposal(
+                r#"{"operations":[{"kind":"call","api":"metric","args":[2,1]}]}"#,
+                2
+            )
+            .is_err()
+        );
         assert!(parse_model_proposal(r#"{"operations":[{"kind":"call","api":"metric","args":[0,1]},{"kind":"call","api":"metric","args":[0,1]}]}"#,2).is_err());
-        assert!(parse_model_proposal(r#"{"operations":[{"kind":"input","index":0}]}"#,2).is_err());
-        assert!(parse_model_proposal(r#"{"operations":[{"kind":"call","api":"metric","args":[0]}]}"#,9).is_err());
-        assert!(parse_model_proposal(r#"{"operations":[{"kind":"call","api":"constant","args":[]}]}"#,0).is_ok());
+        assert!(parse_model_proposal(r#"{"operations":[{"kind":"input","index":0}]}"#, 2).is_err());
+        assert!(
+            parse_model_proposal(
+                r#"{"operations":[{"kind":"call","api":"metric","args":[0]}]}"#,
+                9
+            )
+            .is_err()
+        );
+        assert!(
+            parse_model_proposal(
+                r#"{"operations":[{"kind":"call","api":"constant","args":[]}]}"#,
+                0
+            )
+            .is_ok()
+        );
     }
     #[test]
     fn flat_glue_accepts_backward_references_and_rejects_invalid_graphs() {
@@ -515,7 +565,10 @@ mod tests {
         let mut model_manifest = manifest.clone();
         for rule in &mut model_manifest.rules {
             match &mut rule.binding {
-                crate::DecisionBinding::ComposeGlueSearch { options, max_attempts } => {
+                crate::DecisionBinding::ComposeGlueSearch {
+                    options,
+                    max_attempts,
+                } => {
                     *options = model_options.clone();
                     *max_attempts = 4;
                 }
@@ -525,17 +578,39 @@ mod tests {
                 _ => {}
             }
         }
-        let script = Script { calls: Cell::new(0), output: model_options.output.clone() };
+        let script = Script {
+            calls: Cell::new(0),
+            output: model_options.output.clone(),
+        };
         let model_outcome = crate::execute_architecture_with_model(
-            &script, &plan, &model_manifest, &BTreeMap::new(),
-            &crate::SchedulerOptions::default(), None,
-        ).unwrap();
-        let record = model_outcome.records.iter().find(|r| r.decision_id == id).unwrap();
-        assert_eq!(record.status, crate::DecisionExecutionStatus::Verified, "{:?}", record.failure);
+            &script,
+            &plan,
+            &model_manifest,
+            &BTreeMap::new(),
+            &crate::SchedulerOptions::default(),
+            None,
+        )
+        .unwrap();
+        let record = model_outcome
+            .records
+            .iter()
+            .find(|r| r.decision_id == id)
+            .unwrap();
+        assert_eq!(
+            record.status,
+            crate::DecisionExecutionStatus::Verified,
+            "{:?}",
+            record.failure
+        );
         assert_eq!(script.calls.get(), 2);
         assert!(!model_outcome.summary.verification_complete);
-        assert_eq!(fs::read(model_options.output.join("tests/contract.rs")).unwrap(), test);
+        assert_eq!(
+            fs::read(model_options.output.join("tests/contract.rs")).unwrap(),
+            test
+        );
         assert_eq!(fs::read(target.join("src/lib.rs")).unwrap(), lib);
-        println!("MODEL_SCHEDULER_GLUE: two proposals, independently verified output, original test unchanged");
+        println!(
+            "MODEL_SCHEDULER_GLUE: two proposals, independently verified output, original test unchanged"
+        );
     }
 }

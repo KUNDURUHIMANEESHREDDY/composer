@@ -152,7 +152,9 @@ pub fn analyze_feature_boundary(
                         import.resolved_files.clone()
                     };
                     if targets.is_empty()
-                        || targets.iter().any(|target| !known_files.contains(target.as_path()))
+                        || targets
+                            .iter()
+                            .any(|target| !known_files.contains(target.as_path()))
                     {
                         // Do not advertise incomplete graph edges as resolved.
                         let mut unresolved = import.clone();
@@ -246,7 +248,10 @@ pub fn analyze_feature_boundary(
             "{incomplete_local_edges} local import edge(s) lacked analyzed targets; recorded as unresolved."
         ));
     }
-    if included_files.iter().any(|file| !known_files.contains(file.as_path())) {
+    if included_files
+        .iter()
+        .any(|file| !known_files.contains(file.as_path()))
+    {
         warnings.push("A seed symbol points to a file absent from the analyzed inventory.".into());
     }
 
@@ -569,7 +574,11 @@ mod tests {
             analyze_feature_boundary(&input, "authentication", "auth", &["sym-auth".into()])
                 .unwrap();
         assert!(!result.included_files.contains(&missing));
-        assert!(result.included_files.contains(&PathBuf::from("src/token.rs")));
+        assert!(
+            result
+                .included_files
+                .contains(&PathBuf::from("src/token.rs"))
+        );
         assert_eq!(result.unresolved_imports.len(), 1);
         assert_eq!(
             result.unresolved_imports[0].resolution,
@@ -586,7 +595,12 @@ mod tests {
         let result =
             analyze_feature_boundary(&input, "authentication", "auth", &["sym-auth".into()])
                 .unwrap();
-        assert!(result.warnings.iter().any(|w| w.contains("analysis is incomplete")));
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|w| w.contains("analysis is incomplete"))
+        );
         assert!(result.warnings.iter().any(|w| w.contains("parser errors")));
     }
 

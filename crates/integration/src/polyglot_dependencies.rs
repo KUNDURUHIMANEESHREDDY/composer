@@ -1,11 +1,15 @@
 //! Explicit, reviewed native dependency closures for the isolated polyglot runner.
 //! Python supports universal wheels only. C/C++ uses installed packages in the
 //! exact reviewed runtime image, not unverified Conan/vcpkg binary artifacts.
-use std::{collections::{BTreeMap, BTreeSet}, fs, path::{Path, PathBuf}};
+use crate::{PolyglotError, PolyglotOptions, resolve_native_dependencies};
 use composer_intelligence::SourceLanguage;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use crate::{PolyglotError, PolyglotOptions, resolve_native_dependencies};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+};
 
 const MAX_FILE: u64 = 32 * 1024 * 1024;
 const MAX_TOTAL: u64 = 64 * 1024 * 1024;
@@ -28,36 +32,57 @@ fn invalid(message: &str) -> PolyglotError {
     PolyglotError::InvalidOutput(message.into())
 }
 fn compatible(ecosystem: &str, language: SourceLanguage) -> bool {
-    matches!((ecosystem, language), ("python", SourceLanguage::Python)
-        | ("cpp", SourceLanguage::C | SourceLanguage::Cpp)
-        | ("npm", SourceLanguage::JavaScript | SourceLanguage::TypeScript)
-        | ("go", SourceLanguage::Go))
+    matches!(
+        (ecosystem, language),
+        ("python", SourceLanguage::Python)
+            | ("cpp", SourceLanguage::C | SourceLanguage::Cpp)
+            | (
+                "npm",
+                SourceLanguage::JavaScript | SourceLanguage::TypeScript
+            )
+            | ("go", SourceLanguage::Go)
+    )
 }
-pub(crate) fn validate_requests(options: &PolyglotOptions, requests: &[PolyglotDependencyRequest])
-    -> Result<(), PolyglotError> {
+pub(crate) fn validate_requests(
+    options: &PolyglotOptions,
+    requests: &[PolyglotDependencyRequest],
+) -> Result<(), PolyglotError> {
     let mut seen = BTreeSet::new();
     for request in requests {
-        let component = options.components.get(request.component_index)
+        let component = options
+            .components
+            .get(request.component_index)
             .ok_or_else(|| invalid("dependency component index out of bounds"))?;
-        if !seen.insert(request.component_index) || !request.reviewed_local_cache
+        if !seen.insert(request.component_index)
+            || !request.reviewed_local_cache
             || !compatible(&request.ecosystem, component.language)
-            || (request.ecosystem == "go" && component.entrypoint.extension().and_then(|x| x.to_str()) != Some("go")) {
-            return Err(invalid("duplicate, unreviewed or unsupported dependency runtime request"));
+            || (request.ecosystem == "go"
+                && component.entrypoint.extension().and_then(|x| x.to_str()) != Some("go"))
+        {
+            return Err(invalid(
+                "duplicate, unreviewed or unsupported dependency runtime request",
+            ));
         }
     }
     Ok(())
 }
 fn atom(s: &str) -> bool {
-    !s.is_empty() && s.len() <= 128
+    !s.is_empty()
+        && s.len() <= 128
         && s.as_bytes()[0].is_ascii_alphanumeric()
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.+-".contains(&b))
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.+-".contains(&b))
         && !s.contains("..")
 }
 fn digest(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 fn field<'a>(row: &'a serde_json::Value, key: &str) -> Result<&'a str, PolyglotError> {
-    row.get(key).and_then(|v| v.as_str()).ok_or_else(|| invalid("missing dependency identity"))
+    row.get(key)
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| invalid("missing dependency identity"))
 }
 fn regular(path: &Path, max: u64) -> Result<Vec<u8>, PolyglotError> {
     use std::io::Read;
@@ -73,18 +98,24 @@ fn regular(path: &Path, max: u64) -> Result<Vec<u8>, PolyglotError> {
         return Err(invalid("unsafe or oversized dependency file"));
     }
     let mut bytes = Vec::new();
-    fs::File::open(path)?.take(max + 1).read_to_end(&mut bytes)?;
+    fs::File::open(path)?
+        .take(max + 1)
+        .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max {
         return Err(invalid("dependency file exceeds byte bound"));
     }
     Ok(bytes)
 }
 fn rows(report: &serde_json::Value) -> Result<&Vec<serde_json::Value>, PolyglotError> {
-    report.get("packages").and_then(|v| v.as_array())
+    report
+        .get("packages")
+        .and_then(|v| v.as_array())
         .filter(|a| !a.is_empty() && a.len() <= MAX_PACKAGES)
         .ok_or_else(|| invalid("unsupported package closure size"))
 }
-fn lock_python(report: &serde_json::Value) -> Result<(String, BTreeMap<String, String>), PolyglotError> {
+fn lock_python(
+    report: &serde_json::Value,
+) -> Result<(String, BTreeMap<String, String>), PolyglotError> {
     let mut lock = String::new();
     let mut wheels = BTreeMap::new();
     let mut names = BTreeSet::new();
@@ -96,10 +127,17 @@ fn lock_python(report: &serde_json::Value) -> Result<(String, BTreeMap<String, S
         // Only portable wheels: host resolver may otherwise select a Windows
         // wheel incompatible with the Linux verification image.
         let normalized = name.to_ascii_lowercase().replace(['_', '.'], "-");
-        if !atom(name) || !atom(version) || !digest(sha) || !atom(wheel)
-            || !wheel.ends_with("-none-any.whl") || !names.insert(normalized)
-            || wheels.insert(wheel.to_owned(), sha.to_owned()).is_some() {
-            return Err(invalid("unsafe, duplicate or nonportable Python dependency"));
+        if !atom(name)
+            || !atom(version)
+            || !digest(sha)
+            || !atom(wheel)
+            || !wheel.ends_with("-none-any.whl")
+            || !names.insert(normalized)
+            || wheels.insert(wheel.to_owned(), sha.to_owned()).is_some()
+        {
+            return Err(invalid(
+                "unsafe, duplicate or nonportable Python dependency",
+            ));
         }
         lock.push_str(&format!("{name}=={version} --hash=sha256:{sha}\n"));
     }
@@ -117,47 +155,77 @@ fn pc_metadata(report: &serde_json::Value) -> Result<BTreeMap<String, Vec<u8>>, 
         }
         versions.push_str(&format!("{name}|{version}\n"));
         for key in ["requires", "requires_private"] {
-            let deps = row.get(key).and_then(|v| v.as_array())
+            let deps = row
+                .get(key)
+                .and_then(|v| v.as_array())
                 .ok_or_else(|| invalid("missing pkg-config dependency edges"))?;
             let mut lines = Vec::new();
             for dep in deps {
-                let line = dep.as_str().ok_or_else(|| invalid("invalid pkg-config edge"))?;
-                if line.len() > 256 || line.is_empty() || !line.bytes().all(|b|
-                    b.is_ascii_alphanumeric() || b"_.+- <>=!".contains(&b)) {
+                let line = dep
+                    .as_str()
+                    .ok_or_else(|| invalid("invalid pkg-config edge"))?;
+                if line.len() > 256
+                    || line.is_empty()
+                    || !line
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_.+- <>=!".contains(&b))
+                {
                     return Err(invalid("unsafe pkg-config edge"));
                 }
                 lines.push(line);
             }
             lines.sort_unstable();
-            let text = if lines.is_empty() { String::new() } else { lines.join("\n") + "\n" };
+            let text = if lines.is_empty() {
+                String::new()
+            } else {
+                lines.join("\n") + "\n"
+            };
             files.insert(format!("{name}.{key}"), text.into_bytes());
         }
     }
     for row in rows(report)? {
         for key in ["requires", "requires_private"] {
-            for edge in row[key].as_array().ok_or_else(|| invalid("missing dependency edges"))? {
-                let dep = edge.as_str().and_then(|line| line.split_whitespace().next())
+            for edge in row[key]
+                .as_array()
+                .ok_or_else(|| invalid("missing dependency edges"))?
+            {
+                let dep = edge
+                    .as_str()
+                    .and_then(|line| line.split_whitespace().next())
                     .ok_or_else(|| invalid("missing edge package name"))?;
                 if !names.contains(dep) {
-                    return Err(invalid("pkg-config dependency edge is missing its resolved package"));
+                    return Err(invalid(
+                        "pkg-config dependency edge is missing its resolved package",
+                    ));
                 }
             }
         }
     }
-    let req = report.get("requirements").and_then(|v| v.as_object())
+    let req = report
+        .get("requirements")
+        .and_then(|v| v.as_object())
         .ok_or_else(|| invalid("missing direct native requirements"))?;
     if req.is_empty() || req.keys().any(|name| !names.contains(name)) {
         return Err(invalid("direct native dependency absent from closure"));
     }
     files.insert("packages.txt".into(), versions.into_bytes());
-    files.insert("direct.txt".into(), (req.keys().cloned().collect::<Vec<_>>().join("\n") + "\n").into_bytes());
+    files.insert(
+        "direct.txt".into(),
+        (req.keys().cloned().collect::<Vec<_>>().join("\n") + "\n").into_bytes(),
+    );
     Ok(files)
 }
-pub(crate) fn prepare(request: &PolyglotDependencyRequest, root: &Path)
-    -> Result<serde_json::Value, PolyglotError> {
-    let report = resolve_native_dependencies(&request.ecosystem, &request.requirements,
-        &request.cache, request.reviewed_local_cache)
-        .map_err(|e| invalid(&format!("native dependency resolution refused: {e}")))?;
+pub(crate) fn prepare(
+    request: &PolyglotDependencyRequest,
+    root: &Path,
+) -> Result<serde_json::Value, PolyglotError> {
+    let report = resolve_native_dependencies(
+        &request.ecosystem,
+        &request.requirements,
+        &request.cache,
+        request.reviewed_local_cache,
+    )
+    .map_err(|e| invalid(&format!("native dependency resolution refused: {e}")))?;
     fs::create_dir(root)?;
     if request.ecosystem == "python" {
         let (lock, wheels) = lock_python(&report)?;
@@ -181,23 +249,38 @@ pub(crate) fn prepare(request: &PolyglotDependencyRequest, root: &Path)
             fs::write(root.join(name), bytes)?;
         }
     } else {
-        return Err(invalid("dependency graph is planning-only for this runtime"));
+        return Err(invalid(
+            "dependency graph is planning-only for this runtime",
+        ));
     }
-    fs::write(root.join("resolution.json"), serde_json::to_vec_pretty(&report)?)?;
-    validate_prepared(root, match request.ecosystem.as_str() {
-        "python" => SourceLanguage::Python, "npm" => SourceLanguage::JavaScript,
-        "go" => SourceLanguage::Go, _ => SourceLanguage::C
-    })?;
+    fs::write(
+        root.join("resolution.json"),
+        serde_json::to_vec_pretty(&report)?,
+    )?;
+    validate_prepared(
+        root,
+        match request.ecosystem.as_str() {
+            "python" => SourceLanguage::Python,
+            "npm" => SourceLanguage::JavaScript,
+            "go" => SourceLanguage::Go,
+            _ => SourceLanguage::C,
+        },
+    )?;
     Ok(report)
 }
-pub(crate) fn validate_prepared(root: &Path, language: SourceLanguage) -> Result<(), PolyglotError> {
+pub(crate) fn validate_prepared(
+    root: &Path,
+    language: SourceLanguage,
+) -> Result<(), PolyglotError> {
     let meta = fs::symlink_metadata(root)?;
     if !meta.is_dir() || meta.file_type().is_symlink() {
         return Err(invalid("unsafe dependency root"));
     }
-    let report: serde_json::Value = serde_json::from_slice(&regular(&root.join("resolution.json"), 1024 * 1024)?)?;
-    if !compatible(field(&report,"ecosystem")?, language)
-        || report.get("resolution_only").and_then(|v| v.as_bool()) != Some(true) {
+    let report: serde_json::Value =
+        serde_json::from_slice(&regular(&root.join("resolution.json"), 1024 * 1024)?)?;
+    if !compatible(field(&report, "ecosystem")?, language)
+        || report.get("resolution_only").and_then(|v| v.as_bool()) != Some(true)
+    {
         return Err(invalid("dependency report/runtime mismatch"));
     }
     if language == SourceLanguage::Python {
@@ -207,8 +290,10 @@ pub(crate) fn validate_prepared(root: &Path, language: SourceLanguage) -> Result
         }
         let wheel_root = root.join("wheels");
         let meta = fs::symlink_metadata(&wheel_root)?;
-        if !meta.is_dir() || meta.file_type().is_symlink()
-            || fs::read_dir(&wheel_root)?.count() != wheels.len() {
+        if !meta.is_dir()
+            || meta.file_type().is_symlink()
+            || fs::read_dir(&wheel_root)?.count() != wheels.len()
+        {
             return Err(invalid("unexpected wheel inventory"));
         }
         let mut total = 0u64;
@@ -219,7 +304,10 @@ pub(crate) fn validate_prepared(root: &Path, language: SourceLanguage) -> Result
                 return Err(invalid("staged dependency digest mismatch"));
             }
         }
-    } else if matches!(language, SourceLanguage::JavaScript | SourceLanguage::TypeScript | SourceLanguage::Go) {
+    } else if matches!(
+        language,
+        SourceLanguage::JavaScript | SourceLanguage::TypeScript | SourceLanguage::Go
+    ) {
         module_archives::validate(&module_archives::plan(&report)?, root)?;
     } else {
         for (name, expected) in pc_metadata(&report)? {
@@ -230,13 +318,17 @@ pub(crate) fn validate_prepared(root: &Path, language: SourceLanguage) -> Result
     }
     Ok(())
 }
-pub(crate) fn dependency_runtime_script(language: SourceLanguage, base: &str) -> Result<String, PolyglotError> {
+pub(crate) fn dependency_runtime_script(
+    language: SourceLanguage,
+    base: &str,
+) -> Result<String, PolyglotError> {
     match language {
         SourceLanguage::Python => Ok(format!(
             "set -eu; python3 -I -m pip --isolated install --no-index --only-binary=:all: --ignore-installed --no-cache-dir --require-hashes --find-links /deps/wheels --target /tmp/dependencies -r /deps/requirements.lock > /case/dependencies.log 2>&1; export PYTHONPATH=/tmp/dependencies; {base}"
         )),
-        SourceLanguage::JavaScript | SourceLanguage::TypeScript | SourceLanguage::Go =>
-            module_archives::runtime_script(language),
+        SourceLanguage::JavaScript | SourceLanguage::TypeScript | SourceLanguage::Go => {
+            module_archives::runtime_script(language)
+        }
         SourceLanguage::C | SourceLanguage::Cpp => {
             // Fixed shell; no eval or caller-controlled command text.
             // Compare every selected version and every public/private edge
@@ -248,7 +340,10 @@ pub(crate) fn dependency_runtime_script(language: SourceLanguage, base: &str) ->
             if !base.contains(needle) {
                 return Err(invalid("native compiler script boundary changed"));
             }
-            Ok(format!("{prefix}{}", base.replace(needle, " -o /tmp/component \"$@\" $flags")))
+            Ok(format!(
+                "{prefix}{}",
+                base.replace(needle, " -o /tmp/component \"$@\" $flags")
+            ))
         }
         _ => Err(invalid("dependency runtime is not implemented")),
     }
@@ -261,11 +356,15 @@ mod tests {
     #[test]
     fn dependency_lock_rejects_untrusted_wheel_paths_and_hashes() {
         let row = |wheel: &str, sha: String| json!({"packages":[{"name":"sample","version":"1.0.0","wheel":wheel,"sha256":sha}]});
-        let (lock, wheels) = lock_python(&row("sample-1.0.0-py3-none-any.whl", "a".repeat(64))).unwrap();
+        let (lock, wheels) =
+            lock_python(&row("sample-1.0.0-py3-none-any.whl", "a".repeat(64))).unwrap();
         assert!(lock.contains("--hash=sha256:"));
         assert_eq!(wheels.len(), 1);
-        for bad in ["../sample-1.0.0-py3-none-any.whl", "sample-1.0.0-cp311-cp311-win_amd64.whl"] {
-            assert!(lock_python(&row(bad,"a".repeat(64))).is_err());
+        for bad in [
+            "../sample-1.0.0-py3-none-any.whl",
+            "sample-1.0.0-cp311-cp311-win_amd64.whl",
+        ] {
+            assert!(lock_python(&row(bad, "a".repeat(64))).is_err());
         }
         assert!(lock_python(&row("sample-1.0.0-py3-none-any.whl", "bad".into())).is_err());
     }

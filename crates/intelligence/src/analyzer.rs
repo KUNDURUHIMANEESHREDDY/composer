@@ -404,9 +404,17 @@ fn import_candidates(
         SourceLanguage::Go => go_candidates(target, go_modules, source_files),
         SourceLanguage::C | SourceLanguage::Cpp => {
             let path = Path::new(target);
-            if path.is_absolute() || target.contains('\\') { Vec::new() }
-            else { vec![source_file.parent().unwrap_or_else(|| Path::new("")).join(path)] }
-        },
+            if path.is_absolute() || target.contains('\\') {
+                Vec::new()
+            } else {
+                vec![
+                    source_file
+                        .parent()
+                        .unwrap_or_else(|| Path::new(""))
+                        .join(path),
+                ]
+            }
+        }
     }
 }
 

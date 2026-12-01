@@ -170,7 +170,10 @@ impl ArchitecturePlan {
         for subsystem in &self.subsystems {
             let mut seen = HashSet::new();
             for dependency in &subsystem.depends_on {
-                if dependency == &subsystem.id || !subsystem_ids.contains(dependency.as_str()) || !seen.insert(dependency) {
+                if dependency == &subsystem.id
+                    || !subsystem_ids.contains(dependency.as_str())
+                    || !seen.insert(dependency)
+                {
                     return Err(ArchitectureError::InvalidPlan(format!(
                         "subsystem {} references unknown/self dependency {}",
                         subsystem.id, dependency
@@ -181,15 +184,25 @@ impl ArchitecturePlan {
 
         // Validate the subsystem DAG independently of the decision DAG.
         // A caller-supplied graph must not hide a cycle by omitting decision edges.
-        let mut pending: BTreeMap<&str, usize> = self.subsystems.iter()
-            .map(|s| (s.id.as_str(), s.depends_on.len())).collect();
+        let mut pending: BTreeMap<&str, usize> = self
+            .subsystems
+            .iter()
+            .map(|s| (s.id.as_str(), s.depends_on.len()))
+            .collect();
         let mut successors: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for s in &self.subsystems {
             for dep in &s.depends_on {
-                successors.entry(dep.as_str()).or_default().push(s.id.as_str());
+                successors
+                    .entry(dep.as_str())
+                    .or_default()
+                    .push(s.id.as_str());
             }
         }
-        let mut ready: VecDeque<&str> = pending.iter().filter(|(_, n)| **n == 0).map(|(id, _)| *id).collect();
+        let mut ready: VecDeque<&str> = pending
+            .iter()
+            .filter(|(_, n)| **n == 0)
+            .map(|(id, _)| *id)
+            .collect();
         let mut visited = 0;
         while let Some(id) = ready.pop_front() {
             visited += 1;
@@ -197,12 +210,16 @@ impl ArchitecturePlan {
                 for child in children {
                     let count = pending.get_mut(child).expect("validated subsystem");
                     *count -= 1;
-                    if *count == 0 { ready.push_back(child); }
+                    if *count == 0 {
+                        ready.push_back(child);
+                    }
                 }
             }
         }
         if visited != self.subsystems.len() {
-            return Err(ArchitectureError::InvalidPlan("cyclic subsystem dependency".into()));
+            return Err(ArchitectureError::InvalidPlan(
+                "cyclic subsystem dependency".into(),
+            ));
         }
 
         let mut decision_ids = HashSet::new();
@@ -237,7 +254,10 @@ impl ArchitecturePlan {
         for decision in &self.decisions {
             let mut seen = HashSet::new();
             for dependency in &decision.dependencies {
-                if dependency == &decision.id || !decision_ids.contains(dependency.as_str()) || !seen.insert(dependency) {
+                if dependency == &decision.id
+                    || !decision_ids.contains(dependency.as_str())
+                    || !seen.insert(dependency)
+                {
                     return Err(ArchitectureError::InvalidPlan(format!(
                         "decision {} references unknown/self dependency {}",
                         decision.id, dependency
@@ -247,13 +267,21 @@ impl ArchitecturePlan {
         }
 
         let waves = topological_waves(&self.decisions)?;
-        if self.execution_waves.len() != waves.len() ||
-            self.execution_waves.iter().zip(&waves).any(|(stored, actual)|
-                stored.index != actual.index ||
-                stored.decision_ids.iter().collect::<BTreeSet<_>>() != actual.decision_ids.iter().collect::<BTreeSet<_>>() ||
-                stored.decision_ids.len() != actual.decision_ids.len())
+        if self.execution_waves.len() != waves.len()
+            || self
+                .execution_waves
+                .iter()
+                .zip(&waves)
+                .any(|(stored, actual)| {
+                    stored.index != actual.index
+                        || stored.decision_ids.iter().collect::<BTreeSet<_>>()
+                            != actual.decision_ids.iter().collect::<BTreeSet<_>>()
+                        || stored.decision_ids.len() != actual.decision_ids.len()
+                })
         {
-            return Err(ArchitectureError::InvalidPlan("execution waves do not match decision DAG".into()));
+            return Err(ArchitectureError::InvalidPlan(
+                "execution waves do not match decision DAG".into(),
+            ));
         }
         let expected = summarize(&self.subsystems, &self.decisions, &waves);
         if expected.subsystem_count != self.summary.subsystem_count
@@ -1172,7 +1200,9 @@ pub fn compile_inferred_architecture(
     let mut plan = compile_architecture(requirement)?;
     let invalid = |reason: &str| ArchitectureError::InvalidPlan(reason.into());
     if !(1..=MAX_INFERRED_CAPABILITIES).contains(&inferred.len()) {
-        return Err(ArchitectureError::InvalidPlan(format!("inferred capability count must be 1-{MAX_INFERRED_CAPABILITIES}")));
+        return Err(ArchitectureError::InvalidPlan(format!(
+            "inferred capability count must be 1-{MAX_INFERRED_CAPABILITIES}"
+        )));
     }
     let mut ids = BTreeSet::new();
     for s in inferred {
@@ -1278,34 +1308,57 @@ mod inferred_architecture_tests {
             node("inferred-source", &[]),
             node("inferred-branch-a", &["inferred-source"]),
             node("inferred-branch-b", &["inferred-source"]),
-            node("inferred-join", &["inferred-branch-a","inferred-branch-b"]),
+            node("inferred-join", &["inferred-branch-a", "inferred-branch-b"]),
         ];
-        let plan = compile_inferred_architecture("Build a reusable processing pipeline", &nodes).unwrap();
+        let plan =
+            compile_inferred_architecture("Build a reusable processing pipeline", &nodes).unwrap();
         plan.validate().unwrap();
-        let decision_wave = |id: &str| plan.execution_waves.iter()
-            .position(|w| w.decision_ids.iter().any(|d| d == id)).unwrap();
-        for branch in ["inferred-branch-a-acceptance","inferred-branch-b-acceptance"] {
+        let decision_wave = |id: &str| {
+            plan.execution_waves
+                .iter()
+                .position(|w| w.decision_ids.iter().any(|d| d == id))
+                .unwrap()
+        };
+        for branch in [
+            "inferred-branch-a-acceptance",
+            "inferred-branch-b-acceptance",
+        ] {
             assert!(decision_wave("inferred-source-acceptance") < decision_wave(branch));
             assert!(decision_wave(branch) < decision_wave("inferred-join-acceptance"));
         }
-        let mut bad=plan.clone();
-        bad.execution_waves[0].decision_ids.push("inferred-join-acceptance".into());
+        let mut bad = plan.clone();
+        bad.execution_waves[0]
+            .decision_ids
+            .push("inferred-join-acceptance".into());
         assert!(bad.validate().is_err());
-        let mut bad=plan.clone();
-        bad.subsystems.iter_mut().find(|s| s.id=="inferred-source").unwrap().depends_on.push("inferred-join".into());
+        let mut bad = plan.clone();
+        bad.subsystems
+            .iter_mut()
+            .find(|s| s.id == "inferred-source")
+            .unwrap()
+            .depends_on
+            .push("inferred-join".into());
         assert!(bad.validate().is_err());
-        let mut bad=plan.clone();
-        let s=bad.subsystems.iter_mut().find(|s| s.id=="inferred-join").unwrap();
+        let mut bad = plan.clone();
+        let s = bad
+            .subsystems
+            .iter_mut()
+            .find(|s| s.id == "inferred-join")
+            .unwrap();
         s.depends_on.push(s.depends_on[0].clone());
         assert!(bad.validate().is_err());
-        let mut bad=plan.clone();
-        let d=bad.decisions.iter_mut().find(|d| !d.dependencies.is_empty()).unwrap();
+        let mut bad = plan.clone();
+        let d = bad
+            .decisions
+            .iter_mut()
+            .find(|d| !d.dependencies.is_empty())
+            .unwrap();
         d.dependencies.push(d.dependencies[0].clone());
         assert!(bad.validate().is_err());
     }
     #[test]
     fn large_inferred_graph_preserves_fan_in_and_policy_gates() {
-        let mut nodes = (0..MAX_INFERRED_CAPABILITIES-1)
+        let mut nodes = (0..MAX_INFERRED_CAPABILITIES - 1)
             .map(|i| node(&format!("inferred-source-{i}"), &[]))
             .collect::<Vec<_>>();
         let mut join = node("inferred-join", &[]);
@@ -1315,8 +1368,11 @@ mod inferred_architecture_tests {
         let lookup = |id: &str| plan.decisions.iter().find(|d| d.id == id).unwrap();
         let join = lookup("inferred-join-acceptance");
         assert!(join.dependencies.contains(&"security-acceptance".into()));
-        for i in 0..MAX_INFERRED_CAPABILITIES-1 {
-            assert!(join.dependencies.contains(&format!("inferred-source-{i}-acceptance")));
+        for i in 0..MAX_INFERRED_CAPABILITIES - 1 {
+            assert!(
+                join.dependencies
+                    .contains(&format!("inferred-source-{i}-acceptance"))
+            );
         }
         assert!(lookup("testing-acceptance").dependencies.contains(&join.id));
         plan.validate().unwrap();

@@ -148,9 +148,12 @@ fn symbol_for_node(
 ) -> Option<Symbol> {
     let kind = symbol_kind(node, language, parent_symbol_id.is_some(), source)?;
     let name_node = if matches!(language, SourceLanguage::C | SourceLanguage::Cpp)
-        && node.kind() == "function_definition" {
+        && node.kind() == "function_definition"
+    {
         let mut name = node.child_by_field_name("declarator")?;
-        while let Some(inner) = name.child_by_field_name("declarator") { name = inner; }
+        while let Some(inner) = name.child_by_field_name("declarator") {
+            name = inner;
+        }
         Some(name)
     } else if language == SourceLanguage::Go && node.kind() == "type_spec" {
         node.child_by_field_name("name")
@@ -381,10 +384,13 @@ fn import_targets(node: Node<'_>, language: SourceLanguage, source: &[u8]) -> Ve
                 .map(|value| unquote(&value))
                 .collect()
         }
-        SourceLanguage::C | SourceLanguage::Cpp => node.child_by_field_name("path")
+        SourceLanguage::C | SourceLanguage::Cpp => node
+            .child_by_field_name("path")
             .filter(|p| p.kind() == "string_literal")
             .and_then(|p| source_text(p, source))
-            .map(unquote).into_iter().collect(),
+            .map(unquote)
+            .into_iter()
+            .collect(),
         SourceLanguage::Go => find_string_literal(node, source)
             .into_iter()
             .map(|value| unquote(&value))

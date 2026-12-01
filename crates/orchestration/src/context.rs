@@ -314,7 +314,11 @@ mod tests {
         context.contracts[0].semantic_model = Some(root.clone());
         assert!(matches!(
             derive_candidates(&plan, &context).unwrap()[0].binding,
-            DecisionBinding::ContractDrivenRust { semantic_compiler_filter: true, strict_closure: true, .. }
+            DecisionBinding::ContractDrivenRust {
+                semantic_compiler_filter: true,
+                strict_closure: true,
+                ..
+            }
         ));
         context.contracts[0].discovery_decision_id = Some("incompatible-source".into());
         assert!(derive_candidates(&plan, &context).is_err());

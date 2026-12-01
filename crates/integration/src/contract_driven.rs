@@ -277,24 +277,49 @@ fn load_inventory(path: &Path) -> Result<ReviewedApiInventory, VerifiedRustError
 /// A hint is not a discovery result or permission to execute a candidate.
 /// Require the exact concrete signature and a subsequent fresh registry search.
 pub fn reviewed_scalar_discovery_hints(
-    inventory_path: &Path, registry: &Path, target_signature: &str, excluded: &[String],
-) -> Result<Vec<(String,String)>, VerifiedRustError> {
-    let signature=crate::api_signature::parse_rule(&format!("candidate={target_signature}"))?;
-    let inventory=load_inventory(inventory_path)?;
-    let mut hints=Vec::new();
+    inventory_path: &Path,
+    registry: &Path,
+    target_signature: &str,
+    excluded: &[String],
+) -> Result<Vec<(String, String)>, VerifiedRustError> {
+    let signature = crate::api_signature::parse_rule(&format!("candidate={target_signature}"))?;
+    let inventory = load_inventory(inventory_path)?;
+    let mut hints = Vec::new();
     for c in &inventory.approved_sources {
-        let Ok(repo)=composer_repository::GitHubRepository::parse(&c.upstream_repository) else {continue;};
-        if excluded.iter().any(|o|o.eq_ignore_ascii_case(&repo.owner)){continue;}
-        let Some(roots)=crate::external_discovery::registry_source_roots(registry,&c.package,&c.version_requirement) else {continue;};
-        if roots.len()!=1 {continue;}
-        let compatible=crate::api_discovery::semantic_public_api(&roots[0],"scalar",&c.public_symbol)
-            .and_then(|a|a.concrete_signature).is_some_and(|(p,r)|p==signature.parameters&&r==signature.result);
-        if !compatible{continue;}
-        let name=c.public_symbol.rsplit("::").next().unwrap_or_default();
-        if name.is_empty()||!name.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'){continue;}
-        let hint=(c.package.clone(),name.to_owned());
-        if !hints.contains(&hint){hints.push(hint);}
-        if hints.len()>=3{break;}
+        let Ok(repo) = composer_repository::GitHubRepository::parse(&c.upstream_repository) else {
+            continue;
+        };
+        if excluded.iter().any(|o| o.eq_ignore_ascii_case(&repo.owner)) {
+            continue;
+        }
+        let Some(roots) = crate::external_discovery::registry_source_roots(
+            registry,
+            &c.package,
+            &c.version_requirement,
+        ) else {
+            continue;
+        };
+        if roots.len() != 1 {
+            continue;
+        }
+        let compatible =
+            crate::api_discovery::semantic_public_api(&roots[0], "scalar", &c.public_symbol)
+                .and_then(|a| a.concrete_signature)
+                .is_some_and(|(p, r)| p == signature.parameters && r == signature.result);
+        if !compatible {
+            continue;
+        }
+        let name = c.public_symbol.rsplit("::").next().unwrap_or_default();
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            continue;
+        }
+        let hint = (c.package.clone(), name.to_owned());
+        if !hints.contains(&hint) {
+            hints.push(hint);
+        }
+        if hints.len() >= 3 {
+            break;
+        }
     }
     Ok(hints)
 }
