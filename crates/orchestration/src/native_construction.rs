@@ -146,8 +146,34 @@ fn publish_no_replace(stage: &Path, target: &Path) -> std::io::Result<()> {
 
 #[cfg(windows)]
 fn publish_no_replace(stage: &Path, target: &Path) -> std::io::Result<()> {
-    // Windows directory rename does not replace an existing directory.
-    fs::rename(stage, target)
+    use std::os::windows::ffi::OsStrExt;
+    // std::fs::rename may replace an existing empty directory on Windows.
+    // Use MoveFileExW without REPLACE_EXISTING or COPY_ALLOWED: the kernel
+    // atomically refuses an existing destination and cross-volume moves.
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+    }
+    let wide = |p: &Path| -> std::io::Result<Vec<u16>> {
+        let mut v: Vec<u16> = p.as_os_str().encode_wide().collect();
+        if v.contains(&0) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "NUL in publication path",
+            ));
+        }
+        v.push(0);
+        Ok(v)
+    };
+    let source = wide(stage)?;
+    let destination = wide(target)?;
+    // SAFETY: both UTF-16 buffers are NUL-terminated and live until return.
+    let result = unsafe { MoveFileExW(source.as_ptr(), destination.as_ptr(), 0) };
+    if result == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
