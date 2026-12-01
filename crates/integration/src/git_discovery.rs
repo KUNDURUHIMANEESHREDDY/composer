@@ -1679,10 +1679,9 @@ fn registry_rows(language: &str, value: &serde_json::Value) -> Vec<(String, Stri
                 if matches!(
                     key.to_ascii_lowercase().as_str(),
                     "source" | "source code" | "repository" | "github" | "code"
-                ) {
-                    if let Some(url) = value.as_str() {
-                        urls.push(url);
-                    }
+                ) && let Some(url) = value.as_str()
+                {
+                    urls.push(url);
                 }
             }
         }

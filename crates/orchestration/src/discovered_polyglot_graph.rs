@@ -213,14 +213,12 @@ fn discover(
             .description
             .to_ascii_lowercase()
             .rsplit_once(" is ")
+            && (2..=24).contains(&predicate.len())
+            && predicate.bytes().all(|b| b.is_ascii_alphabetic())
         {
-            if (2..=24).contains(&predicate.len())
-                && predicate.bytes().all(|b| b.is_ascii_alphabetic())
-            {
-                let q = format!("is {predicate}");
-                if !queries.iter().any(|s| s.eq_ignore_ascii_case(&q)) {
-                    queries.insert(0, q);
-                }
+            let q = format!("is {predicate}");
+            if !queries.iter().any(|s| s.eq_ignore_ascii_case(&q)) {
+                queries.insert(0, q);
             }
         }
         queries.truncate(7);
@@ -503,14 +501,16 @@ fn materialize(
         provider.construction_scope(&format!("library-interface:{slot}"));
         let component = crate::library_process::prepare_library_process(
             provider,
-            &capsule,
-            &root.join(format!("library-{slot}")),
-            &entry,
-            language,
-            &symbols,
-            &r.slots[slot].interface,
-            runtime,
-            &r.slots[slot].contract_cases,
+            crate::library_process::LibraryProcessRequest {
+                original: &capsule,
+                derived: &root.join(format!("library-{slot}")),
+                entry: &entry,
+                language,
+                symbols: &symbols,
+                interface: &r.slots[slot].interface,
+                runtime_image_id: runtime,
+                cases: &r.slots[slot].contract_cases,
+            },
         )?;
         return Ok((component, provisioning));
     }

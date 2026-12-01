@@ -119,17 +119,31 @@ function valid(v,k){{return k==="integer"?Number.isSafeInteger(v):k==="boolean"?
     Ok(code)
 }
 
+pub(crate) struct LibraryProcessRequest<'a> {
+    pub original: &'a Path,
+    pub derived: &'a Path,
+    pub entry: &'a Path,
+    pub language: SourceLanguage,
+    pub symbols: &'a [String],
+    pub interface: &'a ReviewedProcessInterface,
+    pub runtime_image_id: &'a str,
+    pub cases: &'a [PolyglotContractCase],
+}
+
 pub(crate) fn prepare_library_process(
     provider: &dyn CompositionModel,
-    original: &Path,
-    derived: &Path,
-    entry: &Path,
-    language: SourceLanguage,
-    symbols: &[String],
-    interface: &ReviewedProcessInterface,
-    runtime_image_id: &str,
-    cases: &[PolyglotContractCase],
+    request: LibraryProcessRequest<'_>,
 ) -> Result<PolyglotComponent, String> {
+    let LibraryProcessRequest {
+        original,
+        derived,
+        entry,
+        language,
+        symbols,
+        interface,
+        runtime_image_id,
+        cases,
+    } = request;
     if interface.input.len() > 4 || interface.output.len() != 1 || cases.is_empty() {
         return Err("library adapter requires bounded independent scalar contract".into());
     }

@@ -10,9 +10,9 @@ fn index_path(name: &str) -> String {
     }
 }
 
-fn plan(
-    report: &serde_json::Value,
-) -> Result<(BTreeMap<String, Vec<u8>>, BTreeMap<String, String>), PolyglotError> {
+type RegistryStagePlan = (BTreeMap<String, Vec<u8>>, BTreeMap<String, String>);
+
+fn plan(report: &serde_json::Value) -> Result<RegistryStagePlan, PolyglotError> {
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut archives = BTreeMap::new();
     let lock = field(&report["evidence"], "cargo_lock")?;

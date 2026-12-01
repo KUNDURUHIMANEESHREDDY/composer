@@ -96,6 +96,10 @@ fn structured_schema(system: &str) -> Value {
             "depends_on":{"type":"array","maxItems":MAX_INFERRED_CAPABILITIES-1,"items":{"type":"string"}}}})
     } else if system == crate::registry_polyglot::GRAPH_PACKAGE_SYSTEM {
         crate::registry_polyglot::graph_package_schema()
+    } else if system == crate::registry_polyglot::recovery::PLAN_SYSTEM {
+        crate::registry_polyglot::recovery::plan_schema()
+    } else if system == crate::registry_polyglot::recovery::RANK_SYSTEM {
+        crate::registry_polyglot::recovery::rank_schema()
     } else if system == crate::registry_polyglot::SYSTEM {
         crate::registry_polyglot::schema()
     } else if system == crate::inferred_interfaces::SYSTEM {
@@ -316,10 +320,9 @@ impl CompositionModel for HttpCompositionModel {
         }
         if matches!(self.provider, ModelProvider::Ollama)
             && system == crate::autonomous_sources::LANGUAGE_SYSTEM
+            && let Some(language) = input["input"]["required_language"].as_str()
         {
-            if let Some(language) = input["input"]["required_language"].as_str() {
-                body["format"]["properties"]["language"] = json!({"enum":[language]});
-            }
+            body["format"]["properties"]["language"] = json!({"enum":[language]});
         }
         if matches!(self.provider, ModelProvider::Ollama) && system == NAMED_CAPABILITY {
             let mut schema = structured_schema(system);

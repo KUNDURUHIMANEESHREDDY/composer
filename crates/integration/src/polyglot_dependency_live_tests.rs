@@ -539,7 +539,8 @@ fn main() {
         cache: PathBuf::from(std::env::var_os("COMPOSER_CARGO_LOCAL_REGISTRY").unwrap()),
         reviewed_local_cache: true,
     };
-    let result = compose_verified_polyglot_with_dependencies(&options, &[req.clone()]).unwrap();
+    let result =
+        compose_verified_polyglot_with_dependencies(&options, std::slice::from_ref(&req)).unwrap();
     let report: serde_json::Value =
         serde_json::from_slice(&fs::read(result.evidence_path).unwrap()).unwrap();
     assert_eq!(

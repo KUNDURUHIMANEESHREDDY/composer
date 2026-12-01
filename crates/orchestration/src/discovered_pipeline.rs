@@ -376,17 +376,19 @@ fn construct_discovered_pipeline_inner(
             }
             components.push(crate::unary_library_process::prepare_library_process(
                 model.ok_or("missing adapter model")?,
-                &capsule,
-                &r.workspace.join(format!("derived-{index}")),
-                &entry,
-                stage.language,
-                &symbols,
-                stage.selected_api.as_ref(),
-                interface,
-                &stage.description,
-                &review.runtime_image_id,
-                &review.contract_cases,
-                review.dependency.as_ref(),
+                crate::unary_library_process::UnaryLibraryRequest {
+                    original: &capsule,
+                    derived: &r.workspace.join(format!("derived-{index}")),
+                    entry: &entry,
+                    language: stage.language,
+                    symbols: &symbols,
+                    selected_api: stage.selected_api.as_ref(),
+                    interface,
+                    purpose: &stage.description,
+                    image: &review.runtime_image_id,
+                    cases: &review.contract_cases,
+                    dependency: review.dependency.as_ref(),
+                },
             )?);
         } else {
             components.push(PolyglotComponent {

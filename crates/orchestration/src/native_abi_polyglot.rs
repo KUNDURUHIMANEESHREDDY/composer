@@ -78,7 +78,7 @@ fn validate_stage(options: &PolyglotOptions, stage: &StageConfig<'_>) -> Result<
         || options.pipeline_cases.is_empty()
         || options.output_root.exists()
         || !(1..=32).contains(&stage.contract_cases.len())
-        || !valid_image(&stage.runtime_image_id)
+        || !valid_image(stage.runtime_image_id)
         || !(1..=8).contains(&stage.translation_units.len())
         || stage.translation_units.iter().any(|u| !flat_unit(u))
         || stage

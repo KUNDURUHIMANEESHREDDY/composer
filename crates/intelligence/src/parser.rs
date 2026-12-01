@@ -157,9 +157,9 @@ fn symbol_for_node(
         Some(name)
     } else if language == SourceLanguage::Go && node.kind() == "type_spec" {
         node.child_by_field_name("name")
-    } else if language == SourceLanguage::Python && node.kind() == "assignment" {
-        node.child_by_field_name("left")
-    } else if language == SourceLanguage::JavaScript && commonjs_default_function(node, source) {
+    } else if (language == SourceLanguage::Python && node.kind() == "assignment")
+        || (language == SourceLanguage::JavaScript && commonjs_default_function(node, source))
+    {
         node.child_by_field_name("left")
     } else {
         node.child_by_field_name("name")

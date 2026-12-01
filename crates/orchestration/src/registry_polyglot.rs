@@ -453,6 +453,8 @@ impl std::fmt::Display for MatchFailure {
 
 type PreparedPipeline = (PolyglotOptions, Vec<PolyglotDependencyRequest>, Value);
 
+pub(crate) mod recovery;
+
 fn prepare(
     model: &dyn CompositionModel,
     request: &DiscoveredPolyglotRequest,
@@ -465,6 +467,7 @@ fn prepare(
     for attempt in 1..=3 {
         match prepare_once(model, request, &lookup, previous.as_deref()) {
             Ok((options, deps, mut report)) => {
+                report["selection_strategy"] = json!("open_name_discovery");
                 report["selection_attempts"] = json!(attempt);
                 report["candidate_exhaustion_history"] = json!(failures);
                 return Ok((options, deps, report));
@@ -488,6 +491,12 @@ fn prepare_once(
     lookup: &impl Fn(&str, &str, Option<&str>) -> Result<Option<RegistryPackage>, String>,
     previous: Option<&str>,
 ) -> Result<PreparedPipeline, MatchFailure> {
+    validate_reviewed_request(request)?;
+    let stages = infer_with_feedback(model, &request.requirement, previous)?;
+    match_stages(request, lookup, stages)
+}
+
+fn validate_reviewed_request(request: &DiscoveredPolyglotRequest) -> Result<(), MatchFailure> {
     if !request.license_reviewed
         || !(2..=32).contains(&request.inventory.len())
         || !(1..=32).contains(&request.pipeline_cases.len())
@@ -511,7 +520,14 @@ fn prepare_once(
             return Err("invalid or ambiguous reviewed inventory entry".into());
         }
     }
-    let stages = infer_with_feedback(model, &request.requirement, previous)?;
+    Ok(())
+}
+
+fn match_stages(
+    request: &DiscoveredPolyglotRequest,
+    lookup: &impl Fn(&str, &str, Option<&str>) -> Result<Option<RegistryPackage>, String>,
+    stages: Vec<Stage>,
+) -> Result<PreparedPipeline, MatchFailure> {
     let mut components = Vec::new();
     let mut dependencies = Vec::new();
     let mut discovery = Vec::new();
@@ -623,7 +639,26 @@ pub fn compose_discovered_polyglot(
     model: &dyn CompositionModel,
     request: &DiscoveredPolyglotRequest,
 ) -> Result<Value, String> {
-    let (options, dependencies, discovery) = prepare(model, request, lookup_registry)?;
+    // Open-name discovery remains the primary path. A separate, bounded
+    // registry-backed recovery is allowed only for proposal/selection failure.
+    // Neither model call receives the reviewed inventory or independent cases.
+    let (options, dependencies, discovery) = match prepare(model, request, lookup_registry) {
+        Ok(result) => result,
+        Err(error)
+            if error.starts_with("reviewed package selection exhausted after three attempts:")
+                || error.starts_with("model proposal rejected after three attempts:") =>
+        {
+            validate_reviewed_request(request).map_err(|e| e.to_string())?;
+            let (stages, search_evidence) = recovery::recover(model, &request.requirement, &error)?;
+            let (options, deps, mut report) = match_stages(request, &lookup_registry, stages)
+                .map_err(|e| format!("open discovery: {error}; registry-backed recovery: {e}"))?;
+            report["selection_strategy"] = json!("public_registry_search_recovery");
+            report["open_discovery_failure"] = json!(error);
+            report["public_search_evidence"] = search_evidence;
+            (options, deps, report)
+        }
+        Err(error) => return Err(error),
+    };
     let verified = compose_verified_polyglot_with_dependencies(&options, &dependencies)
         .map_err(|e| e.to_string())?;
     if verified.pipeline_cases_passed != request.pipeline_cases.len() {

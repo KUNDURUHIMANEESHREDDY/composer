@@ -403,20 +403,37 @@ fn validate_python_project(
     }
     Ok(())
 }
+pub(crate) struct UnaryLibraryRequest<'a> {
+    pub original: &'a Path,
+    pub derived: &'a Path,
+    pub entry: &'a Path,
+    pub language: SourceLanguage,
+    pub symbols: &'a [String],
+    pub selected_api: Option<&'a composer_integration::PublicUnaryApi>,
+    pub interface: &'a LibraryProcessInterface,
+    pub purpose: &'a str,
+    pub image: &'a str,
+    pub cases: &'a [PolyglotContractCase],
+    pub dependency: Option<&'a PolyglotDependencyRequest>,
+}
+
 pub(crate) fn prepare_library_process(
     model: &dyn CompositionModel,
-    original: &Path,
-    derived: &Path,
-    entry: &Path,
-    language: SourceLanguage,
-    symbols: &[String],
-    selected_api: Option<&composer_integration::PublicUnaryApi>,
-    interface: &LibraryProcessInterface,
-    purpose: &str,
-    image: &str,
-    cases: &[PolyglotContractCase],
-    dependency: Option<&PolyglotDependencyRequest>,
+    request: UnaryLibraryRequest<'_>,
 ) -> Result<PolyglotComponent, String> {
+    let UnaryLibraryRequest {
+        original,
+        derived,
+        entry,
+        language,
+        symbols,
+        selected_api,
+        interface,
+        purpose,
+        image,
+        cases,
+        dependency,
+    } = request;
     let verified = verify_capsule(original).map_err(|e| e.to_string())?;
     let mut manifest = verified.manifest.clone();
     if !manifest
@@ -781,44 +798,48 @@ mod tests {
         .unwrap();
         let py_component = prepare_library_process(
             &SelectFirst,
-            &py_cap,
-            &base.join("derived-python"),
-            Path::new("pkg/entry.py"),
-            SourceLanguage::Python,
-            &["reverse".into()],
-            Some(&py_api),
-            &LibraryProcessInterface {
-                input: text,
-                output: text,
+            UnaryLibraryRequest {
+                original: &py_cap,
+                derived: &base.join("derived-python"),
+                entry: Path::new("pkg/entry.py"),
+                language: SourceLanguage::Python,
+                symbols: &["reverse".into()],
+                selected_api: Some(&py_api),
+                interface: &LibraryProcessInterface {
+                    input: text,
+                    output: text,
+                },
+                purpose: "reverse words",
+                image: &std::env::var("COMPOSER_PYTHON_IMAGE_ID").unwrap(),
+                cases: &[PolyglotContractCase {
+                    input: json!("red%20blue"),
+                    expected_output: json!("blue red"),
+                }],
+                dependency: Some(&py_dep),
             },
-            "reverse words",
-            &std::env::var("COMPOSER_PYTHON_IMAGE_ID").unwrap(),
-            &[PolyglotContractCase {
-                input: json!("red%20blue"),
-                expected_output: json!("blue red"),
-            }],
-            Some(&py_dep),
         )
         .unwrap();
         let rust_component = prepare_library_process(
             &SelectFirst,
-            &rust_cap,
-            &base.join("derived-rust"),
-            Path::new("src/lib.rs"),
-            SourceLanguage::Rust,
-            &["length".into()],
-            Some(&rust_api),
-            &LibraryProcessInterface {
-                input: text,
-                output: integer,
+            UnaryLibraryRequest {
+                original: &rust_cap,
+                derived: &base.join("derived-rust"),
+                entry: Path::new("src/lib.rs"),
+                language: SourceLanguage::Rust,
+                symbols: &["length".into()],
+                selected_api: Some(&rust_api),
+                interface: &LibraryProcessInterface {
+                    input: text,
+                    output: integer,
+                },
+                purpose: "count bytes of input String",
+                image: &std::env::var("COMPOSER_RUST_IMAGE_ID").unwrap(),
+                cases: &[PolyglotContractCase {
+                    input: json!("abcd"),
+                    expected_output: json!(4),
+                }],
+                dependency: Some(&dep),
             },
-            "count bytes of input String",
-            &std::env::var("COMPOSER_RUST_IMAGE_ID").unwrap(),
-            &[PolyglotContractCase {
-                input: json!("abcd"),
-                expected_output: json!(4),
-            }],
-            Some(&dep),
         )
         .unwrap();
         assert!(
