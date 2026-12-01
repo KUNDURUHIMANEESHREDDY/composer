@@ -122,3 +122,24 @@ resolution, reproducibility, unchanged input cache, missing versions and
 archive tampering. The scheduler bridge regression also tests rejection of
 unreviewed Cargo requests. None of these tests substitutes for a compiled
 application or full scheduler acceptance.
+
+## Cargo locked execution and component-scoped closure graph
+
+The dependency-aware runner accepts Cargo for a root Cargo.toml in a simple
+edition-2021 single-package binary with string version constraints matching
+the reviewed request. It stages only selected crate archives and index
+records, checks archive and lock hashes, binds the probe lock to the
+component package identity, and runs Cargo locked/offline inside the
+existing resource-limited, network-disabled container. Workspace, feature,
+path, Git and arbitrary manifest settings remain unsupported.
+All closures are prepared before the first component contract executes.
+The published evidence includes a component-scoped graph with pipeline-order
+and closure-membership edges, package identities and native evidence.
+Differing versions in separate components are retained rather than globally
+unified; the graph reports those version variants. Native edge expressions
+are not yet normalized to selected-version package edges. Native solver
+failure aborts the transaction; no constraints are silently relaxed.
+The live test live_cargo_dependency_contract requires COMPOSER_CARGO_LOCAL_REGISTRY,
+COMPOSER_RUST_IMAGE_ID, COMPOSER_PYTHON_IMAGE_ID and the existing native resolver
+configuration. It verifies an actual itoa dependency in a Rust-to-Python
+pipeline and refusal to publish on a wrong final oracle.

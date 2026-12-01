@@ -277,7 +277,7 @@ pub fn compose_verified_polyglot_with_dependencies(
                 .find(|r| r.component_index == component_index)
             {
                 let root = staged_component.join("reviewed-dependencies");
-                let report = prepare(request, &root)?;
+                let report = prepare(request, &root, &runtime_root)?;
                 dependency_evidence.push(serde_json::json!({
                     "component_index": component_index, "capability_id": capability_id,
                     "runtime_image_id": component.runtime_image_id,
@@ -288,18 +288,6 @@ pub fn compose_verified_polyglot_with_dependencies(
             } else {
                 None
             };
-            for (index, case) in component.contract_cases.iter().enumerate() {
-                run_contract_case(
-                    &capability_id,
-                    component,
-                    &runtime_root,
-                    &staged_component,
-                    index + 1,
-                    case,
-                    dependency_root.as_deref(),
-                )?;
-            }
-
             languages.insert(component.language);
             prepared_components.push((
                 capability_id.clone(),
@@ -315,6 +303,31 @@ pub fn compose_verified_polyglot_with_dependencies(
                 runtime_image_id: component.runtime_image_id.clone(),
                 contract_cases_passed: component.contract_cases.len(),
             });
+        }
+
+        // Resolve and stage every component before executing any application code.
+        // A conflict in a later component cannot leave earlier contracts executed.
+        let dependency_graph = crate::polyglot_dependencies::closure_graph(
+            &prepared_components
+                .iter()
+                .map(|p| p.0.clone())
+                .collect::<Vec<_>>(),
+            &dependency_evidence,
+        )?;
+        for (component, (capability_id, runtime_root, staged_component, dependency_root)) in
+            options.components.iter().zip(prepared_components.iter())
+        {
+            for (index, case) in component.contract_cases.iter().enumerate() {
+                run_contract_case(
+                    capability_id,
+                    component,
+                    runtime_root,
+                    staged_component,
+                    index + 1,
+                    case,
+                    dependency_root.as_deref(),
+                )?;
+            }
         }
 
         for (pipeline_index, pipeline_case) in options.pipeline_cases.iter().enumerate() {
@@ -379,6 +392,7 @@ pub fn compose_verified_polyglot_with_dependencies(
                 "languages": languages,
                 "components": evidence,
                 "reviewed_dependency_closures": dependency_evidence,
+                "dependency_graph": dependency_graph,
             }))?,
         )?;
 
@@ -2401,7 +2415,7 @@ fn execute_component_in_mode_with_dependencies(
     let image_id = &component.runtime_image_id;
     let entrypoint = component.entrypoint.to_string_lossy().replace('\\', "/");
     let script = if let Some(root) = dependency_root {
-        crate::polyglot_dependencies::validate_prepared(root, component.language)?;
+        crate::polyglot_dependencies::validate_prepared(root, component.language, runtime_root)?;
         crate::polyglot_dependencies::dependency_runtime_script(
             component.language,
             runtime_script(component.language),

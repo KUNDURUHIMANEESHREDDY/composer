@@ -422,8 +422,20 @@ def cargo_resolve(req, cache, root, env):
         require(archive.is_file() and not archive.is_symlink()
                 and digest(archive) == node["checksum"],
                 f"missing or mismatched Cargo archive: {name} {version}")
+        lower = name.lower()
+        index_path = (Path(str(len(lower))) / lower if len(lower) <= 2 else
+                      Path("3") / lower[0] / lower if len(lower) == 3 else
+                      Path(lower[:2]) / lower[2:4] / lower)
+        index = cache / "index" / index_path
+        require(index.is_file() and not index.is_symlink() and index.stat().st_size <= LIMIT,
+                "invalid Cargo index file")
+        records = [json.loads(line) for line in index.read_text(encoding="utf-8").splitlines() if line]
+        matches = [r for r in records if r.get("name") == name and r.get("vers") == version
+                   and r.get("cksum") == node["checksum"]]
+        require(len(matches) == 1, "Cargo selected index record missing or ambiguous")
         packages.append({"name": name, "version": version, "sha256": node["checksum"],
-                         "source": node["source"], "dependencies": node.get("dependencies", [])})
+                         "source": node["source"], "dependencies": node.get("dependencies", []),
+                         "index_record": matches[0]})
     require(all(any(p["name"] == n for p in packages) for n in req),
             "Cargo lock omitted a requested dependency")
     return packages, {"cargo_lock": lock_text, "cargo_lock_sha256":

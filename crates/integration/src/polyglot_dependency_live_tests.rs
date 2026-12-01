@@ -295,3 +295,130 @@ func main() {
         "untouched"
     );
 }
+
+#[test]
+#[ignore = "requires approved local Cargo registry and exact Rust runtime image"]
+fn live_cargo_dependency_contract() {
+    let scratch =
+        Scratch(std::env::temp_dir().join(format!("composer-live-cargo-{}", uuid::Uuid::new_v4())));
+    let root = &scratch.0;
+    let source = root.join("source");
+    let target = root.join("target");
+    fs::create_dir_all(source.join("src")).unwrap();
+    fs::create_dir_all(&target).unwrap();
+    fs::write(target.join("README.md"), "untouched").unwrap();
+    fs::write(source.join("LICENSE-MIT"), "MIT License\n").unwrap();
+    fs::write(source.join("Cargo.toml"), "[package]\nname = \"composer-cargo-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\nitoa = \"=1.0.18\"\n").unwrap();
+    fs::write(
+        source.join("src/main.rs"),
+        r#"use std::io::{self, Read};
+fn main() {
+    let mut input = String::new();
+    io::stdin().read_to_string(&mut input).unwrap();
+    let value: i64 = input.trim().parse().unwrap();
+    let mut buffer = itoa::Buffer::new();
+    println!("{}", buffer.format(value * 2));
+}
+"#,
+    )
+    .unwrap();
+    let graph = analyze_repository(&source).unwrap();
+    let seed = graph
+        .symbols
+        .iter()
+        .find(|s| s.name == "main")
+        .unwrap()
+        .id
+        .clone();
+    let capsule = root.join("capsule");
+    create_feature_capsule(
+        &graph,
+        &CapsuleOptions {
+            capability_id: "cargo-fixture".into(),
+            description: "real cached itoa contract".into(),
+            seed_symbol_ids: vec![seed],
+            output_dir: capsule.clone(),
+        },
+    )
+    .unwrap();
+    let component = PolyglotComponent {
+        capsule_root: capsule,
+        language: SourceLanguage::Rust,
+        entrypoint: "Cargo.toml".into(),
+        runtime_image_id: std::env::var("COMPOSER_RUST_IMAGE_ID").unwrap(),
+        contract_cases: vec![PolyglotContractCase {
+            input: json!(21),
+            expected_output: json!(42),
+        }],
+    };
+    let py_source = root.join("python");
+    fs::create_dir(&py_source).unwrap();
+    fs::write(py_source.join("LICENSE-MIT"), "MIT License\n").unwrap();
+    fs::write(py_source.join("main.py"), "import json,sys\ndef transform(x):\n    return x+1\nprint(json.dumps(transform(json.load(sys.stdin))))\n").unwrap();
+    let graph = analyze_repository(&py_source).unwrap();
+    let seed = graph
+        .symbols
+        .iter()
+        .find(|s| s.name == "transform")
+        .unwrap()
+        .id
+        .clone();
+    let capsule = root.join("py-capsule");
+    create_feature_capsule(
+        &graph,
+        &CapsuleOptions {
+            capability_id: "python-step".into(),
+            description: "independent python step".into(),
+            seed_symbol_ids: vec![seed],
+            output_dir: capsule.clone(),
+        },
+    )
+    .unwrap();
+    let py = PolyglotComponent {
+        capsule_root: capsule,
+        language: SourceLanguage::Python,
+        entrypoint: "main.py".into(),
+        runtime_image_id: std::env::var("COMPOSER_PYTHON_IMAGE_ID").unwrap(),
+        contract_cases: vec![PolyglotContractCase {
+            input: json!(10),
+            expected_output: json!(11),
+        }],
+    };
+    let options = PolyglotOptions {
+        components: vec![component, py],
+        pipeline_cases: vec![PolyglotPipelineCase {
+            input: json!(-7),
+            expected_output: json!(-13),
+        }],
+        target_root: target.clone(),
+        output_root: root.join("published"),
+        license_reviewed: true,
+    };
+    let req = PolyglotDependencyRequest {
+        component_index: 0,
+        ecosystem: "cargo".into(),
+        requirements: BTreeMap::from([("itoa".into(), "=1.0.18".into())]),
+        cache: PathBuf::from(std::env::var_os("COMPOSER_CARGO_LOCAL_REGISTRY").unwrap()),
+        reviewed_local_cache: true,
+    };
+    let result = compose_verified_polyglot_with_dependencies(&options, &[req.clone()]).unwrap();
+    let report: serde_json::Value =
+        serde_json::from_slice(&fs::read(result.evidence_path).unwrap()).unwrap();
+    assert_eq!(
+        report["dependency_graph"]["nodes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(result.pipeline_cases_passed, 1);
+    let mut bad = options.clone();
+    bad.output_root = root.join("rejected");
+    bad.pipeline_cases[0].expected_output = json!(0);
+    assert!(compose_verified_polyglot_with_dependencies(&bad, &[req]).is_err());
+    assert!(!bad.output_root.exists());
+    assert_eq!(
+        fs::read_to_string(target.join("README.md")).unwrap(),
+        "untouched"
+    );
+}

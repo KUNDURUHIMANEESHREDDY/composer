@@ -15,6 +15,8 @@ const MAX_FILE: u64 = 32 * 1024 * 1024;
 const MAX_TOTAL: u64 = 64 * 1024 * 1024;
 const MAX_PACKAGES: usize = 128;
 
+#[path = "polyglot_cargo.rs"]
+mod cargo_archives;
 #[path = "polyglot_module_archives.rs"]
 mod module_archives;
 
@@ -34,7 +36,8 @@ fn invalid(message: &str) -> PolyglotError {
 fn compatible(ecosystem: &str, language: SourceLanguage) -> bool {
     matches!(
         (ecosystem, language),
-        ("python", SourceLanguage::Python)
+        ("cargo", SourceLanguage::Rust)
+            | ("python", SourceLanguage::Python)
             | ("cpp", SourceLanguage::C | SourceLanguage::Cpp)
             | (
                 "npm",
@@ -56,6 +59,7 @@ pub(crate) fn validate_requests(
         if !seen.insert(request.component_index)
             || !request.reviewed_local_cache
             || !compatible(&request.ecosystem, component.language)
+            || (request.ecosystem == "cargo" && component.entrypoint != Path::new("Cargo.toml"))
             || (request.ecosystem == "go"
                 && component.entrypoint.extension().and_then(|x| x.to_str()) != Some("go"))
         {
@@ -218,6 +222,7 @@ fn pc_metadata(report: &serde_json::Value) -> Result<BTreeMap<String, Vec<u8>>, 
 pub(crate) fn prepare(
     request: &PolyglotDependencyRequest,
     root: &Path,
+    runtime_root: &Path,
 ) -> Result<serde_json::Value, PolyglotError> {
     let report = resolve_native_dependencies(
         &request.ecosystem,
@@ -227,7 +232,10 @@ pub(crate) fn prepare(
     )
     .map_err(|e| invalid(&format!("native dependency resolution refused: {e}")))?;
     fs::create_dir(root)?;
-    if request.ecosystem == "python" {
+    if request.ecosystem == "cargo" {
+        cargo_archives::stage(&report, &request.cache, root)?;
+        cargo_archives::validate_manifest(&runtime_root.join("Cargo.toml"), &report, root, true)?;
+    } else if request.ecosystem == "python" {
         let (lock, wheels) = lock_python(&report)?;
         let directory = root.join("wheels");
         fs::create_dir(&directory)?;
@@ -260,17 +268,20 @@ pub(crate) fn prepare(
     validate_prepared(
         root,
         match request.ecosystem.as_str() {
+            "cargo" => SourceLanguage::Rust,
             "python" => SourceLanguage::Python,
             "npm" => SourceLanguage::JavaScript,
             "go" => SourceLanguage::Go,
             _ => SourceLanguage::C,
         },
+        runtime_root,
     )?;
     Ok(report)
 }
 pub(crate) fn validate_prepared(
     root: &Path,
     language: SourceLanguage,
+    runtime_root: &Path,
 ) -> Result<(), PolyglotError> {
     let meta = fs::symlink_metadata(root)?;
     if !meta.is_dir() || meta.file_type().is_symlink() {
@@ -283,7 +294,10 @@ pub(crate) fn validate_prepared(
     {
         return Err(invalid("dependency report/runtime mismatch"));
     }
-    if language == SourceLanguage::Python {
+    if language == SourceLanguage::Rust {
+        cargo_archives::validate(&report, root)?;
+        cargo_archives::validate_manifest(&runtime_root.join("Cargo.toml"), &report, root, false)?;
+    } else if language == SourceLanguage::Python {
         let (lock, wheels) = lock_python(&report)?;
         if regular(&root.join("requirements.lock"), 1024 * 1024)? != lock.as_bytes() {
             return Err(invalid("Python lock differs from resolved closure"));
@@ -323,6 +337,7 @@ pub(crate) fn dependency_runtime_script(
     base: &str,
 ) -> Result<String, PolyglotError> {
     match language {
+        SourceLanguage::Rust => Ok(cargo_archives::runtime_script()),
         SourceLanguage::Python => Ok(format!(
             "set -eu; python3 -I -m pip --isolated install --no-index --only-binary=:all: --ignore-installed --no-cache-dir --require-hashes --find-links /deps/wheels --target /tmp/dependencies -r /deps/requirements.lock > /case/dependencies.log 2>&1; export PYTHONPATH=/tmp/dependencies; {base}"
         )),
@@ -349,10 +364,103 @@ pub(crate) fn dependency_runtime_script(
     }
 }
 
+/// A component-scoped closure graph, not a claim that all native edge
+/// expressions have been normalized into selected-version package edges.
+pub(crate) fn closure_graph(
+    components: &[String],
+    closures: &[serde_json::Value],
+) -> Result<serde_json::Value, PolyglotError> {
+    let mut nodes = Vec::new();
+    let mut edges = Vec::new();
+    for (i, name) in components.iter().enumerate() {
+        nodes.push(serde_json::json!({"id": format!("component:{i}"), "kind":"component", "capability_id":name}));
+        if i > 0 {
+            edges.push(serde_json::json!({"from":format!("component:{}",i-1),"to":format!("component:{i}"),"kind":"pipeline_order"}));
+        }
+    }
+    let mut seen = BTreeSet::new();
+    let mut variants: BTreeMap<(&str, &str), BTreeMap<usize, BTreeSet<&str>>> = BTreeMap::new();
+    for closure in closures {
+        let i = closure["component_index"]
+            .as_u64()
+            .and_then(|v| usize::try_from(v).ok())
+            .filter(|i| *i < components.len() && seen.insert(*i))
+            .ok_or_else(|| invalid("invalid closure graph component identity"))?;
+        let report = &closure["resolution"];
+        let ecosystem = field(report, "ecosystem")?;
+        for (j, row) in rows(report)?.iter().enumerate() {
+            let id = format!("package:{i}:{j}");
+            let name = if ecosystem == "npm" {
+                field(row, "path")?
+            } else {
+                field(row, "name")?
+            };
+            let version = field(row, "version")?;
+            variants
+                .entry((ecosystem, name))
+                .or_default()
+                .entry(i)
+                .or_default()
+                .insert(version);
+            nodes.push(
+                serde_json::json!({"id": id, "kind":"package", "ecosystem": ecosystem,
+                "identity":name,"version":version, "native_package_evidence":row}),
+            );
+            edges.push(serde_json::json!({"from":format!("component:{i}"),"to":id,"kind":"resolved_closure_member"}));
+        }
+    }
+    let isolated_version_variants = variants
+        .into_iter()
+        .filter_map(|((ecosystem, identity), scopes)| {
+            let distinct = scopes.values().flatten().collect::<BTreeSet<_>>();
+            if scopes.len() < 2 || distinct.len() < 2 {
+                return None;
+            }
+            Some(
+                serde_json::json!({"ecosystem":ecosystem,"identity":identity,
+            "component_versions":scopes,"policy":"separate_component_runtime_closures"}),
+            )
+        })
+        .collect::<Vec<_>>();
+    Ok(
+        serde_json::json!({"schema_version":1,"nodes":nodes,"edges":edges,
+        "isolated_version_variants":isolated_version_variants,"package_edges_normalized":false,"component_scope_preserved":true}),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn closure_graph_keeps_five_ecosystems_and_conflicting_scopes_distinct() {
+        let names = (0..6).map(|i| format!("c{i}")).collect::<Vec<_>>();
+        let closures = ["cargo", "python", "npm", "go", "cpp", "cargo"]
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                let row = if *e == "npm" {
+                    json!({"path":"node_modules/demo","version":"1.0.0"})
+                } else {
+                    json!({"name":"demo","version":if i==5 {"2.0.0"} else {"1.0.0"}})
+                };
+                json!({"component_index":i,"resolution":{"ecosystem":e,"packages":[row]}})
+            })
+            .collect::<Vec<_>>();
+        let graph = closure_graph(&names, &closures).unwrap();
+        assert_eq!(graph["nodes"].as_array().unwrap().len(), 12);
+        assert_eq!(graph["edges"].as_array().unwrap().len(), 11);
+        assert_eq!(
+            graph["isolated_version_variants"].as_array().unwrap().len(),
+            1
+        );
+        assert_eq!(graph["isolated_version_variants"][0]["ecosystem"], "cargo");
+        assert_eq!(graph["package_edges_normalized"], false);
+        let mut invalid = closures.clone();
+        invalid.push(closures[0].clone());
+        assert!(closure_graph(&names, &invalid).is_err());
+    }
     #[test]
     fn dependency_lock_rejects_untrusted_wheel_paths_and_hashes() {
         let row = |wheel: &str, sha: String| json!({"packages":[{"name":"sample","version":"1.0.0","wheel":wheel,"sha256":sha}]});
