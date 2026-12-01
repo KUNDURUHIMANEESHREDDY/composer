@@ -1208,8 +1208,7 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
                 context.as_ref(),
                 discover_public,
                 execute,
-                &SchedulerOptions::default(),
-                engineering_memory.as_deref(),
+                (&SchedulerOptions::default(), engineering_memory.as_deref()),
             )?;
             let bytes = serde_json::to_vec_pretty(&result)?;
             if bytes.len() > 16 * 1024 * 1024 {

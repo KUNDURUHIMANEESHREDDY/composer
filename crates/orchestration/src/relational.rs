@@ -197,7 +197,7 @@ fn draft_relational_application_with_dialect(
     let mut files = BTreeMap::new();
     let server = format!(
         "{}\nCONFIG = json.loads({})\nif __name__ == '__main__':\n    main()\n",
-        format!(
+        format_args!(
             "{}\n{}",
             include_str!("relational_runtime.py"),
             if postgres {

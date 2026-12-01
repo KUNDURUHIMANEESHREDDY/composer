@@ -64,10 +64,10 @@ fn glue_schema(input: &Value) -> Value {
     let mut alternatives = Vec::new();
     if let Some(apis) = contract["apis"].as_array() {
         for api in apis.iter().take(32) {
-            if let (Some(name), Some(args)) = (api["name"].as_str(), api["args"].as_array()) {
-                if args.len() <= 8 {
-                    alternatives.push(json!({"type":"object","additionalProperties":false,"required":["kind","api","args"],"properties":{"kind":{"const":"call"},"api":{"const":name},"args":{"type":"array","minItems":args.len(),"maxItems":args.len(),"items":step_ref}}}));
-                }
+            if let (Some(name), Some(args)) = (api["name"].as_str(), api["args"].as_array())
+                && args.len() <= 8
+            {
+                alternatives.push(json!({"type":"object","additionalProperties":false,"required":["kind","api","args"],"properties":{"kind":{"const":"call"},"api":{"const":name},"args":{"type":"array","minItems":args.len(),"maxItems":args.len(),"items":step_ref}}}));
             }
         }
     }
@@ -289,14 +289,13 @@ impl CompositionModel for HttpCompositionModel {
                 || system == crate::semantic_inference::SYSTEM
                 || system == crate::unified_construction::SELECT_STAGE
                 || system == crate::http_pipeline::SELECT_ROUTE)
+            && let Some(candidates) = input["input"]["candidates"].as_array()
         {
-            if let Some(candidates) = input["input"]["candidates"].as_array() {
-                let ids = candidates
-                    .iter()
-                    .filter_map(|c| c["candidate_id"].as_str())
-                    .collect::<Vec<_>>();
-                body["format"]["properties"]["candidate_id"]["anyOf"][0]["enum"] = json!(ids);
-            }
+            let ids = candidates
+                .iter()
+                .filter_map(|c| c["candidate_id"].as_str())
+                .collect::<Vec<_>>();
+            body["format"]["properties"]["candidate_id"]["anyOf"][0]["enum"] = json!(ids);
         }
         if matches!(self.provider, ModelProvider::Ollama)
             && system == crate::application_layout::COMPONENT_SYSTEM
@@ -798,10 +797,10 @@ pub(crate) fn explicit_dependency_edges(
         if words.is_empty() {
             return Ok(None);
         }
-        let mut matches = intent.capabilities.iter().filter_map(|c| {
+        let mut matches = intent.capabilities.iter().filter(|c| {
             let id_words = tokens(&c.id);
             let count = id_words.intersection(&words).count();
-            (count == words.len()).then_some(c)
+            count == words.len()
         });
         let first = matches.next();
         if matches.next().is_some() {
@@ -976,7 +975,7 @@ pub(crate) fn check_named_capability_coverage(
         if !covered.contains(c.id.as_str())
             && c.id
                 .split('-')
-                .last()
+                .next_back()
                 .is_some_and(|w| matches!(w, "app" | "application"))
         {
             return Err(format!(
@@ -1263,9 +1262,9 @@ pub fn compose_inferred_assisted(
     context: Option<&crate::BindingContext>,
     discover_public: bool,
     execute: bool,
-    options: &SchedulerOptions,
-    memory_dir: Option<&std::path::Path>,
+    runtime: (&SchedulerOptions, Option<&std::path::Path>),
 ) -> Result<AssistedComposition, String> {
+    let (options, memory_dir) = runtime;
     let (architecture, intent, waves) = infer_intent_architecture(model, requirement)?;
     let mut candidates = catalog.to_vec();
     if let Some(context) = context {
@@ -1280,10 +1279,8 @@ pub fn compose_inferred_assisted(
         architecture,
         Some((intent, waves)),
         &candidates,
-        execute,
-        options,
-        memory_dir,
-        true,
+        (execute, options),
+        (memory_dir, true),
     )
 }
 
@@ -1700,10 +1697,8 @@ pub fn compose_assisted(
         architecture,
         None,
         catalog,
-        execute,
-        options,
-        None,
-        false,
+        (execute, options),
+        (None, false),
     )
 }
 
@@ -1726,10 +1721,8 @@ pub fn compose_imported_assisted(
         imported.architecture,
         Some((imported.intent, imported.capability_waves)),
         catalog,
-        execute,
-        options,
-        None,
-        false,
+        (execute, options),
+        (None, false),
     )
 }
 
@@ -1850,11 +1843,11 @@ fn compose_assisted_plan(
     architecture: ArchitecturePlan,
     imported_intent: Option<(IntentProposal, Vec<Vec<String>>)>,
     catalog: &[BindingCandidate],
-    execute: bool,
-    options: &SchedulerOptions,
-    memory_dir: Option<&std::path::Path>,
-    model_glue: bool,
+    runtime: (bool, &SchedulerOptions),
+    refinement: (Option<&std::path::Path>, bool),
 ) -> Result<AssistedComposition, String> {
+    let (execute, options) = runtime;
+    let (memory_dir, model_glue) = refinement;
     if catalog.len() > MAX_BINDING_RULES {
         return Err("candidate limit exceeded".into());
     }
@@ -2076,8 +2069,7 @@ mod tests {
             None,
             true,
             false,
-            &SchedulerOptions::default(),
-            None,
+            (&SchedulerOptions::default(), None),
         )
         .unwrap();
         assert_eq!(result.bindings.rules.len(), 2);
@@ -2583,8 +2575,7 @@ mod tests {
             None,
             true,
             false,
-            &SchedulerOptions::default(),
-            None,
+            (&SchedulerOptions::default(), None),
         )
         .unwrap();
         assert_eq!(planner.0.get(), 2);

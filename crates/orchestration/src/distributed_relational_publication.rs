@@ -192,7 +192,7 @@ pub(crate) mod tests {
         let root =
             std::env::temp_dir().join(format!("composer-distributed-gate-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
-        let result = (|| {
+        {
             let mut bad = fixture(&image);
             bad.participants[0]
                 .expected_rows
@@ -211,8 +211,7 @@ pub(crate) mod tests {
                 root.join("distributed-relational/composer-distributed-evidence.json")
                     .is_file()
             );
-        })();
+        };
         fs::remove_dir_all(root).unwrap();
-        result
     }
 }

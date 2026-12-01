@@ -137,6 +137,7 @@ pub fn infer_batch_plan(
 // Query recovery is bounded and advisory. Try the exact query first,
 // then remove leading language noise and shorten the remaining prefix.
 // Every accepted query still needs fresh discovery and reviewed contracts.
+#[cfg(test)]
 fn discovery_queries(query: &str, identifier_guard: bool) -> Vec<String> {
     let mut out = vec![query.to_owned()];
     if identifier_guard {

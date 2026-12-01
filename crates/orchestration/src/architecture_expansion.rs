@@ -28,6 +28,8 @@ struct EdgeSet {
     depends_on: Vec<String>,
 }
 
+type ExpansionResult = (ArchitecturePlan, BTreeMap<String, String>, Value);
+
 pub(crate) fn propose(
     provider: &dyn CompositionModel,
     plan: &ArchitecturePlan,
@@ -35,7 +37,7 @@ pub(crate) fn propose(
     assignments: &BTreeMap<String, String>,
     event: &Value,
     seen: &mut BTreeSet<BTreeMap<String, Vec<String>>>,
-) -> Result<Option<(ArchitecturePlan, BTreeMap<String, String>, Value)>, String> {
+) -> Result<Option<ExpansionResult>, String> {
     plan.validate().map_err(|e| e.to_string())?;
     let original = products(plan);
     if !(2..8).contains(&original.len()) || assignments.len() != original.len() {

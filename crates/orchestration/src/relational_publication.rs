@@ -172,7 +172,7 @@ fn run_verifier(
         .stdin
         .take()
         .ok_or("missing verifier stdin")?
-        .write_all(&payload);
+        .write_all(payload);
     if let Err(e) = write {
         let _ = proc.kill();
         let _ = proc.wait();
@@ -302,7 +302,7 @@ pub(crate) mod tests {
         let root =
             std::env::temp_dir().join(format!("composer-relational-gate-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
-        let result = (|| {
+        {
             let mut c = fixture();
             c.acceptance["cases"][1]["response"]["label"] = json!("wrong");
             assert!(stage_verified_relational(&root, &c).is_err());
@@ -313,8 +313,7 @@ pub(crate) mod tests {
                 root.join("relational-application/composer-relational-evidence.json")
                     .is_file()
             );
-        })();
+        };
         fs::remove_dir_all(root).unwrap();
-        result
     }
 }

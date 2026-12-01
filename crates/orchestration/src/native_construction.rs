@@ -234,7 +234,7 @@ mod tests {
         let mut bad = contract.acceptance.clone();
         bad["cases"][1]["response"]["label"] = json!("wrong");
         let dest = root.join("result");
-        let result = (|| {
+        {
             assert!(
                 construct_verified_relational(&Mock, "Build a notes CRUD application", &bad, &dest)
                     .is_err()
@@ -262,9 +262,8 @@ mod tests {
                 )
                 .is_err()
             );
-        })();
+        };
         fs::remove_dir_all(root).unwrap();
-        result
     }
 }
 
@@ -290,7 +289,7 @@ mod scalar_tests {
         let root =
             std::env::temp_dir().join(format!("composer-native-scalar-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
-        let result = (|| {
+        {
             let initial = json!({"units":2});
             let oracle = json!({"cases":[
                 {"path":"/api/read_units","request":{},"status":200,"response":{"units":2,"result":2}},
@@ -315,8 +314,7 @@ mod scalar_tests {
             assert!(
                 construct_verified_fullstack(&ScalarModel, req, &initial, &oracle, &dest).is_err()
             );
-        })();
+        };
         fs::remove_dir_all(root).unwrap();
-        result
     }
 }

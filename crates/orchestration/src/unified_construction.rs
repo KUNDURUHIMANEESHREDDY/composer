@@ -93,10 +93,10 @@ fn validate_catalog(catalog: &[StageCandidate]) -> Result<(), String> {
         {
             return Err("invalid or duplicate reviewed stage candidate".into());
         }
-        if let UnifiedBuild::ReviewedUpstream { construction } = &c.build {
-            if !construction.license_reviewed {
-                return Err("unreviewed upstream candidate".into());
-            }
+        if let UnifiedBuild::ReviewedUpstream { construction } = &c.build
+            && !construction.license_reviewed
+        {
+            return Err("unreviewed upstream candidate".into());
         }
     }
     Ok(())
@@ -257,10 +257,10 @@ fn stage_order(plan: &ArchitecturePlan, stages: &[UnifiedStage]) -> Result<Vec<u
         {
             return Err("unknown, duplicate or invalid construction stage".into());
         }
-        if let UnifiedBuild::ReviewedUpstream { construction } = &s.build {
-            if !construction.license_reviewed {
-                return Err("reviewed inventory required".into());
-            }
+        if let UnifiedBuild::ReviewedUpstream { construction } = &s.build
+            && !construction.license_reviewed
+        {
+            return Err("reviewed inventory required".into());
         }
     }
     // Validate all handoffs before any stage executes.
@@ -545,8 +545,7 @@ pub fn construct_verified_auto(
         destination,
         None,
         0,
-        false,
-        false,
+        (false, false),
     )
 }
 
@@ -566,8 +565,7 @@ pub fn construct_verified_http(
         destination,
         Some(oracle),
         0,
-        false,
-        false,
+        (false, false),
     )
 }
 /// Repair only reviewed catalog proposals, with an immutable end-to-end oracle.
@@ -589,8 +587,7 @@ pub fn construct_verified_repair(
         destination,
         Some(oracle),
         limit,
-        false,
-        false,
+        (false, false),
     )
 }
 pub fn construct_verified_restructure(
@@ -611,8 +608,7 @@ pub fn construct_verified_restructure(
         destination,
         Some(oracle),
         limit,
-        true,
-        false,
+        (true, false),
     )
 }
 /// Expand missing internal capabilities only using unused reviewed HTTP stages.
@@ -634,8 +630,7 @@ pub fn construct_verified_expand(
         destination,
         Some(oracle),
         limit,
-        true,
-        true,
+        (true, true),
     )
 }
 fn construct_auto(
@@ -645,9 +640,9 @@ fn construct_auto(
     destination: &Path,
     http: Option<&Value>,
     repair_limit: usize,
-    restructure: bool,
-    expand: bool,
+    repair_mode: (bool, bool),
 ) -> Result<Value, String> {
+    let (restructure, expand) = repair_mode;
     validate_catalog(catalog)?;
     let mut acceptance = json!({"catalog":catalog.iter().map(|c|json!({"candidate_id":c.id,"acceptance":c.acceptance})).collect::<Vec<_>>()});
     if let Some(oracle) = http {
@@ -977,10 +972,18 @@ mod tests {
         };
         let proof = json!({"transport":{"independent_records_verified":true,"observed_records":[{"count":7}],"transport_sha256":"fixture"}});
         let mut proofs = BTreeMap::from([("inferred-source".into(), proof)]);
-        let (state, ev) = resolve_state(&json!({"units":0}), &[link.clone()], &proofs).unwrap();
+        let (state, ev) =
+            resolve_state(&json!({"units":0}), std::slice::from_ref(&link), &proofs).unwrap();
         assert_eq!(state, json!({"units":7}));
         assert_eq!(ev[0]["observed_value"], 7);
-        assert!(resolve_state(&json!({"units":false}), &[link.clone()], &proofs).is_err());
+        assert!(
+            resolve_state(
+                &json!({"units":false}),
+                std::slice::from_ref(&link),
+                &proofs
+            )
+            .is_err()
+        );
         proofs.get_mut("inferred-source").unwrap()["transport"]["independent_records_verified"] =
             json!(false);
         assert!(resolve_state(&json!({"units":0}), &[link], &proofs).is_err());

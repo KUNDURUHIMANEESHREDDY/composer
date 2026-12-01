@@ -206,10 +206,9 @@ fn graph_order(plan: &ArchitecturePlan, stages: &[UnifiedStage]) -> Result<Vec<N
     }
     Ok(out)
 }
-fn predecessor_fields(
-    node: &Node,
-    steps: &[Step],
-) -> Result<(Vec<DescribedField>, BTreeMap<String, (String, String)>), String> {
+type PredecessorFields = (Vec<DescribedField>, BTreeMap<String, (String, String)>);
+
+fn predecessor_fields(node: &Node, steps: &[Step]) -> Result<PredecessorFields, String> {
     let mut fields = Vec::new();
     let mut origins = BTreeMap::new();
     for (i, id) in node.dependencies.iter().enumerate() {

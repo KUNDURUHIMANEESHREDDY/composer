@@ -135,9 +135,14 @@ fn run_semantic_pipeline(model: Option<&dyn crate::CompositionModel>) {
     };
     let execute = |options: &PolyglotOptions| {
         if let Some(model) = model {
-            compose_inferred_semantic_polyglot(model, options, &[inferred_edge.clone()], &python)
+            compose_inferred_semantic_polyglot(
+                model,
+                options,
+                std::slice::from_ref(&inferred_edge),
+                &python,
+            )
         } else {
-            compose_semantic_polyglot(options, &[edge.clone()], &python)
+            compose_semantic_polyglot(options, std::slice::from_ref(&edge), &python)
         }
     };
     let evidence = execute(&options).unwrap();

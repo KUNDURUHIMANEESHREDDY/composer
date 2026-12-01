@@ -170,16 +170,16 @@ impl CompositionModel for RepairModel<'_> {
                 }
                 request["construction_repair"] = guidance;
             }
-            if let Some(blocked) = s.blocked.get(&key) {
-                if let Some(candidates) = request["input"]["candidates"].as_array_mut() {
-                    candidates.retain(|c| {
-                        c["candidate_id"]
-                            .as_str()
-                            .is_none_or(|id| !blocked.contains(id))
-                    });
-                    if candidates.is_empty() {
-                        return Err("repair exhausted eligible reviewed candidates".into());
-                    }
+            if let Some(blocked) = s.blocked.get(&key)
+                && let Some(candidates) = request["input"]["candidates"].as_array_mut()
+            {
+                candidates.retain(|c| {
+                    c["candidate_id"]
+                        .as_str()
+                        .is_none_or(|id| !blocked.contains(id))
+                });
+                if candidates.is_empty() {
+                    return Err("repair exhausted eligible reviewed candidates".into());
                 }
             }
             // Reuse proposals outside the repair focus only for identical
@@ -209,28 +209,28 @@ impl CompositionModel for RepairModel<'_> {
             Some(reply) => reply,
             None => self.inner.complete(system, &request)?,
         };
-        if reply.len() <= 65536 {
-            if let Ok(proposal) = serde_json::from_str::<Value>(&reply) {
-                if alternatives > 0
-                    && proposal["candidate_id"].as_str().is_some_and(|id| {
-                        !request["input"]["candidates"]
-                            .as_array()
-                            .is_some_and(|a| a.iter().any(|c| c["candidate_id"] == id))
-                    })
-                {
-                    // The original caller's validator saw a larger catalog.
-                    // Return an invalid response instead of allowing a blocked ID.
-                    return Ok("null".into());
-                }
-                let mut s = self.state.borrow_mut();
-                s.trace.retain(|d| d.key != key);
-                s.trace.push(Decision {
-                    key,
-                    scope,
-                    proposal,
-                    alternatives,
-                });
+        if reply.len() <= 65536
+            && let Ok(proposal) = serde_json::from_str::<Value>(&reply)
+        {
+            if alternatives > 0
+                && proposal["candidate_id"].as_str().is_some_and(|id| {
+                    !request["input"]["candidates"]
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|c| c["candidate_id"] == id))
+                })
+            {
+                // The original caller's validator saw a larger catalog.
+                // Return an invalid response instead of allowing a blocked ID.
+                return Ok("null".into());
             }
+            let mut s = self.state.borrow_mut();
+            s.trace.retain(|d| d.key != key);
+            s.trace.push(Decision {
+                key,
+                scope,
+                proposal,
+                alternatives,
+            });
         }
         Ok(reply)
     }
