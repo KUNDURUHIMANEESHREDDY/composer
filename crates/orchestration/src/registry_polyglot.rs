@@ -18,7 +18,7 @@ use std::{
     process::Command,
 };
 
-pub(crate) const SYSTEM: &str = "Infer an ordered pipeline of two to five Python, JavaScript, Go, Rust, C or C++ components from the requirement. Preserve explicitly requested language and order. Return JSON stages, each with name, language (python, javascript, go, rust, c, cpp), purpose, and package_candidates (one to three likely real package names: PyPI/npm/crates.io names, lower-case github.com Go module paths, or C/C++ pkg-config names; no URLs). Use only required stages, no code, versions, tests, paths, approval or execution claims. Return uncertainties as an empty array when the requirement is clear; otherwise explain missing facts. Package suggestions are advisory and will be looked up in the real registry. If discovery_feedback is present, preserve the original task and propose different real packages for the exhausted capability; do not repeat an unavailable candidate.";
+pub(crate) const SYSTEM: &str = "Infer an ordered pipeline of two to five Python, JavaScript, Go, Rust, C or C++ components from the requirement. Preserve explicitly requested language and order. Return JSON stages, each with name (ASCII identifier starting with a letter, letters/digits/underscores only, e.g. text_transform), language (python, javascript, go, rust, c, cpp), purpose, and package_candidates (one to three distinct exact published package names: lowercase PyPI/npm/crates.io names using letters/digits/hyphens; lower-case github.com/owner/repository Go module paths; or C/C++ pkg-config names). Do not use function names, module-qualified API names, version specifiers, import statements, descriptions, URLs or code in package_candidates. Use only required stages, no code, versions, tests, paths, approval or execution claims. Return uncertainties as an empty array when the requirement is clear; otherwise explain missing facts. Package suggestions are advisory and will be looked up in the real registry. If discovery_feedback is present, preserve the original task and propose different real packages for the exhausted capability; do not repeat an unavailable candidate.";
 
 pub(crate) fn schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["stages","uncertainties"],"properties":{
@@ -303,33 +303,93 @@ fn infer_with_feedback(
     } else {
         json!({"requirement":requirement})
     };
-    retry_json::<Proposal, _>(model, SYSTEM, input, |p| {
-        let mut ids = BTreeSet::new();
-        let mut languages = BTreeSet::new();
-        if !p.uncertainties.is_empty() || !(2..=5).contains(&p.stages.len()) {
-            return Err("unresolved or unsupported pipeline".into());
+    retry_json::<Proposal, _>(model, SYSTEM, input, validate_proposal)
+}
+
+// Stage names are advisory labels, not source identifiers chosen by the model
+// for execution. Accept the common hyphenated label spelling, but still require
+// a bounded identifier and check collisions after canonicalization.
+fn validate_proposal(mut p: Proposal) -> Result<Vec<Stage>, String> {
+    if !p.uncertainties.is_empty() {
+        return Err("Resolve uncertainties before proposing the pipeline; do not invent missing requirements".into());
+    }
+    if !(2..=5).contains(&p.stages.len()) {
+        return Err("stages must contain two to five ordered components".into());
+    }
+    let mut ids = BTreeSet::new();
+    let mut languages = BTreeSet::new();
+    for (i, s) in p.stages.iter_mut().enumerate() {
+        s.name = s.name.replace('-', "_");
+        if !identifier(&s.name) {
+            return Err(format!(
+                "stage {}: name must start with an ASCII letter and contain only letters, digits or underscores (maximum 64 characters)",
+                i + 1
+            ));
         }
-        for s in &p.stages {
-            let unique = s.package_candidates.iter().collect::<BTreeSet<_>>();
-            if !identifier(&s.name)
-                || !ids.insert(s.name.to_ascii_lowercase())
-                || !clean(&s.purpose, 512)
-                || ecosystem(&s.language).is_none()
-                || !(1..=3).contains(&s.package_candidates.len())
-                || unique.len() != s.package_candidates.len()
-                || s.package_candidates
-                    .iter()
-                    .any(|n| !ecosystem(&s.language).is_some_and(|(r, _)| valid_name(r, n)))
-            {
-                return Err("invalid stage or package suggestions".into());
+        if !ids.insert(s.name.to_ascii_lowercase()) {
+            return Err(format!(
+                "stage {}: name duplicates another stage; assign a distinct identifier",
+                i + 1
+            ));
+        }
+        if !clean(&s.purpose, 512) {
+            return Err(format!(
+                "stage {}: purpose must be nonempty plain text of at most 512 bytes",
+                i + 1
+            ));
+        }
+        let (registry, _) = ecosystem(&s.language).ok_or_else(|| {
+            format!(
+                "stage {}: language must be python, javascript, go, rust, c or cpp",
+                i + 1
+            )
+        })?;
+        if !(1..=3).contains(&s.package_candidates.len()) {
+            return Err(format!(
+                "stage {}: provide one to three exact published package names",
+                i + 1
+            ));
+        }
+        // PyPI names are case-insensitive and normalize runs of '-', '_' and
+        // '.' to '-'. No equivalent guess is made for npm, Cargo or Go.
+        if registry == "python" {
+            for name in &mut s.package_candidates {
+                let mut canonical = String::new();
+                for ch in name.chars() {
+                    if matches!(ch, '-' | '_' | '.') {
+                        if !canonical.ends_with('-') {
+                            canonical.push('-');
+                        }
+                    } else {
+                        canonical.push(ch.to_ascii_lowercase());
+                    }
+                }
+                *name = canonical;
             }
-            languages.insert(ecosystem(&s.language).unwrap().0);
         }
-        if languages.len() < 2 {
-            return Err("this bounded pipeline requires distinct runtime families".into());
+        let mut names = BTreeSet::new();
+        for (j, name) in s.package_candidates.iter().enumerate() {
+            if !valid_name(registry, name) {
+                let hint = if registry == "go" {
+                    "an exact lower-case github.com/owner/repository module path"
+                } else {
+                    "a lowercase published package name containing only letters, digits and hyphens"
+                };
+                return Err(format!(
+                    "stage {} candidate {}: expected {hint}, not an API, URL or version constraint",
+                    i + 1,
+                    j + 1
+                ));
+            }
         }
-        Ok(p.stages)
-    })
+        // Identical suggestions are redundant, not alternate choices.
+        s.package_candidates.retain(|n| names.insert(n.clone()));
+        languages.insert(registry);
+    }
+    if languages.len() < 2 {
+        return Err("this bounded pipeline requires distinct runtime families".into());
+    }
+    Ok(p.stages)
 }
 
 /// Public metadata discovery only. C/C++ has no universal package registry;
@@ -411,7 +471,7 @@ fn prepare(
             }
             Err(MatchFailure::Exhausted(feedback)) => {
                 failures.push(feedback.clone());
-                previous = Some(feedback);
+                previous = Some(failures.join("\n"));
             }
             Err(MatchFailure::Fatal(error)) => return Err(error),
         }
@@ -684,6 +744,40 @@ mod tests {
             options.pipeline_cases[0].expected_output,
             r.pipeline_cases[0].expected_output
         );
+    }
+
+    #[test]
+    fn proposal_validation_canonicalizes_labels_and_pypi_names_but_not_unsafe_identities() {
+        let proposal = || {
+            serde_json::from_value::<Proposal>(json!({"stages":[
+            {"name":"normalize-label","language":"python","purpose":"normalize labels","package_candidates":["Example_Package","example.package"]},
+            {"name":"classify","language":"javascript","purpose":"classify parity","package_candidates":["is-odd"]}
+        ],"uncertainties":[]})).unwrap()
+        };
+        let normalized = validate_proposal(proposal()).unwrap();
+        assert_eq!(normalized[0].name, "normalize_label");
+        assert_eq!(normalized[0].package_candidates, ["example-package"]);
+        let mut invalid = proposal();
+        invalid.stages[1].package_candidates = vec!["https://registry.npmjs.org/is-odd".into()];
+        assert!(
+            validate_proposal(invalid)
+                .unwrap_err()
+                .contains("stage 2 candidate 1")
+        );
+        let mut invalid = proposal();
+        invalid.stages[0].package_candidates = vec!["../escape".into()];
+        assert!(validate_proposal(invalid).is_err());
+        let mut invalid = proposal();
+        invalid.stages[1].name = "normalize_label".into();
+        assert!(
+            validate_proposal(invalid)
+                .unwrap_err()
+                .contains("duplicates")
+        );
+        let mut invalid = proposal();
+        invalid.stages[1].language = "go".into();
+        invalid.stages[1].package_candidates = vec!["github.com/google/uuid".into()];
+        assert!(validate_proposal(invalid).is_ok());
     }
 
     #[test]
