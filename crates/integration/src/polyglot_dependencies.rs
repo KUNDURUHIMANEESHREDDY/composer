@@ -127,6 +127,17 @@ fn pc_metadata(report: &serde_json::Value) -> Result<BTreeMap<String, Vec<u8>>, 
             files.insert(format!("{name}.{key}"), text.into_bytes());
         }
     }
+    for row in rows(report)? {
+        for key in ["requires", "requires_private"] {
+            for edge in row[key].as_array().ok_or_else(|| invalid("missing dependency edges"))? {
+                let dep = edge.as_str().and_then(|line| line.split_whitespace().next())
+                    .ok_or_else(|| invalid("missing edge package name"))?;
+                if !names.contains(dep) {
+                    return Err(invalid("pkg-config dependency edge is missing its resolved package"));
+                }
+            }
+        }
+    }
     let req = report.get("requirements").and_then(|v| v.as_object())
         .ok_or_else(|| invalid("missing direct native requirements"))?;
     if req.is_empty() || req.keys().any(|name| !names.contains(name)) {
@@ -218,7 +229,7 @@ pub(crate) fn dependency_runtime_script(language: SourceLanguage, base: &str) ->
             // against pkg-config in the actual compile image, then allow only
             // basic compiler include/library arguments. Paths come from the
             // explicitly reviewed immutable image, not application source.
-            let prefix = r#"set -eu; export LC_ALL=C; set -f; while IFS='|' read -r pkg version; do test "$(pkg-config --modversion "$pkg")" = "$version"; pkg-config --print-requires "$pkg" | sort > /tmp/composer-edges; cmp /tmp/composer-edges "/deps/$pkg.requires"; pkg-config --print-requires-private "$pkg" | sort > /tmp/composer-edges; cmp /tmp/composer-edges "/deps/$pkg.requires_private"; done < /deps/packages.txt; direct=$(cat /deps/direct.txt); flags=$(pkg-config --cflags --libs --static $direct); for flag in $flags; do case "$flag" in -I/*|-L/*|-l[a-zA-Z0-9_]*|-pthread) ;; *) echo 'unsupported pkg-config compiler argument' >&2; exit 78;; esac; done; "#;
+            let prefix = r#"set -eu; export LC_ALL=C; set -f; while IFS='|' read -r pkg version; do test "$(pkg-config --modversion "$pkg")" = "$version"; pkg-config --print-requires "$pkg" > /tmp/composer-unsorted; sort /tmp/composer-unsorted > /tmp/composer-edges; cmp /tmp/composer-edges "/deps/$pkg.requires"; pkg-config --print-requires-private "$pkg" > /tmp/composer-unsorted; sort /tmp/composer-unsorted > /tmp/composer-edges; cmp /tmp/composer-edges "/deps/$pkg.requires_private"; done < /deps/packages.txt; direct=$(cat /deps/direct.txt); flags=$(pkg-config --cflags --libs --static $direct); for flag in $flags; do case "$flag" in -I/*|-L/*|-l[a-zA-Z0-9_]*|-pthread) ;; *) echo 'unsupported pkg-config compiler argument' >&2; exit 78;; esac; done; "#;
             let needle = " -o /tmp/component \"$@\"";
             if !base.contains(needle) {
                 return Err(invalid("native compiler script boundary changed"));
@@ -245,6 +256,13 @@ mod tests {
         assert!(lock_python(&row("sample-1.0.0-py3-none-any.whl", "bad".into())).is_err());
     }
     #[test]
+    fn dependency_native_metadata_refuses_incomplete_closure() {
+        let report = json!({"requirements":{"alpha":"= 1.0"},"packages":[
+            {"name":"alpha","version":"1.0","requires":[],"requires_private":["missing >= 2.0"]}
+        ]});
+        assert!(pc_metadata(&report).is_err());
+    }
+    #[test]
     fn dependency_native_metadata_preserves_private_edges() {
         let report = json!({"requirements":{"alpha":">= 1.0"},"packages":[
             {"name":"alpha","version":"1.0","requires":[],"requires_private":["beta >= 2.0"]},
@@ -255,3 +273,7 @@ mod tests {
         assert_eq!(files["direct.txt"], b"alpha\n");
     }
 }
+
+#[cfg(test)]
+#[path = "polyglot_dependency_live_tests.rs"]
+mod live_tests;

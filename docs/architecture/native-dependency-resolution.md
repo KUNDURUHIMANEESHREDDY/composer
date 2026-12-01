@@ -39,3 +39,34 @@ Native acceptance workflow exercises real pip/npm/Go/pkg-config tools and
 requires no skips in the selected cases. C++ package-manager live acceptance
 requires separately provisioned reviewed caches and images. The 30-repository
 Rust behavioral jobs are separate from these resolver tests.
+
+## Dependency-aware polyglot compiler (opt-in)
+
+The CLI accepts `composer-polyglot --spec <options.json> --dependency-spec <requests.json>`.
+The new manual scheduler binding is `verify_polyglot_with_dependencies` with
+options and dependency_requests. Each request has component_index (zero-based),
+ecosystem, requirements, cache, reviewed_local_cache. Model-assisted admission
+refuses this binding. Each request is resolved through the existing resolver;
+Python universal wheels are copied and SHA-256 checked, locked with hashes,
+then installed offline inside the exact runtime container before each contract.
+C/C++ pkg-config locks check package versions and public/private dependency
+edges against metadata in the reviewed runtime image, then link using a bounded
+set of include/library flags. Installed native binary content is trusted via
+image ID, not independently package-hashed. Resolver host and runtime platforms
+may differ; unsupported wheel types, unavailable packages, changed edges and
+missing constraints fail closed. No build occurs on the host.
+
+All component and pipeline cases must still pass before atomic publication.
+Reports are embedded in evidence; cross-group replay deliberately refuses these
+bundles until dependency identity inputs are wired into the replay API. Node,
+Go, Conan and vcpkg are not yet admitted as compile-time dependencies. Real
+Conan/vcpkg planning evidence is tested separately by
+`python tests/test_live_cpp_package_planners.py` with operator-provisioned
+COMPOSER_CONAN_CACHE, COMPOSER_CONAN_IMAGE_ID, COMPOSER_CONAN_LIBPNG_VERSION and
+the analogous COMPOSER_VCPKG_* variables. The real package gate requires
+libpng and its transitive zlib, and rejection of a nonexistent package.
+The ignored Rust test live_dependency_aware_polyglot_real_packages exercises
+requests/idna and zlib with independent contracts and wrong-oracle rollback.
+It requires the existing native resolver environment, COMPOSER_REQUESTS_WHEELHOUSE,
+COMPOSER_ZLIB_PC_CACHE, COMPOSER_ZLIB_VERSION, and exact reviewed Python/GCC
+image IDs. These fixtures have no live result until executed successfully.

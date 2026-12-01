@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use composer_core::{ArchitecturePlan, ArchitectureRepair, DecisionCategory, FailureClass};
-use composer_integration::{GlueOptions, PolyglotOptions, UpstreamRecoveryCandidate};
+use composer_integration::{GlueOptions, PolyglotDependencyRequest, PolyglotOptions, UpstreamRecoveryCandidate};
 use serde::{Deserialize, Serialize};
 
 pub const EXECUTION_SCHEMA_VERSION: u32 = 1;
@@ -32,6 +32,7 @@ pub enum EngineKind {
     WireRust,
     VerifyRust,
     VerifyPolyglot,
+    VerifyPolyglotWithDependencies,
     ComposeGlueSearch,
     ContractDrivenRust,
     ContractBatchRust,
@@ -39,7 +40,7 @@ pub enum EngineKind {
 }
 
 impl EngineKind {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::InspectRepository,
         Self::AnalyzeRepository,
         Self::RecommendFeature,
@@ -53,6 +54,7 @@ impl EngineKind {
         Self::WireRust,
         Self::VerifyRust,
         Self::VerifyPolyglot,
+        Self::VerifyPolyglotWithDependencies,
         Self::ComposeGlueSearch,
         Self::ContractDrivenRust,
         Self::ContractBatchRust,
@@ -73,6 +75,7 @@ impl EngineKind {
             Self::VerifyCapsule
             | Self::VerifyRust
             | Self::VerifyPolyglot
+            | Self::VerifyPolyglotWithDependencies
             | Self::ComposeGlueSearch
             | Self::ContractDrivenRust
             | Self::ContractBatchRust
@@ -99,6 +102,7 @@ impl EngineKind {
             Self::VerifyCapsule => category == DecisionCategory::Verification,
             Self::VerifyRust
             | Self::VerifyPolyglot
+            | Self::VerifyPolyglotWithDependencies
             | Self::ComposeGlueSearch
             | Self::ContractDrivenRust
             | Self::RecoverUpstreamRust => matches!(
@@ -248,6 +252,10 @@ pub enum DecisionBinding {
     VerifyPolyglot {
         options: PolyglotOptions,
     },
+    VerifyPolyglotWithDependencies {
+        options: PolyglotOptions,
+        dependency_requests: Vec<PolyglotDependencyRequest>,
+    },
     ComposeGlueSearch {
         options: GlueOptions,
         max_attempts: usize,
@@ -355,6 +363,7 @@ impl DecisionBinding {
             Self::WireRust { .. } => EngineKind::WireRust,
             Self::VerifyRust { .. } => EngineKind::VerifyRust,
             Self::VerifyPolyglot { .. } => EngineKind::VerifyPolyglot,
+            Self::VerifyPolyglotWithDependencies { .. } => EngineKind::VerifyPolyglotWithDependencies,
             Self::ComposeGlueSearch { .. } => EngineKind::ComposeGlueSearch,
             Self::ContractDrivenRust { .. } => EngineKind::ContractDrivenRust,
             Self::ContractBatchRust { .. } => EngineKind::ContractBatchRust,

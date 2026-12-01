@@ -310,6 +310,20 @@ pub(crate) fn execute_binding_with_model(
                 result,
             )
         }
+        DecisionBinding::VerifyPolyglotWithDependencies { options, dependency_requests } => {
+            if dependency_requests.is_empty() {
+                return Err(EngineFailure::new(FailureClass::Dependency, "dependency-aware verification requires an explicit dependency request"));
+            }
+            let result = composer_integration::compose_verified_polyglot_with_dependencies(options, dependency_requests)
+                .map_err(|error| {
+                    let class = if matches!(error, composer_integration::PolyglotError::OutputMismatch { .. }) {
+                        FailureClass::Contract
+                    } else { FailureClass::Dependency };
+                    EngineFailure::new(class, error)
+                })?;
+            (format!("verified {} dependency-aware cross-language pipeline contracts", result.pipeline_cases_passed),
+                to_value(result, FailureClass::Contract)?)
+        }
         DecisionBinding::VerifyPolyglot { options } => {
             let result = compose_verified_polyglot(options).map_err(|error| {
                 // Only a verifier-observed mismatch permits a reviewed repair.

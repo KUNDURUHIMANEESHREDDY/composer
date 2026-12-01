@@ -186,6 +186,7 @@ pub fn compose_verified_polyglot_with_dependencies(
     requests: &[crate::PolyglotDependencyRequest],
 ) -> Result<PolyglotResult, PolyglotError> {
     use crate::polyglot_dependencies::{prepare, validate_requests};
+    use sha2::{Digest, Sha256};
     validate_options(options)?;
     validate_requests(options, requests)?;
 
@@ -276,7 +277,9 @@ pub fn compose_verified_polyglot_with_dependencies(
                 let report = prepare(request, &root)?;
                 dependency_evidence.push(serde_json::json!({
                     "component_index": component_index, "capability_id": capability_id,
-                    "runtime_image_id": component.runtime_image_id, "resolution": report
+                    "runtime_image_id": component.runtime_image_id,
+                    "resolution_sha256": format!("{:x}", Sha256::digest(serde_json::to_vec(&report)?)),
+                    "resolution": report
                 }));
                 Some(root)
             } else {

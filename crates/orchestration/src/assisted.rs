@@ -642,7 +642,7 @@ fn manifest(rules: Vec<BindingRule>) -> BindingManifest {
 
 fn admit_assisted_binding(binding: &DecisionBinding) -> Result<(), String> {
     match binding {
-        DecisionBinding::ResolveNativeDependencies { .. } =>
+        DecisionBinding::ResolveNativeDependencies { .. } | DecisionBinding::VerifyPolyglotWithDependencies { .. } =>
             Err("native package resolution requires an operator-selected reviewed cache; model cannot authorize it".into()),
         DecisionBinding::WireRust { .. } | DecisionBinding::StageIntegration { .. } =>
             Err("model-assisted execution cannot stage or wire into an existing target".into()),
