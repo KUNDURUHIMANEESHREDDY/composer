@@ -6,6 +6,8 @@ on:
       - 'packaging/Dockerfile.engine*'
       - 'scripts/smoke-composer-engine.sh'
       - 'tests/test_engine_fullstack.py'
+      - 'tests/test_engine_real_model.py'
+      - 'scripts/accept-composer-engine-model.sh'
       - '.github/workflows/engine-image-acceptance.yml'
       - 'apps/**'
       - 'crates/**'
@@ -30,3 +32,5 @@ jobs:
             --security-opt no-new-privileges --memory 1g --cpus 2 --pids-limit 128 \
             --mount "type=bind,source=$PWD/tests/test_engine_fullstack.py,target=/tmp/acceptance.py,readonly" \
             --entrypoint python "$id" /tmp/acceptance.py
+      - name: Real-model bounded construction and atomic publication
+        run: bash scripts/accept-composer-engine-model.sh composer-engine:acceptance
