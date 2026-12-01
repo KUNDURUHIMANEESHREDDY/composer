@@ -106,7 +106,7 @@ mod tests {
             kind: ApiScalar::Integer,
         };
         assert!(
-            compile_json_adapter(&[field.clone()])
+            compile_json_adapter(std::slice::from_ref(&field))
                 .unwrap()
                 .contains("def adapt(value)")
         );

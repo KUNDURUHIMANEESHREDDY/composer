@@ -337,8 +337,7 @@ pub fn compose_verified_polyglot_with_dependencies(
                     )),
                     pipeline_index + 1,
                     &current,
-                    ComponentMode::Stateless,
-                    dependency_root.as_deref(),
+                    (ComponentMode::Stateless, dependency_root.as_deref()),
                 )?;
             }
             if current != pipeline_case.expected_output {
@@ -953,7 +952,7 @@ fn sync_commit_journal(
         .write(true)
         .create_new(true)
         .open(&temp)?;
-    file.write_all(&bytes)?;
+    file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
     fs::rename(&temp, &path)?;
@@ -2236,8 +2235,7 @@ fn run_contract_case(
         &staged_component.join(format!("contract-{case_index}")),
         case_index,
         &case.input,
-        ComponentMode::Stateless,
-        dependency_root,
+        (ComponentMode::Stateless, dependency_root),
     )?;
     if actual != case.expected_output {
         return Err(PolyglotError::OutputMismatch {
@@ -2361,8 +2359,7 @@ fn execute_component_in_mode(
         case_dir,
         case_index,
         input,
-        mode,
-        None,
+        (mode, None),
     )
 }
 
@@ -2373,9 +2370,9 @@ fn execute_component_in_mode_with_dependencies(
     case_dir: &Path,
     case_index: usize,
     input: &serde_json::Value,
-    mode: ComponentMode<'_>,
-    dependency_root: Option<&Path>,
+    execution: (ComponentMode<'_>, Option<&Path>),
 ) -> Result<serde_json::Value, PolyglotError> {
+    let (mode, dependency_root) = execution;
     let (storage, session) = match mode {
         ComponentMode::Stateless => (None, None),
         ComponentMode::Storage { root, readonly } => (Some((root, readonly)), None),

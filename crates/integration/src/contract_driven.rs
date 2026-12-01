@@ -568,8 +568,7 @@ fn compose_contract_driven_inner(
             ));
         }
         let (pool, ranking) = crate::semantic_retrieval::rank_filtered(
-            &options.query,
-            signature,
+            (&options.query, signature),
             &options.api_kind,
             crate::semantic_retrieval::RankingModel {
                 model,

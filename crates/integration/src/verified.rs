@@ -143,7 +143,7 @@ struct BuildEvidence {
 
 #[derive(Debug, Error)]
 pub enum VerifiedRustError {
-    #[error("source/license review must be explicitly asserted")]
+    #[error("ReviewRequired: source/license review must be explicitly asserted")]
     ReviewRequired,
     #[error("unsupported or unsafe input: {0}")]
     Unsafe(String),

@@ -183,36 +183,6 @@ pub fn compile_api_bindings(endpoints: &[ApiEndpoint]) -> Result<ApiBindings, St
         typescript: ts,
     })
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn fixture() -> ApiEndpoint {
-        serde_json::from_value(json!({"name":"create_item","path":"/api/items","method":"POST","request":{"label":"text"},"response":{"id":"integer"}})).unwrap()
-    }
-    #[test]
-    fn generates_shared_contract() {
-        let b = compile_api_bindings(&[fixture()]).unwrap();
-        assert_eq!(
-            b.openapi["paths"]["/api/items"]["post"]["requestBody"]["content"]["application/json"]
-                ["schema"]["properties"]["label"]["type"],
-            "string"
-        );
-        assert!(b.typescript.contains("Number.isSafeInteger(value.id)"));
-        assert!(
-            b.typescript
-                .contains("call_create_item(input: { label: string; })")
-        );
-    }
-    #[test]
-    fn rejects_routes_and_conflicts() {
-        let mut e = fixture();
-        e.path = "//evil.test/api/items".into();
-        assert!(compile_api_bindings(&[e]).is_err());
-        let e = fixture();
-        assert!(compile_api_bindings(&[e.clone(), e]).is_err());
-    }
-}
-
 /// Append a bounded list-returning POST endpoint to the shared scalar API contract.
 pub fn append_list_binding(
     bindings: &mut ApiBindings,
@@ -246,4 +216,34 @@ pub fn append_list_binding(
     let row_guard = guard(row, "item");
     bindings.typescript.push_str(&format!("export async function call_{name}(input: {input}): Promise<Array<{output}>> {{\n  if (!record(input) || !({input_guard})) throw new Error('Invalid request');\n  const response = await fetch('{path}', {{ method: 'POST', credentials: 'same-origin', redirect: 'error', headers: {{ 'Content-Type': 'application/json' }}, body: JSON.stringify(input) }});\n  if (response.status !== 200) throw new Error('Unexpected HTTP status');\n  const value: unknown = await response.json();\n  if (!Array.isArray(value) || value.length > 100 || !value.every((item: unknown) => record(item) && ({row_guard}))) throw new Error('Invalid response');\n  return value as Array<{output}>;\n}}\n"));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture() -> ApiEndpoint {
+        serde_json::from_value(json!({"name":"create_item","path":"/api/items","method":"POST","request":{"label":"text"},"response":{"id":"integer"}})).unwrap()
+    }
+    #[test]
+    fn generates_shared_contract() {
+        let b = compile_api_bindings(&[fixture()]).unwrap();
+        assert_eq!(
+            b.openapi["paths"]["/api/items"]["post"]["requestBody"]["content"]["application/json"]
+                ["schema"]["properties"]["label"]["type"],
+            "string"
+        );
+        assert!(b.typescript.contains("Number.isSafeInteger(value.id)"));
+        assert!(
+            b.typescript
+                .contains("call_create_item(input: { label: string; })")
+        );
+    }
+    #[test]
+    fn rejects_routes_and_conflicts() {
+        let mut e = fixture();
+        e.path = "//evil.test/api/items".into();
+        assert!(compile_api_bindings(&[e]).is_err());
+        let e = fixture();
+        assert!(compile_api_bindings(&[e.clone(), e]).is_err());
+    }
 }

@@ -581,8 +581,7 @@ fn rank(
     excluded: &[String],
 ) -> Result<(Vec<UpstreamRecoveryCandidate>, Vec<SemanticRank>), VerifiedRustError> {
     rank_filtered(
-        query,
-        signature,
+        (query, signature),
         kind,
         ranking,
         registry,
@@ -593,8 +592,7 @@ fn rank(
 }
 
 pub(crate) fn rank_filtered(
-    query: &str,
-    signature: Option<&str>,
+    request: (&str, Option<&str>),
     kind: &str,
     ranking: RankingModel<'_>,
     registry: &Path,
@@ -602,6 +600,7 @@ pub(crate) fn rank_filtered(
     excluded: &[String],
     mut admit: impl FnMut(&UpstreamRecoveryCandidate) -> Result<bool, VerifiedRustError>,
 ) -> Result<(Vec<UpstreamRecoveryCandidate>, Vec<SemanticRank>), VerifiedRustError> {
+    let (query, signature) = request;
     let mut prepared = prepare_rank(
         query, signature, kind, &ranking, registry, inventory, excluded,
     )?;
