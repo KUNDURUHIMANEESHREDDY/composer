@@ -118,6 +118,46 @@ pub fn construct_verified_upstream(
     )
 }
 
+/// Atomically publish a directory without replacing an existing destination.
+/// Linux must use RENAME_NOREPLACE; a check followed by ordinary rename is
+/// racy and can replace an empty directory. Unsupported filesystems fail closed.
+#[cfg(target_os = "linux")]
+fn publish_no_replace(stage: &Path, target: &Path) -> std::io::Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let stage = CString::new(stage.as_os_str().as_bytes())?;
+    let target = CString::new(target.as_os_str().as_bytes())?;
+    // SAFETY: both paths are owned, NUL-terminated C strings, live until the
+    // synchronous call returns. No Rust memory is mutated by the syscall.
+    let result = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            stage.as_ptr(),
+            libc::AT_FDCWD,
+            target.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(windows)]
+fn publish_no_replace(stage: &Path, target: &Path) -> std::io::Result<()> {
+    // Windows directory rename does not replace an existing directory.
+    fs::rename(stage, target)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn publish_no_replace(_stage: &Path, _target: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "atomic no-replace publication unsupported",
+    ))
+}
+
 pub(crate) fn construct_native(
     provider: &dyn CompositionModel,
     requirement: &str,
@@ -127,8 +167,8 @@ pub(crate) fn construct_native(
     model_file: &str,
     build: impl FnOnce(&Path, &mut composer_core::ArchitecturePlan) -> Result<(Value, Value), String>,
 ) -> Result<Value, String> {
-    if !cfg!(windows) {
-        return Err("Windows no-replacement directory publication required".into());
+    if !cfg!(any(windows, target_os = "linux")) {
+        return Err("atomic no-replacement directory publication requires Windows or Linux".into());
     }
     if !destination.is_absolute()
         || !matches!(
@@ -195,7 +235,7 @@ pub(crate) fn construct_native(
         if fs::symlink_metadata(&target).is_ok() {
             return Err("destination appeared during construction".into());
         }
-        fs::rename(&stage, &target).map_err(|e| e.to_string())?;
+        publish_no_replace(&stage, &target).map_err(|e| e.to_string())?;
         Ok(evidence)
     })();
     if stage.exists() {
@@ -207,6 +247,48 @@ pub(crate) fn construct_native(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_atomic_publication_refuses_existing_destinations() {
+        let root = std::env::temp_dir().join(format!(
+            "composer-linux-publication-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let stage = root.join("stage");
+        let target = root.join("target");
+        fs::create_dir(&stage).unwrap();
+        fs::write(stage.join("proof"), b"verified").unwrap();
+        fs::create_dir(&target).unwrap();
+        assert_eq!(
+            publish_no_replace(&stage, &target).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert!(stage.join("proof").is_file());
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+        fs::remove_dir(&target).unwrap();
+        std::os::unix::fs::symlink("missing", &target).unwrap();
+        assert_eq!(
+            publish_no_replace(&stage, &target).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert!(
+            fs::symlink_metadata(&target)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        fs::remove_file(&target).unwrap();
+        publish_no_replace(&stage, &target).unwrap();
+        assert!(!stage.exists());
+        assert_eq!(fs::read(target.join("proof")).unwrap(), b"verified");
+        fs::remove_dir_all(root).unwrap();
+    }
+
     struct Mock;
     impl CompositionModel for Mock {
         fn complete(&self, system: &str, input: &Value) -> Result<String, String> {

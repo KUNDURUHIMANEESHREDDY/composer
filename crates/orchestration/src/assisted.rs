@@ -1541,6 +1541,18 @@ pub fn draft_inferred_fullstack(
                     "the",
                     "new",
                     returned,
+                ]
+                | [
+                    verb @ ("increases" | "decreases"),
+                    field,
+                    "by",
+                    argument,
+                    "and",
+                    "returns",
+                    "the",
+                    "new",
+                    returned,
+                    "count",
                 ] if field == returned
                     && states.get(field) == Some(&"integer")
                     && args.len() == 1
@@ -1634,18 +1646,23 @@ pub fn draft_inferred_fullstack(
                         );
                     }
                 };
-                if !ty(&b.result_type)
-                    || !expr(&b.value_returned)
-                    || arguments.len() + state_types.len() > 8
-                    || b.updates.len() > state_types.len()
-                    || arguments
-                        .iter()
-                        .any(|a| !crate::contract_draft::identifier(&a.name) || !ty(&a.ty))
-                    || b.updates
-                        .iter()
-                        .any(|u| !state_types.contains_key(u.field.as_str()) || !expr(&u.value))
-                {
-                    return Err("invalid typed operation body".into());
+                if !ty(&b.result_type) {
+                    return Err("result_type must be integer, boolean or text".into());
+                }
+                if !expr(&b.value_returned) {
+                    return Err("value_returned must be a nonempty bounded expression without control characters".into());
+                }
+                if arguments.len() + state_types.len() > 8 || b.updates.len() > state_types.len() {
+                    return Err("too many operation arguments or state updates".into());
+                }
+                if arguments.iter().any(|a| !crate::contract_draft::identifier(&a.name) || !ty(&a.ty)) {
+                    return Err("invalid typed argument name or type".into());
+                }
+                if b.updates.iter().any(|u| !state_types.contains_key(u.field.as_str())) {
+                    return Err(format!("update field must be one of {:?}", state_types.keys().collect::<Vec<_>>()));
+                }
+                if b.updates.iter().any(|u| !expr(&u.value)) {
+                    return Err("update value must be a nonempty bounded expression without control characters".into());
                 }
                 let operation = Operation {
                     name: name.into(),
@@ -2163,7 +2180,7 @@ mod tests {
         }
         let model = Model(std::cell::Cell::new(0));
         let draft = draft_inferred_fullstack(&model,
-            "Operation deposit accepts integer units, increases total by units and returns the new total. Operation withdraw accepts integer units, decreases total by units and returns the new total. Operation inspect has no arguments, does not change total, and returns total.",
+            "Operation deposit accepts integer units, increases total by units and returns the new total count. Operation withdraw accepts integer units, decreases total by units and returns the new total. Operation inspect has no arguments, does not change total, and returns total.",
             &json!({"total":0})).unwrap();
         assert_eq!(model.0.get(), 2);
         assert!(

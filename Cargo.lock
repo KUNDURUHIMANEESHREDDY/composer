@@ -297,6 +297,7 @@ dependencies = [
  "composer-integration",
  "composer-intelligence",
  "composer-repository",
+ "libc",
  "serde",
  "serde_json",
  "sha2",
