@@ -315,6 +315,7 @@ fn component_ecosystem(language: SourceLanguage) -> Option<&'static str> {
         SourceLanguage::Python => Some("python"),
         SourceLanguage::JavaScript => Some("npm"),
         SourceLanguage::Go => Some("go"),
+        SourceLanguage::Rust => Some("cargo"),
         SourceLanguage::C | SourceLanguage::Cpp => Some("cpp"),
         _ => None,
     }
@@ -336,9 +337,8 @@ fn prepare(
     }
     let mut keys = BTreeSet::new();
     for entry in &request.inventory {
-        let registry = component_ecosystem(entry.component.language).ok_or(
-            "unsupported reviewed capsule language; Rust dependency staging is not connected",
-        )?;
+        let registry = component_ecosystem(entry.component.language)
+            .ok_or("unsupported reviewed capsule language")?;
         if !entry.reviewed
             || !valid_name(registry, &entry.package)
             || !registry_version(registry, &entry.version)
@@ -356,9 +356,6 @@ fn prepare(
     let mut used = BTreeSet::new();
     for (i, stage) in stages.iter().enumerate() {
         let (registry, language) = ecosystem(&stage.language).ok_or("unsupported language")?;
-        if registry == "cargo" {
-            return Err("Rust metadata discovery supported; reviewed Cargo closure staging into polyglot execution is not implemented".into());
-        }
         let mut observed = Vec::new();
         let mut choice = None;
         for name in &stage.package_candidates {
@@ -427,6 +424,7 @@ fn prepare(
         let constraint = match registry {
             "python" => format!("=={}", entry.version),
             "cpp" => format!("= {}", entry.version),
+            "cargo" => format!("={}", entry.version),
             _ => entry.version.clone(),
         };
         dependencies.push(PolyglotDependencyRequest {
@@ -468,7 +466,7 @@ pub fn compose_discovered_polyglot(
         return Err("incomplete independent pipeline verification".into());
     }
     Ok(json!({"discovery":discovery,"verification":verified,
-        "scope":"Python/npm/Go discovery and reviewed native pkg-config capsule assembly; adapter generation and general architecture are not verified"}))
+        "scope":"Python/npm/Go/Cargo discovery and reviewed native pkg-config capsule assembly; adapter generation and general architecture are not verified"}))
 }
 
 #[cfg(test)]
@@ -788,6 +786,245 @@ mod tests {
         );
         println!(
             "PASS real-model package selection and Python/JavaScript construction: {}",
+            proof
+        );
+    }
+    #[test]
+    #[ignore = "requires pinned Qwen, five reviewed package caches and exact runtime image"]
+    fn live_real_model_five_family_application() {
+        use crate::{HttpCompositionModel, ModelProvider};
+        use composer_intelligence::{CapsuleOptions, analyze_repository, create_feature_capsule};
+        use std::{
+            fs,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+        let root = std::env::temp_dir().join(format!(
+            "composer-five-family-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let target = root.join("target");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("README.md"), "untouched").unwrap();
+        let rust_cache = PathBuf::from(std::env::var_os("COMPOSER_REVIEWED_CARGO_CACHE").unwrap());
+        let make =
+            |id: &str, language, entry: &str, source: &str, seed: &str, input, expected_output| {
+                let src = root.join(format!("{id}-src"));
+                fs::create_dir(&src).unwrap();
+                if language == SourceLanguage::Rust {
+                    fs::create_dir(src.join("src")).unwrap();
+                    fs::write(src.join("src/main.rs"), source).unwrap();
+                    fs::copy(rust_cache.join("Cargo.toml"), src.join("Cargo.toml")).unwrap();
+                } else {
+                    fs::write(src.join(entry), source).unwrap();
+                }
+                fs::write(
+                    src.join("LICENSE-MIT"),
+                    include_str!("../../../LICENSE-MIT"),
+                )
+                .unwrap();
+                let graph = analyze_repository(&src).unwrap();
+                let symbol = graph.symbols.iter().find(|s| s.name == seed).unwrap();
+                let capsule = root.join(id);
+                create_feature_capsule(
+                    &graph,
+                    &CapsuleOptions {
+                        capability_id: id.into(),
+                        description: "Reviewed independent pipeline capability".into(),
+                        seed_symbol_ids: vec![symbol.id.clone()],
+                        output_dir: capsule.clone(),
+                    },
+                )
+                .unwrap();
+                PolyglotComponent {
+                    capsule_root: capsule,
+                    language,
+                    entrypoint: entry.into(),
+                    runtime_image_id: std::env::var("COMPOSER_ENGINE_IMAGE_ID").unwrap(),
+                    contract_cases: vec![PolyglotContractCase {
+                        input,
+                        expected_output,
+                    }],
+                }
+            };
+        const SAMPLE: &str = "550e8400-e29b-41d4-a716-446655440000";
+        let py = make(
+            "normalize-label",
+            SourceLanguage::Python,
+            "main.py",
+            "import json,sys,idna\ndef normalize(v):\n    return len(idna.encode(v))\nprint(json.dumps({'value':normalize(json.load(sys.stdin)['value'])}))\n",
+            "normalize",
+            json!({"value":"bücher"}),
+            json!({"value":13}),
+        );
+        let js = make(
+            "odd-length",
+            SourceLanguage::JavaScript,
+            "main.js",
+            "const fs=require('node:fs'); const odd=require('is-odd'); function classify(n){ return odd(n); } const v=JSON.parse(fs.readFileSync(0,'utf8')); console.log(JSON.stringify({value:classify(v.value)}));\n",
+            "classify",
+            json!({"value":13}),
+            json!({"value":true}),
+        );
+        let go = make(
+            "uuid-select",
+            SourceLanguage::Go,
+            "main.go",
+            r#"package main
+import ("encoding/json"; "os"; "github.com/google/uuid")
+func main() {
+ var input struct { Value bool }; if err:=json.NewDecoder(os.Stdin).Decode(&input); err!=nil { panic(err) }
+ value := uuid.Nil
+ if input.Value { value=uuid.MustParse("550e8400-e29b-41d4-a716-446655440000") }
+ if err:=json.NewEncoder(os.Stdout).Encode(map[string]string{"value":value.String()}); err!=nil { panic(err) }
+}
+"#,
+            "main",
+            json!({"value":true}),
+            json!({"value":SAMPLE}),
+        );
+        let rust = make(
+            "uuid-distance",
+            SourceLanguage::Rust,
+            "Cargo.toml",
+            r#"use std::io::{self,Read};
+fn main(){
+ let mut input=String::new();
+ io::stdin().read_to_string(&mut input).unwrap();
+ let v=input.split('"').nth(3).unwrap();
+ assert!(v.len()==36 && v.bytes().all(|b| b.is_ascii_hexdigit() || b==b'-'));
+ let n=strsim::levenshtein(v,"00000000-0000-0000-0000-000000000000");
+ println!("{{\"value\":{n}}}");
+}
+"#,
+            "main",
+            json!({"value":SAMPLE}),
+            json!({"value":25}),
+        );
+        let c = make(
+            "crc32-distance",
+            SourceLanguage::C,
+            "main.c",
+            r#"#include <stdio.h>
+#include <string.h>
+#include <zlib.h>
+int main(void) {
+ unsigned n; char data[16];
+ if (scanf("{\"value\":%u}", &n)!=1 || n>36) return 1;
+ int len=snprintf(data,sizeof(data),"%u",n);
+ if(len<0 || len>=(int)sizeof(data)) return 1;
+ printf("{\"value\":%lu}",(unsigned long)crc32(0,(const Bytef*)data,(uInt)strlen(data)));
+ return 0;
+}
+"#,
+            "main",
+            json!({"value":25}),
+            json!({"value":4196041389u64}),
+        );
+        let env_path = |name: &str| PathBuf::from(std::env::var_os(name).unwrap());
+        // Independent direct admission gate, deliberately separate from model
+        // success. Exercise actual reviewed Go and Cargo dependency staging.
+        let direct = PolyglotOptions {
+            components: vec![go.clone(), rust.clone()],
+            pipeline_cases: vec![
+                PolyglotPipelineCase {
+                    input: json!({"value":true}),
+                    expected_output: json!({"value":25}),
+                },
+                PolyglotPipelineCase {
+                    input: json!({"value":false}),
+                    expected_output: json!({"value":0}),
+                },
+            ],
+            target_root: target.clone(),
+            output_root: root.join("verified-cargo-go"),
+            license_reviewed: true,
+        };
+        let direct_deps = vec![
+            PolyglotDependencyRequest {
+                component_index: 0,
+                ecosystem: "go".into(),
+                requirements: BTreeMap::from([("github.com/google/uuid".into(), "v1.6.0".into())]),
+                cache: env_path("COMPOSER_UUID_GO_PROXY"),
+                reviewed_local_cache: true,
+            },
+            PolyglotDependencyRequest {
+                component_index: 1,
+                ecosystem: "cargo".into(),
+                requirements: BTreeMap::from([("strsim".into(), "=0.11.1".into())]),
+                cache: rust_cache.clone(),
+                reviewed_local_cache: true,
+            },
+        ];
+        let direct_proof =
+            compose_verified_polyglot_with_dependencies(&direct, &direct_deps).unwrap();
+        assert_eq!(direct_proof.pipeline_cases_passed, 2);
+        let direct_report: Value =
+            serde_json::from_slice(&fs::read(direct_proof.evidence_path).unwrap()).unwrap();
+        assert_eq!(
+            direct_report["reviewed_dependency_closures"][1]["resolution"]["strict_registry_closure"]
+                ["registry_packages"][0]["package"],
+            "strsim"
+        );
+        println!("PASS direct reviewed Go/Cargo pipeline, 2 independent records");
+        // Unordered permission set. No package names or mappings in model input.
+        let request=DiscoveredPolyglotRequest {
+            requirement:"Build a five-stage international label integrity application, exactly in this order: Python converts the label to IDNA ASCII and returns its byte length. JavaScript checks if that integer is odd with a reusable npm package. Go chooses the fixed UUID 550e8400-e29b-41d4-a716-446655440000 when true, or the nil UUID when false, using a reusable Go UUID module. Rust computes the Levenshtein distance of that UUID string from the nil UUID string using an upstream crate. C uses the zlib-compatible CRC32 library to checksum the decimal text of that integer distance. Return the checksum integer.".into(),
+            inventory:vec![
+                ReviewedPolyglotPackage{package:"strsim".into(),version:"0.11.1".into(),component:rust,cache:rust_cache,reviewed:true},
+                ReviewedPolyglotPackage{package:"zlib".into(),version:std::env::var("COMPOSER_ZLIB_VERSION").unwrap(),component:c,cache:env_path("COMPOSER_ZLIB_PC_CACHE"),reviewed:true},
+                ReviewedPolyglotPackage{package:"github.com/google/uuid".into(),version:"v1.6.0".into(),component:go,cache:env_path("COMPOSER_UUID_GO_PROXY"),reviewed:true},
+                ReviewedPolyglotPackage{package:"idna".into(),version:"3.11".into(),component:py,cache:env_path("COMPOSER_IDNA_WHEELHOUSE"),reviewed:true},
+                ReviewedPolyglotPackage{package:"is-odd".into(),version:"3.0.1".into(),component:js,cache:env_path("COMPOSER_IS_ODD_NPM_CACHE"),reviewed:true},
+            ],
+            pipeline_cases:vec![
+                PolyglotPipelineCase{input:json!({"value":"bücher"}),expected_output:json!({"value":4196041389u64})},
+                PolyglotPipelineCase{input:json!({"value":"test"}),expected_output:json!({"value":4108050209u64})},
+                PolyglotPipelineCase{input:json!({"value":"example"}),expected_output:json!({"value":4196041389u64})},
+            ],
+            target_root:target.clone(),output_root:root.join("published"),license_reviewed:true,
+        };
+        let model = HttpCompositionModel {
+            provider: ModelProvider::Ollama,
+            model: "qwen2.5:3b-instruct".into(),
+        };
+        let proof = compose_discovered_polyglot(&model, &request).unwrap();
+        assert_eq!(proof["verification"]["pipeline_cases_passed"], 3);
+        let stages = proof["discovery"]["stages"].as_array().unwrap();
+        assert_eq!(
+            stages
+                .iter()
+                .map(|s| s["stage"]["language"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["python", "javascript", "go", "rust", "c"]
+        );
+        let evidence: Value = serde_json::from_slice(
+            &fs::read(request.output_root.join(".composer/polyglot/evidence.json")).unwrap(),
+        )
+        .unwrap();
+        let closures = evidence["reviewed_dependency_closures"].as_array().unwrap();
+        assert_eq!(closures.len(), 5);
+        assert_eq!(
+            closures[3]["resolution"]["strict_registry_closure"]["registry_packages"][0]["package"],
+            "strsim"
+        );
+        assert_eq!(
+            fs::read_to_string(target.join("README.md")).unwrap(),
+            "untouched"
+        );
+        println!(
+            "PASS five-family requirements-driven assembly and 3 independent pipeline records: {}",
             proof
         );
     }

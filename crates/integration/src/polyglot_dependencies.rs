@@ -15,6 +15,8 @@ const MAX_FILE: u64 = 32 * 1024 * 1024;
 const MAX_TOTAL: u64 = 64 * 1024 * 1024;
 const MAX_PACKAGES: usize = 128;
 
+#[path = "polyglot_cargo.rs"]
+mod cargo_closure;
 #[path = "polyglot_module_archives.rs"]
 mod module_archives;
 
@@ -41,6 +43,7 @@ fn compatible(ecosystem: &str, language: SourceLanguage) -> bool {
                 SourceLanguage::JavaScript | SourceLanguage::TypeScript
             )
             | ("go", SourceLanguage::Go)
+            | ("cargo", SourceLanguage::Rust)
     )
 }
 pub(crate) fn validate_requests(
@@ -56,6 +59,7 @@ pub(crate) fn validate_requests(
         if !seen.insert(request.component_index)
             || !request.reviewed_local_cache
             || !compatible(&request.ecosystem, component.language)
+            || (request.ecosystem == "cargo" && component.entrypoint != Path::new("Cargo.toml"))
             || (request.ecosystem == "go"
                 && component.entrypoint.extension().and_then(|x| x.to_str()) != Some("go"))
         {
@@ -218,7 +222,11 @@ fn pc_metadata(report: &serde_json::Value) -> Result<BTreeMap<String, Vec<u8>>, 
 pub(crate) fn prepare(
     request: &PolyglotDependencyRequest,
     root: &Path,
+    runtime: &Path,
 ) -> Result<serde_json::Value, PolyglotError> {
+    if request.ecosystem == "cargo" {
+        return cargo_closure::prepare(request, root, runtime);
+    }
     let report = resolve_native_dependencies(
         &request.ecosystem,
         &request.requirements,
@@ -283,7 +291,9 @@ pub(crate) fn validate_prepared(
     {
         return Err(invalid("dependency report/runtime mismatch"));
     }
-    if language == SourceLanguage::Python {
+    if language == SourceLanguage::Rust {
+        cargo_closure::validate(root, &report)?;
+    } else if language == SourceLanguage::Python {
         let (lock, wheels) = lock_python(&report)?;
         if regular(&root.join("requirements.lock"), 1024 * 1024)? != lock.as_bytes() {
             return Err(invalid("Python lock differs from resolved closure"));
@@ -323,6 +333,7 @@ pub(crate) fn dependency_runtime_script(
     base: &str,
 ) -> Result<String, PolyglotError> {
     match language {
+        SourceLanguage::Rust => Ok(cargo_closure::RUNTIME.to_owned()),
         SourceLanguage::Python => Ok(format!(
             "set -eu; python3 -I -m pip --isolated install --no-index --only-binary=:all: --ignore-installed --no-cache-dir --require-hashes --find-links /deps/wheels --target /tmp/dependencies -r /deps/requirements.lock > /case/dependencies.log 2>&1; export PYTHONPATH=/tmp/dependencies; {base}"
         )),

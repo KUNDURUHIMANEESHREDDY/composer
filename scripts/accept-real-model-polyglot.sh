@@ -28,4 +28,4 @@ with urllib.request.urlopen("http://127.0.0.1:11434/api/tags",timeout=10) as res
 assert any(m["name"]=="qwen2.5:3b-instruct" and m["digest"]=="357c53fb659c5076de1d65ccb0b397446227b71a42be9d1603d46168015c9e4b" for m in models)
 print("PASS pinned model manifest")
 PY
-bash scripts/accept-polyglot-domain-parity.sh real-model
+bash scripts/accept-polyglot-domain-parity.sh "${1:-real-model}"

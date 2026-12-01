@@ -28,7 +28,9 @@ printf '%s\n' '{"name":"composer-domain-probe","version":"1.0.0","private":true,
   npm cache add is-number@6.0.0 --ignore-scripts --registry=https://registry.npmjs.org/ --cache "$tmp/npm"
   test ! -e node_modules
 )
-if [[ "${1:-}" == real-model ]]; then
+if [[ "${1:-}" == five-family ]]; then
+  bash scripts/accept-five-family.sh
+elif [[ "${1:-}" == real-model ]]; then
   cargo test --locked -j 2 -p composer-orchestration --lib live_real_model_polyglot_discovery -- --ignored --nocapture
 else
   cargo test --locked -j 2 -p composer-integration --lib live_domain_label_parity_pipeline -- --ignored --nocapture

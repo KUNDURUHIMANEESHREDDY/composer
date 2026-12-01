@@ -277,7 +277,7 @@ pub fn compose_verified_polyglot_with_dependencies(
                 .find(|r| r.component_index == component_index)
             {
                 let root = staged_component.join("reviewed-dependencies");
-                let report = prepare(request, &root)?;
+                let report = prepare(request, &root, &runtime_root)?;
                 dependency_evidence.push(serde_json::json!({
                     "component_index": component_index, "capability_id": capability_id,
                     "runtime_image_id": component.runtime_image_id,
