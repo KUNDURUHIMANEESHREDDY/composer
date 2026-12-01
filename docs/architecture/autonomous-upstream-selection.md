@@ -105,3 +105,53 @@ library. Provide COMPOSER_CARGO_LOCAL_REGISTRY with the approved serde_json
 COMPOSER_PYTHON_IMAGE_ID and COMPOSER_RUST_IMAGE_ID. The test uses a
 deterministic selector to verify actual adapter creation and isolated
 execution, not requirements-only model-driven construction.
+
+
+## Regular packages, feature-aware Cargo and exact API selection
+
+Python process adapters preserve relative imports in regular packages. The
+feature-boundary analyzer follows imports and includes each ancestor
+initializer, even when it has no seed symbol. The wrapper checks the loaded
+module origin and requires reviewed source and independent scalar contracts.
+Namespace packages and arbitrary installation layouts remain out of scope.
+
+The Cargo runtime passes the actual derived root manifest to an embedded,
+restricted manifest validator and native offline Cargo lock generation.
+Optional dependencies, root default and named feature references, weak
+dependency feature links, explicit dependency features, default-features
+settings and the minimum Rust version are retained. The source's original
+manifest is evidence, not silently replaced at the upstream checkout.
+Version changes, path/Git overrides, workspaces, build settings, and unknown
+fields are refused. The current scope is one edition-2021 root package with
+the default root feature set. Resolution uses an empty local target for
+metadata only and does not compile third-party code on the host.
+
+The exact root lock is staged unchanged, and the manifest bytes are bound
+to the resolution evidence SHA-256. Before isolated execution Composer
+rechecks manifest identity and lock root identity. Cargo runs offline and
+locked in the existing network-disabled runtime. The lock is not evidence
+that every optional package was activated at runtime; independent contracts
+must exercise the relevant behavior. A separate legacy string-only probe
+resolver remains available for older resolution-only callers.
+
+The --api-aware discovery mode inspects pinned Python and Rust unary
+callables before advisory selection. It extracts bounded implementation
+terms and Rust documentation, screens explicit operation requirements
+against observed lexical evidence, and asks the model to choose an
+individual API ID or decline. Recovery prefers capability-specific search
+phrases before broader variants. This is a conservative lexical gate, not
+a proof of semantics, and may reject valid wrappers or accept misleading
+terms. No test outputs, execution permissions or trusted review claims are
+given to the selector.
+
+A selected API is bound to its reviewed relative entrypoint and scalar
+signature. The exact acquired source is parsed again before wrapper
+generation. The adapter uses the selected function and its observed
+argument mode directly instead of requesting a second unconstrained
+model choice. Unknown Python annotations still require behavioral checks.
+
+The opt-in discovery harness accepts --api-aware and reports discovery
+and application execution separately. Source/license/cache approval and
+independent component and application cases remain required operator inputs.
+Arbitrary generics, class APIs, dependency-bearing Python installation,
+and automatic semantic repair are not established by this change.

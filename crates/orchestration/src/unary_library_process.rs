@@ -59,14 +59,40 @@ fn rust_type(k: LibraryScalar) -> &'static str {
 fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
-fn python(entry: &str, symbol: &str, i: &LibraryProcessInterface) -> Result<String, String> {
-    if !entry.strip_suffix(".py").is_some_and(ident) || !ident(symbol) {
-        return Err("unsupported flat Python library entry".into());
+fn python_module(entry: &str) -> Result<String, String> {
+    let parts = entry
+        .strip_suffix(".py")
+        .ok_or("Python source extension required")?
+        .split('/')
+        .collect::<Vec<_>>();
+    if parts.is_empty() || parts.len() > 8 || parts.iter().any(|p| !ident(p)) {
+        return Err("unsupported Python package module path".into());
     }
-    let spec = json!({"entry":entry,"symbol":symbol,"input":kind(i.input),"output":kind(i.output)});
+    Ok(parts.join("."))
+}
+fn python_entry(entry: &Path) -> Result<String, String> {
+    if !entry
+        .components()
+        .all(|p| matches!(p, std::path::Component::Normal(_)))
+    {
+        return Err("unsafe Python module path".into());
+    }
+    let normalized = entry
+        .to_str()
+        .ok_or("invalid Python path")?
+        .replace('\\', "/");
+    python_module(&normalized)?;
+    Ok(normalized)
+}
+fn python(entry: &str, symbol: &str, i: &LibraryProcessInterface) -> Result<String, String> {
+    let module = python_module(entry)?;
+    if !ident(symbol) {
+        return Err("invalid Python callable".into());
+    }
+    let spec = json!({"entry":entry,"module":module,"symbol":symbol,"input":kind(i.input),"output":kind(i.output)});
     let spec = serde_json::to_string(&spec.to_string()).map_err(|e| e.to_string())?;
     Ok(format!(
-        r#"import json,sys,importlib.util,pathlib
+        r#"import json,sys,importlib,pathlib
 spec=json.loads({spec})
 def valid(v,k):
     return (k=="integer" and type(v) is int and abs(v)<=9007199254740991) or (k=="boolean" and type(v) is bool) or (k=="text" and type(v) is str)
@@ -74,11 +100,12 @@ raw=sys.stdin.buffer.read(1048577)
 if len(raw)>1048576: raise ValueError("request too large")
 req=json.loads(raw)
 if not valid(req,spec["input"]): raise ValueError("wrong input type")
-p=pathlib.Path(__file__).resolve().parent/spec["entry"]
-m=importlib.util.spec_from_file_location("composer_upstream",p)
-module=importlib.util.module_from_spec(m)
-sys.modules[m.name]=module
-m.loader.exec_module(module)
+root=pathlib.Path(__file__).resolve().parent
+p=root/spec["entry"]
+# Only use the verified package path; do not execute a same-name installed module.
+sys.path.insert(0,str(root))
+module=importlib.import_module(spec["module"])
+if pathlib.Path(module.__file__).resolve()!=p.resolve(): raise ValueError("wrong module origin")
 result=getattr(module,spec["symbol"])(req)
 if not valid(result,spec["output"]): raise ValueError("wrong result type")
 out=json.dumps(result,allow_nan=False,separators=(",",":"))
@@ -133,7 +160,7 @@ fn rust_manifest(raw: &str, dep: &PolyglotDependencyRequest) -> Result<(String, 
     let root = v.as_table().ok_or("invalid upstream manifest")?;
     if root
         .keys()
-        .any(|k| !matches!(k.as_str(), "package" | "dependencies"))
+        .any(|k| !matches!(k.as_str(), "package" | "dependencies" | "features"))
     {
         return Err("unsupported upstream Cargo manifest features, targets or workspace".into());
     }
@@ -157,6 +184,7 @@ fn rust_manifest(raw: &str, dep: &PolyglotDependencyRequest) -> Result<(String, 
                 | "keywords"
                 | "categories"
                 | "publish"
+                | "rust-version"
         )
     }) || p.get("edition").and_then(|v| v.as_str()) != Some("2021")
     {
@@ -181,7 +209,16 @@ fn rust_manifest(raw: &str, dep: &PolyglotDependencyRequest) -> Result<(String, 
     }
     let original = root.get("dependencies").and_then(|d| d.as_table());
     for (n, req) in original.into_iter().flatten() {
-        if dep.requirements.get(n).map(String::as_str) != req.as_str() {
+        let value = dep
+            .requirements
+            .get(n)
+            .ok_or("missing original Cargo dependency")?;
+        let expected = if value.starts_with('{') {
+            serde_json::from_str::<serde_json::Value>(value).map_err(|e| e.to_string())?
+        } else {
+            json!(value)
+        };
+        if serde_json::to_value(req).map_err(|e| e.to_string())? != expected {
             return Err("reviewed Rust adapter dependency changes upstream constraint".into());
         }
     }
@@ -204,12 +241,91 @@ fn rust_manifest(raw: &str, dep: &PolyglotDependencyRequest) -> Result<(String, 
         json!(name),
         json!(version)
     );
+    if let Some(msrv) = p.get("rust-version") {
+        let msrv = msrv.as_str().ok_or("invalid rust-version")?;
+        // Retain the source MSRV; never silently discard it.
+        out = out.replacen(
+            "[dependencies]",
+            &format!("rust-version = {}\n[dependencies]", json!(msrv)),
+            1,
+        );
+    }
     for (n, v) in &dep.requirements {
-        out.push_str(&format!("{} = {}\n", json!(n), json!(v)));
+        if v.starts_with('{') {
+            let fields: std::collections::BTreeMap<String, serde_json::Value> =
+                serde_json::from_str(v).map_err(|e| e.to_string())?;
+            if fields.keys().any(|k| {
+                !matches!(
+                    k.as_str(),
+                    "version" | "features" | "default-features" | "optional"
+                )
+            }) {
+                return Err("unsupported dependency feature table".into());
+            }
+            let version = fields
+                .get("version")
+                .and_then(|v| v.as_str())
+                .ok_or("feature table requires version")?;
+            if version.is_empty() {
+                return Err("empty feature table version".into());
+            }
+            let mut parts = vec![format!("version = {}", json!(version))];
+            if let Some(f) = fields.get("features") {
+                let features = f.as_array().ok_or("invalid features")?;
+                if features.iter().any(|v| !v.is_string()) {
+                    return Err("invalid feature name".into());
+                }
+                parts.push(format!("features = {}", f));
+            }
+            if let Some(f) = fields.get("default-features") {
+                let enabled = f.as_bool().ok_or("invalid default-features")?;
+                parts.push(format!("default-features = {enabled}"));
+            }
+            if let Some(f) = fields.get("optional") {
+                let enabled = f.as_bool().ok_or("invalid optional flag")?;
+                parts.push(format!("optional = {enabled}"));
+            }
+            out.push_str(&format!("{} = {{ {} }}\n", json!(n), parts.join(", ")));
+        } else {
+            out.push_str(&format!("{} = {}\n", json!(n), json!(v)));
+        }
+    }
+    if let Some(features) = root.get("features") {
+        let features = features.as_table().ok_or("invalid root feature graph")?;
+        out.push_str("\n[features]\n");
+        for (name, members) in features {
+            let members = members.as_array().ok_or("invalid feature member list")?;
+            if members.iter().any(|v| !v.is_str()) {
+                return Err("invalid feature member".into());
+            }
+            out.push_str(&format!(
+                "{} = {}\n",
+                json!(name),
+                serde_json::to_value(members).map_err(|e| e.to_string())?
+            ));
+        }
     }
     Ok((key, out))
 }
 
+pub(crate) fn api_matches_interface(
+    api: &composer_integration::PublicUnaryApi,
+    language: SourceLanguage,
+    interface: &LibraryProcessInterface,
+) -> bool {
+    match language {
+        SourceLanguage::Python => {
+            (api.input == "unknown" || api.input == kind(interface.input))
+                && (api.output == "unknown" || api.output == kind(interface.output))
+        }
+        SourceLanguage::Rust => {
+            (api.input == rust_type(interface.input)
+                || (matches!(interface.input, LibraryScalar::Text) && api.input == "&str"))
+                && api.output == rust_type(interface.output)
+        }
+        _ => false,
+    }
+}
 pub(crate) fn prepare_library_process(
     model: &dyn CompositionModel,
     original: &Path,
@@ -217,6 +333,7 @@ pub(crate) fn prepare_library_process(
     entry: &Path,
     language: SourceLanguage,
     symbols: &[String],
+    selected_api: Option<&composer_integration::PublicUnaryApi>,
     interface: &LibraryProcessInterface,
     purpose: &str,
     image: &str,
@@ -257,46 +374,66 @@ pub(crate) fn prepare_library_process(
             .map_err(|e| e.to_string())?;
         Some(rust_manifest(&raw, dep)?)
     } else if language == SourceLanguage::Python {
-        if !entry
-            .to_str()
-            .and_then(|s| s.strip_suffix(".py"))
-            .is_some_and(ident)
+        python_entry(entry)?;
+        for parent in entry
+            .ancestors()
+            .skip(1)
+            .filter(|p| !p.as_os_str().is_empty())
         {
-            return Err("flat Python module required".into());
+            if !manifest
+                .included_source_files
+                .contains(&parent.join("__init__.py"))
+            {
+                return Err("verified regular package initializers required".into());
+            }
         }
         None
     } else {
         return Err("unary library synthesis currently supports Python and Rust".into());
     };
-    let mut candidates = Vec::new();
-    for name in names {
-        candidates.push((name.clone(), false));
-        if language == SourceLanguage::Rust && matches!(interface.input, LibraryScalar::Text) {
-            candidates.push((name, true));
+    let (symbol, borrow) = if let Some(api) = selected_api {
+        let path = entry
+            .to_str()
+            .ok_or("invalid API entrypoint")?
+            .replace('\\', "/");
+        if api.path != path
+            || !names.contains(&api.symbol)
+            || !api_matches_interface(api, language, interface)
+        {
+            return Err("selected API does not match exact reviewed interface".into());
         }
-    }
-    let options=candidates.iter().enumerate().map(|(i,(symbol,borrow))|json!({"candidate_id":format!("call-{i}"),"symbol":symbol,"argument":if *borrow{"borrowed text"}else{"value"}})).collect::<Vec<_>>();
-    let selected = crate::assisted::retry_json::<Choice, _>(
-        model,
-        crate::unified_construction::SELECT_STAGE,
-        json!({"purpose":purpose,"interface":interface,"candidates":options}),
-        |c| {
-            let Some(id) = c.candidate_id else {
-                return Ok(None);
-            };
-            (0..candidates.len())
-                .find(|i| id == format!("call-{i}"))
-                .map(Some)
-                .ok_or("invalid library callable selection".into())
-        },
-    )?
-    .ok_or("model declined library interface")?;
-    let (symbol, borrow) = &candidates[selected];
+        (api.symbol.clone(), api.input == "&str")
+    } else {
+        let mut candidates = Vec::new();
+        for name in names {
+            candidates.push((name.clone(), false));
+            if language == SourceLanguage::Rust && matches!(interface.input, LibraryScalar::Text) {
+                candidates.push((name, true));
+            }
+        }
+        let options=candidates.iter().enumerate().map(|(i,(symbol,borrow))|json!({"candidate_id":format!("call-{i}"),"symbol":symbol,"argument":if *borrow{"borrowed text"}else{"value"}})).collect::<Vec<_>>();
+        let selected = crate::assisted::retry_json::<Choice, _>(
+            model,
+            crate::unified_construction::SELECT_STAGE,
+            json!({"purpose":purpose,"interface":interface,"candidates":options}),
+            |c| {
+                let Some(id) = c.candidate_id else {
+                    return Ok(None);
+                };
+                (0..candidates.len())
+                    .find(|i| id == format!("call-{i}"))
+                    .map(Some)
+                    .ok_or("invalid library callable selection".into())
+            },
+        )?
+        .ok_or("model declined library interface")?;
+        candidates[selected].clone()
+    };
     let (name, code) = match &rust_plan {
-        Some((key, _)) => ("src/main.rs", rust(key, symbol, interface, *borrow)?),
+        Some((key, _)) => ("src/main.rs", rust(key, &symbol, interface, borrow)?),
         None => (
             "composer_library_process.py",
-            python(entry.to_str().ok_or("invalid entry")?, symbol, interface)?,
+            python(&python_entry(entry)?, &symbol, interface)?,
         ),
     };
     if manifest.files.iter().any(|f| {
@@ -409,6 +546,12 @@ mod tests {
         );
         assert!(python("../library.py", "normalize", &i).is_err());
         assert!(
+            python("package/nested/library.py", "normalize", &i)
+                .unwrap()
+                .contains("importlib.import_module")
+        );
+        assert!(python("package/../library.py", "normalize", &i).is_err());
+        assert!(
             rust("upstream", "digest", &i, true)
                 .unwrap()
                 .contains("upstream::digest(input.as_str())")
@@ -428,7 +571,14 @@ mod tests {
         assert_eq!(rust_manifest(raw, &d).unwrap().0, "some_lib");
         d.requirements.insert("itoa".into(), "2".into());
         assert!(rust_manifest(raw, &d).is_err());
-        assert!(rust_manifest(&format!("{raw}\n[features]\ndefault=[]"), &d).is_err());
+        d.requirements.insert("itoa".into(), "1".into());
+        assert!(
+            rust_manifest(&format!("{raw}\n[features]\ndefault=[]"), &d)
+                .unwrap()
+                .1
+                .contains("[features]")
+        );
+        assert!(rust_manifest(&format!("{raw}\n[workspace]"), &d).is_err());
     }
     #[test]
     #[ignore = "requires pinned Python source fixture, reviewed Cargo cache and immutable Docker images"]
@@ -470,24 +620,50 @@ mod tests {
             .unwrap();
             output
         };
-        let py_cap = build(&py, "upstream-word-reverse", "reverse_words");
+        let py_cap = build(&py, "upstream-word-reverse", "reverse");
         let rust_cap = build(&rust_source, "rust-length-fixture", "length");
         let text = LibraryScalar::Text;
         let integer = LibraryScalar::Integer;
         let dep = PolyglotDependencyRequest {
             component_index: 1,
             ecosystem: "cargo".into(),
-            requirements: BTreeMap::from([("serde_json".into(), "=1.0.154".into())]),
+            requirements: BTreeMap::from([
+                ("serde_json".into(), "=1.0.154".into()),
+                (
+                    "serde".into(),
+                    r#"{"version":"=1.0.229","features":["alloc"],"default-features":false,"optional":true}"#
+                        .into(),
+                ),
+            ]),
             cache: PathBuf::from(std::env::var_os("COMPOSER_CARGO_LOCAL_REGISTRY").unwrap()),
             reviewed_local_cache: true,
         };
+        // Bind the concrete callable from static inspection instead of allowing
+        // a second model choice to drift to another function.
+        let py_api = composer_integration::inspect_unary_source(
+            "Python",
+            "pkg/entry.py",
+            &fs::read_to_string(py.join("pkg/entry.py")).unwrap(),
+        )
+        .into_iter()
+        .find(|api| api.symbol == "reverse")
+        .unwrap();
+        let rust_api = composer_integration::inspect_unary_source(
+            "Rust",
+            "src/lib.rs",
+            &fs::read_to_string(rust_source.join("src/lib.rs")).unwrap(),
+        )
+        .into_iter()
+        .find(|api| api.symbol == "length")
+        .unwrap();
         let py_component = prepare_library_process(
             &SelectFirst,
             &py_cap,
             &base.join("derived-python"),
-            Path::new("reverse_words.py"),
+            Path::new("pkg/entry.py"),
             SourceLanguage::Python,
-            &["reverse_words".into()],
+            &["reverse".into()],
+            Some(&py_api),
             &LibraryProcessInterface {
                 input: text,
                 output: text,
@@ -508,6 +684,7 @@ mod tests {
             Path::new("src/lib.rs"),
             SourceLanguage::Rust,
             &["length".into()],
+            Some(&rust_api),
             &LibraryProcessInterface {
                 input: text,
                 output: integer,
@@ -555,7 +732,7 @@ mod tests {
             "unchanged"
         );
         println!(
-            "Generated adapter diagnostic: actual pinned Python source, authored Rust library, real Cargo JSON transport. 2 component and 2 pipeline cases passed; not requirements-only construction."
+            "Generated adapter diagnostic: exact API binding, pinned Python source, authored feature-gated Rust library, actual root Cargo resolution. 2 component and 2 pipeline cases passed; not requirements-only construction."
         );
     }
 }

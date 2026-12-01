@@ -13,7 +13,7 @@ import tempfile
 REPO = "TheAlgorithms/Python"
 COMMIT = "a6831c898a12e568c2e611d457dd71bd89488ce2"
 FILES = [
-    ("strings/reverse_words.py", "reverse_words.py", "504c1c2089dd5cfbeac5e561061fa07e83c847f5"),
+    ("strings/reverse_words.py", "pkg/reverse_words.py", "504c1c2089dd5cfbeac5e561061fa07e83c847f5"),
     ("LICENSE.md", "LICENSE.md", "3b7951527ab346eaae8bc8498a4741a8b9792c55"),
 ]
 
@@ -31,7 +31,7 @@ def main():
     fixture = Path(tempfile.mkdtemp(prefix="composer-unary-live-"))
     print("Retained diagnostic fixture:", fixture, flush=True)
     py, rust = fixture / "python", fixture / "rust"
-    py.mkdir()
+    (py / "pkg").mkdir(parents=True)
     (rust / "src").mkdir(parents=True)
     for name, dest, pin in FILES:
         response = json.loads(subprocess.check_output(
@@ -43,11 +43,13 @@ def main():
         if len(blob) >= 131072 or observed != pin or response["sha"] != pin:
             raise ValueError("upstream blob mismatch")
         (py / dest).write_bytes(blob)
+    (py / "pkg/__init__.py").write_text("# fixture package initializer\n", encoding="utf-8")
+    (py / "pkg/entry.py").write_text("from .reverse_words import reverse_words\ndef reverse(text):\n    return reverse_words(text)\n", encoding="utf-8")
     (rust / "Cargo.toml").write_text(
-        '[package]\nname="composer-length-fixture"\nversion="0.1.0"\nedition="2021"\n',
+        '[package]\nname="composer-length-fixture"\nversion="0.1.0"\nedition="2021"\n[dependencies]\nserde={version="=1.0.229",features=["alloc"],default-features=false,optional=true}\n[features]\ndefault=["use-serde"]\nuse-serde=["dep:serde","serde?/alloc"]\n',
         encoding="utf-8")
     (rust / "src/lib.rs").write_text(
-        "pub fn length(input: String) -> i64 { input.len() as i64 }\n", encoding="utf-8")
+        "#[cfg(feature=\"use-serde\")]\npub fn length(input: String) -> i64 { input.len() as i64 }\n", encoding="utf-8")
     (rust / "LICENSE-MIT").write_bytes((root / "LICENSE-MIT").read_bytes())
     env = os.environ.copy()
     env.update(COMPOSER_UNARY_LIBRARY_FIXTURE=str(fixture),

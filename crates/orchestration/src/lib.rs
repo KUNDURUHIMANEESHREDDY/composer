@@ -157,3 +157,5 @@ pub use oci_deployment::run_oci_deployment;
 
 mod pg_replica_pool;
 pub use pg_replica_pool::{run_postgres_pool, run_postgres_pool_bounded};
+
+pub use autonomous_sources::discover_requirement_sources_with_apis;

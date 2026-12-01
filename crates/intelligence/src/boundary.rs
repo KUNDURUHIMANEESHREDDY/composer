@@ -139,6 +139,22 @@ pub fn analyze_feature_boundary(
             continue;
         }
 
+        // Importing a regular Python package runs each ancestor initializer.
+        // Include these files even when they contain no seedable symbols.
+        if file_path.extension().and_then(|v| v.to_str()) == Some("py") {
+            for parent in file_path
+                .ancestors()
+                .skip(1)
+                .filter(|p| !p.as_os_str().is_empty())
+            {
+                let initializer = parent.join("__init__.py");
+                if known_files.contains(initializer.as_path())
+                    && included_files.insert(initializer.clone())
+                {
+                    pending_files.push_back(initializer);
+                }
+            }
+        }
         for &import in imports_by_file
             .get(file_path.as_path())
             .into_iter()

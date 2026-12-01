@@ -47,6 +47,7 @@ struct Stage {
     description: String,
     review: DiscoveredSourceReview,
     language: SourceLanguage,
+    selected_api: Option<composer_integration::PublicUnaryApi>,
 }
 fn hex(s: &str, n: usize) -> bool {
     s.len() == n
@@ -149,10 +150,7 @@ fn stages(r: &DiscoveredPipelineRequest) -> Result<Vec<Stage>, String> {
             || !review.license_reviewed
             || !(if review.library.is_some() {
                 match lang {
-                    SourceLanguage::Python => {
-                        safe_entrypoint(&review.entrypoint, lang)
-                            && review.entrypoint.components().count() == 1
-                    }
+                    SourceLanguage::Python => safe_entrypoint(&review.entrypoint, lang),
                     SourceLanguage::Rust => review.entrypoint == Path::new("src/lib.rs"),
                     _ => false,
                 }
@@ -173,7 +171,37 @@ fn stages(r: &DiscoveredPipelineRequest) -> Result<Vec<Stage>, String> {
                     .into(),
             );
         }
+        let selected_api = if let Some(value) = selection.get("selected_api") {
+            let api: composer_integration::PublicUnaryApi =
+                serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+            let interface = review
+                .library
+                .as_ref()
+                .ok_or("API-bound discovery requires reviewed library interface")?;
+            let entry = review
+                .entrypoint
+                .to_str()
+                .ok_or("invalid API entrypoint")?
+                .replace('\\', "/");
+            if entry != api.path
+                || !selection["observed_apis"]
+                    .as_array()
+                    .is_some_and(|a| a.contains(value))
+                || !crate::unary_library_process::api_matches_interface(&api, lang, interface)
+            {
+                return Err(
+                    "API-bound discovery differs from reviewed entrypoint or interface".into(),
+                );
+            }
+            Some(api)
+        } else {
+            if selection.get("api_selection_scope").is_some() && review.library.is_some() {
+                return Err("API-aware discovery lacks a bound callable".into());
+            }
+            None
+        };
         result.push(Stage {
+            selected_api,
             id: id.clone(),
             description: cap.description.clone(),
             review: review.clone(),
@@ -314,6 +342,20 @@ fn construct_discovered_pipeline_inner(
             let mut symbols = Vec::new();
             let source = fs::read_to_string(acquired.checkout_path.join(&entry))
                 .map_err(|e| e.to_string())?;
+            if let Some(api) = &stage.selected_api {
+                let lang = if stage.language == SourceLanguage::Rust {
+                    "Rust"
+                } else {
+                    "Python"
+                };
+                if !composer_integration::inspect_unary_source(lang, &api.path, &source)
+                    .contains(api)
+                {
+                    return Err(
+                        "selected callable evidence changed after exact source acquisition".into(),
+                    );
+                }
+            }
             for sym in graph.symbols.iter().filter(|s| {
                 s.file_path == entry
                     && s.parent_symbol_id.is_none()
@@ -339,6 +381,7 @@ fn construct_discovered_pipeline_inner(
                 &entry,
                 stage.language,
                 &symbols,
+                stage.selected_api.as_ref(),
                 interface,
                 &stage.description,
                 &review.runtime_image_id,
@@ -428,6 +471,29 @@ mod tests {
         assert!(stages(&r).is_err());
         let mut r = request();
         r.discovery["selections"][0]["candidates"] = json!([]);
+        assert!(stages(&r).is_err());
+    }
+    #[test]
+    fn api_bound_selection_must_match_reviewed_path_and_type() {
+        let mut r = request();
+        r.reviews.get_mut("first").unwrap().library = Some(crate::LibraryProcessInterface {
+            input: crate::LibraryScalar::Text,
+            output: crate::LibraryScalar::Text,
+        });
+        let api = json!({"path":"main.py","symbol":"normalize","input":"text","output":"text","documentation":"","implementation_terms":["strip"]});
+        r.discovery["selections"][0]["selected_api"] = api.clone();
+        r.discovery["selections"][0]["observed_apis"] = json!([api.clone()]);
+        assert!(stages(&r).is_ok());
+        r.reviews.get_mut("first").unwrap().entrypoint = "different.py".into();
+        assert!(stages(&r).is_err());
+        r.reviews.get_mut("first").unwrap().entrypoint = "main.py".into();
+        r.reviews
+            .get_mut("first")
+            .unwrap()
+            .library
+            .as_mut()
+            .unwrap()
+            .output = crate::LibraryScalar::Integer;
         assert!(stages(&r).is_err());
     }
 }

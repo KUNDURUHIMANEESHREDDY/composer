@@ -265,6 +265,7 @@ dependencies = [
  "thiserror",
  "toml",
  "tree-sitter",
+ "tree-sitter-python",
  "tree-sitter-rust",
  "uuid",
 ]

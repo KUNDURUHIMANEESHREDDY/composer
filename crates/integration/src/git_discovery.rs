@@ -468,3 +468,316 @@ pub fn pin_public_component_metadata(
     }
     Ok(commit.to_ascii_lowercase())
 }
+
+// Advisory read-only unary API inventory, not a license or execution approval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicUnaryApi {
+    pub path: String,
+    pub symbol: String,
+    pub input: String,
+    pub output: String,
+    #[serde(default)]
+    pub implementation_terms: Vec<String>,
+    #[serde(default)]
+    pub documentation: String,
+}
+fn bounded_api_terms(source: &str) -> Vec<String> {
+    source
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|v| (2..=64).contains(&v.len()))
+        .map(str::to_ascii_lowercase)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .take(256)
+        .collect()
+}
+fn api_identifier(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.as_bytes()[0].is_ascii_alphabetic()
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && !matches!(s, "main" | "constructor" | "prototype" | "self" | "super")
+}
+fn python_unary_apis(path: &str, source: &str) -> Vec<PublicUnaryApi> {
+    let mut parser = tree_sitter::Parser::new();
+    if parser
+        .set_language(&tree_sitter_python::LANGUAGE.into())
+        .is_err()
+    {
+        return vec![];
+    }
+    let Some(tree) = parser.parse(source, None) else {
+        return vec![];
+    };
+    let root = tree.root_node();
+    if root.has_error() {
+        return vec![];
+    }
+    let text = |n: tree_sitter::Node<'_>| n.utf8_text(source.as_bytes()).ok();
+    let mut cursor = root.walk();
+    root.named_children(&mut cursor)
+        .filter_map(|node| {
+            if node.kind() != "function_definition" || !text(node)?.trim_start().starts_with("def ")
+            {
+                return None;
+            }
+            let name = text(node.child_by_field_name("name")?)?;
+            if !api_identifier(name) {
+                return None;
+            }
+            let params = node.child_by_field_name("parameters")?;
+            let mut children = params.walk();
+            let args = params
+                .named_children(&mut children)
+                .filter(|n| n.kind() != "comment")
+                .collect::<Vec<_>>();
+            if args.len() != 1 || !matches!(args[0].kind(), "identifier" | "typed_parameter") {
+                return None;
+            }
+            let scalar = |raw: &str| match raw.trim() {
+                "str" => Some("text"),
+                "int" => Some("integer"),
+                "bool" => Some("boolean"),
+                _ => None,
+            };
+            let input = if args[0].kind() == "identifier" {
+                "unknown"
+            } else {
+                scalar(text(args[0].child_by_field_name("type")?)?)?
+            };
+            let output = if let Some(r) = node.child_by_field_name("return_type") {
+                scalar(text(r)?)?
+            } else {
+                "unknown"
+            };
+            Some(PublicUnaryApi {
+                path: path.into(),
+                symbol: name.into(),
+                input: input.into(),
+                output: output.into(),
+                implementation_terms: bounded_api_terms(text(node.child_by_field_name("body")?)?),
+                documentation: String::new(),
+            })
+        })
+        .take(16)
+        .collect()
+}
+fn rust_unary_apis(source: &str) -> Vec<PublicUnaryApi> {
+    crate::api_discovery::top_level_git_scalar_paths(source)
+        .into_iter()
+        .filter_map(|symbol| {
+            let (docs, args, out) =
+                crate::api_discovery::semantic_scalar_document(source, &symbol)?;
+            let implementation = crate::api_discovery::semantic_implementation(source, &symbol)?;
+            if args.len() != 1
+                || !api_identifier(&symbol)
+                || !matches!(args[0].as_str(), "String" | "&str" | "i64" | "bool")
+                || !matches!(out.as_str(), "String" | "i64" | "bool")
+            {
+                return None;
+            }
+            Some(PublicUnaryApi {
+                path: "src/lib.rs".into(),
+                symbol,
+                input: args[0].clone(),
+                output: out,
+                implementation_terms: bounded_api_terms(&implementation),
+                documentation: docs.chars().filter(|c| !c.is_control()).take(240).collect(),
+            })
+        })
+        .take(16)
+        .collect()
+}
+/// Recheck the exact selected source bytes after acquisition, without executing them.
+pub fn inspect_unary_source(language: &str, path: &str, source: &str) -> Vec<PublicUnaryApi> {
+    match language {
+        "Python" => python_unary_apis(path, source),
+        "Rust" if path == "src/lib.rs" => rust_unary_apis(source),
+        _ => vec![],
+    }
+}
+pub fn inspect_public_unary_apis(
+    candidate: &PublicComponentMetadata,
+    commit: &str,
+    query: &str,
+) -> Result<Vec<PublicUnaryApi>, VerifiedRustError> {
+    if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) || !valid_query(query) {
+        return Err(VerifiedRustError::Unsafe(
+            "invalid pinned API inspection request".into(),
+        ));
+    }
+    let repo = GitHubRepository::parse(&candidate.repository)
+        .map_err(|_| VerifiedRustError::Unsafe("invalid API repository".into()))?;
+    let base = format!("repos/{}/{}", repo.owner, repo.name);
+    let raw = |path: &str| {
+        gh(&[
+            "api",
+            "--hostname",
+            "github.com",
+            "-H",
+            "Accept: application/vnd.github.raw+json",
+            &format!("{base}/contents/{path}?ref={commit}"),
+        ])
+    };
+    let tree = gh(&[
+        "api",
+        "--hostname",
+        "github.com",
+        &format!("{base}/git/trees/{commit}?recursive=1"),
+        "--jq",
+        "{truncated:.truncated,paths:[.tree[]|select(.type==\"blob\" and .mode==\"100644\" and .size<=131072)|.path]}",
+    ])?;
+    let tree: serde_json::Value = serde_json::from_str(&tree)?;
+    if tree["truncated"] != false {
+        return Ok(vec![]);
+    }
+    let paths = tree["paths"]
+        .as_array()
+        .ok_or_else(|| VerifiedRustError::Unsafe("missing pinned API inventory".into()))?;
+    let names = paths
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect::<BTreeSet<_>>();
+    if candidate.language == "Rust" {
+        if !names.contains("Cargo.toml")
+            || !names.contains("src/lib.rs")
+            || names.contains("build.rs")
+            || names.contains(".cargo/config.toml")
+            || names.contains(".cargo/config")
+        {
+            return Ok(vec![]);
+        }
+        let manifest: toml::Value = raw("Cargo.toml")?
+            .parse()
+            .map_err(|_| VerifiedRustError::Unsafe("invalid pinned Cargo manifest".into()))?;
+        let Some(root) = manifest.as_table() else {
+            return Ok(vec![]);
+        };
+        if root
+            .keys()
+            .any(|k| !matches!(k.as_str(), "package" | "dependencies" | "features"))
+            || manifest
+                .get("package")
+                .and_then(|p| p.get("edition"))
+                .and_then(toml::Value::as_str)
+                != Some("2021")
+        {
+            return Ok(vec![]);
+        }
+        let Some(package) = manifest.get("package").and_then(|p| p.as_table()) else {
+            return Ok(vec![]);
+        };
+        if package.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "name"
+                    | "version"
+                    | "edition"
+                    | "license"
+                    | "description"
+                    | "authors"
+                    | "repository"
+                    | "homepage"
+                    | "documentation"
+                    | "readme"
+                    | "keywords"
+                    | "categories"
+                    | "publish"
+                    | "rust-version"
+            )
+        }) {
+            return Ok(vec![]);
+        }
+        if root
+            .get("dependencies")
+            .and_then(|d| d.as_table())
+            .is_some_and(|deps| {
+                deps.values().any(|v| {
+                    !v.is_str()
+                        && !v.as_table().is_some_and(|t| {
+                            t.contains_key("version")
+                                && t.keys().all(|k| {
+                                    matches!(
+                                        k.as_str(),
+                                        "version" | "features" | "default-features" | "optional"
+                                    )
+                                })
+                        })
+                })
+            })
+        {
+            return Ok(vec![]);
+        }
+        return Ok(rust_unary_apis(&raw("src/lib.rs")?));
+    }
+    if candidate.language != "Python" {
+        return Ok(vec![]);
+    }
+    let terms = query
+        .split_whitespace()
+        .filter(|w| w.len() > 2)
+        .map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>();
+    let mut candidates = names
+        .iter()
+        .filter_map(|path| {
+            let module = path.strip_suffix(".py")?;
+            let parts = module.split('/').collect::<Vec<_>>();
+            if parts.len() > 8
+                || parts.iter().any(|p| {
+                    !api_identifier(p)
+                        || matches!(
+                            *p,
+                            "test"
+                                | "tests"
+                                | "examples"
+                                | "docs"
+                                | "setup"
+                                | "conftest"
+                                | "scripts"
+                        )
+                })
+                || parts.last()?.starts_with("test_")
+            {
+                return None;
+            }
+            for i in 1..parts.len() {
+                if !names.contains(format!("{}/__init__.py", parts[..i].join("/")).as_str()) {
+                    return None;
+                }
+            }
+            let lower = path.to_ascii_lowercase();
+            let score = terms.iter().filter(|t| lower.contains(t.as_str())).count();
+            Some((score, *path))
+        })
+        .collect::<Vec<_>>();
+    candidates.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
+    let mut found = Vec::new();
+    for (_, path) in candidates.into_iter().take(6) {
+        found.extend(python_unary_apis(path, &raw(path)?));
+        if found.len() >= 16 {
+            break;
+        }
+    }
+    found.truncate(16);
+    Ok(found)
+}
+#[cfg(test)]
+mod public_unary_tests {
+    use super::*;
+    #[test]
+    fn inventories_only_unary_callable_shapes() {
+        let p = python_unary_apis(
+            "pkg/tool.py",
+            "def good(s: str) -> str:\n return s\n\ndef wrong(a,b):\n return a\n\nasync def later(a):\n return a\n",
+        );
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].symbol, "good");
+        assert_eq!(p[0].input, "text");
+        let r = rust_unary_apis(
+            "pub fn good(s: &str)->String{s.to_owned()} pub fn wrong(x:i32)->i32{x}",
+        );
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].symbol, "good");
+    }
+}

@@ -53,6 +53,16 @@ class CargoNativeAcceptance(unittest.TestCase):
             with self.subTest(req=req), self.assertRaises(ValueError):
                 resolver.validate("cargo", req)
 
+    def test_reviewed_feature_spec(self):
+        value = '{"version":"=1.0.154","features":["alloc"],"default-features":false}'
+        self.assertEqual(resolver.cargo_dependency(value)["features"], ["alloc"])
+        resolver.validate("cargo", {"serde_json": value})
+        for bad in ('{"version":"1","path":"../a"}','{"version":"1","git":"https://example.org"}',
+                    '{"version":"1","optional":true}','{"version":"1","features":["a","a"]}',
+                    '{"version":"1","version":"2"}','{"version":"1","default-features":"false"}'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                resolver.validate("cargo", {"serde_json": bad})
+
     def test_unconfigured_tool(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
                 os.environ, {"COMPOSER_NATIVE_CARGO": ""}):
@@ -77,6 +87,10 @@ class CargoNativeAcceptance(unittest.TestCase):
             self.assertIn("serde_core", names)
             self.assertTrue(result["evidence"]["archive_checksums_verified"])
             self.assertFalse(result["behavior_verified"])
+            self.assertEqual(before, snapshot())
+            featured = resolver.resolve("cargo", {"serde_json": '{"version":"=1.0.154","features":["alloc"],"default-features":false}'}, cache)
+            self.assertEqual(featured["packages"][0]["source"], "registry+https://github.com/rust-lang/crates.io-index")
+            self.assertIn("serde_json", {p["name"] for p in featured["packages"]})
             self.assertEqual(before, snapshot())
             repeated = resolver.resolve("cargo", {"itoa": "=1.0.18", "serde_json": "=1.0.154"}, cache)
             self.assertEqual(result["evidence"]["cargo_lock_sha256"],

@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -57,7 +58,39 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def validate(ecosystem, requirements):
+def cargo_dependency(value):
+    # JSON object is a backwards-compatible encoded reviewed dependency spec.
+    # Cargo itself remains responsible for semver and feature resolution.
+    def unique(pairs):
+        out = {}
+        for k, v in pairs:
+            require(k not in out, "duplicate Cargo dependency field")
+            out[k] = v
+        return out
+    if value.startswith("{"):
+        d = json.loads(value, object_pairs_hook=unique)
+        require(isinstance(d, dict) and set(d) <= {"version", "features", "default-features"},
+                "unsupported Cargo dependency fields")
+        require(isinstance(d.get("version"), str), "Cargo version required")
+        require(type(d.get("default-features", True)) is bool, "invalid default-features")
+        features = d.get("features", [])
+        require(isinstance(features, list) and len(features) <= 32
+                and all(isinstance(f, str) and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.+-]{0,63}", f) for f in features)
+                and len(set(features)) == len(features), "invalid Cargo features")
+        version = d["version"]
+    else:
+        d, version = value, value
+    require(re.fullmatch(r"[0-9A-Za-z.*+^~<>=, -]{1,128}", version), "invalid Cargo version")
+    return d
+
+def cargo_toml_dependency(value):
+    d = cargo_dependency(value)
+    if isinstance(d, str):
+        return json.dumps(d)
+    return "{ " + ", ".join(k + " = " + json.dumps(v) for k,v in sorted(d.items())) + " }"
+
+
+def validate(ecosystem, requirements, root_manifest=None):
     require(isinstance(requirements, dict) and 1 <= len(requirements) <= 64,
             "provide 1-64 explicit dependency constraints")
     for name, version in requirements.items():
@@ -68,7 +101,7 @@ def validate(ecosystem, requirements):
                      and PY_REQ.fullmatch(name + version))
         elif ecosystem == "cargo":
             valid = (re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name)
-                     and re.fullmatch(r"[0-9A-Za-z.*+^~<>=, -]{1,128}", version)
+                     and (root_manifest is not None or cargo_dependency(version) is not None)
                      and name != "composer-native-resolver-probe")
         elif ecosystem == "npm":
             valid = NPM_NAME.fullmatch(name) and NPM_VERSION.fullmatch(version)
@@ -397,7 +430,7 @@ def cpp_container_plan(ecosystem, req, cache, root, env):
                       "native_output": output}
 
 
-def cargo_resolve(req, cache, root, env):
+def cargo_resolve(req, cache, root, env, root_manifest=None):
     # A reviewed local-registry (index/ and .crate archives), not a user's
     # Cargo home. Do not load project manifests, registry credentials or
     # execute build scripts. Native resolution remains advisory.
@@ -416,9 +449,16 @@ def cargo_resolve(req, cache, root, env):
                       + json.dumps(str(cache)) + '\n', encoding="utf-8")
     manifest = '[package]\nname = "composer-native-resolver-probe"\nversion = "0.0.0"\n'
     manifest += 'edition = "2021"\npublish = false\n[dependencies]\n'
-    manifest += ''.join(json.dumps(n) + ' = ' + json.dumps(v) + '\n'
-                        for n, v in sorted(req.items()))
-    (root / "Cargo.toml").write_text(manifest, encoding="utf-8")
+    if root_manifest is None:
+        manifest += ''.join(json.dumps(n) + ' = ' + cargo_toml_dependency(v) + '\n'
+                            for n, v in sorted(req.items()))
+    root_evidence = None
+    if root_manifest is not None:
+        validator = runpy.run_path(str(Path(__file__).with_name("cargo_root_features.py")))
+        root_evidence = validator["manifest_evidence"](root_manifest, req)
+        validator["verify_runtime"](root_manifest, root_evidence)
+        manifest = root_manifest
+    (root / "Cargo.toml").write_bytes(manifest.encode("utf-8"))
     (root / "src").mkdir()
     (root / "src" / "lib.rs").touch()
     run([str(cargo), "generate-lockfile", "--offline", "--manifest-path",
@@ -431,7 +471,7 @@ def cargo_resolve(req, cache, root, env):
     packages = []
     for node in data["package"]:
         name, version = node["name"], node["version"]
-        if name == "composer-native-resolver-probe" and "source" not in node:
+        if name == (root_evidence["plan"]["package"]["name"] if root_evidence else "composer-native-resolver-probe") and "source" not in node:
             continue
         require(node.get("source") == "registry+https://github.com/rust-lang/crates.io-index"
                 and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", name)
@@ -458,9 +498,12 @@ def cargo_resolve(req, cache, root, env):
                          "index_record": matches[0]})
     require(all(any(p["name"] == n for p in packages) for n in req),
             "Cargo lock omitted a requested dependency")
-    return packages, {"cargo_lock": lock_text, "cargo_lock_sha256":
-                      hashlib.sha256(lock_bytes).hexdigest(),
-                      "archive_checksums_verified": True, "build_executed": False}
+    evidence = {"cargo_lock": lock_text, "cargo_lock_sha256":
+                hashlib.sha256(lock_bytes).hexdigest(),
+                "archive_checksums_verified": True, "build_executed": False}
+    if root_evidence is not None:
+        evidence["cargo_root_manifest"] = root_evidence
+    return packages, evidence
 
 
 RESOLVERS = {"cargo": cargo_resolve, "python": python_resolve, "npm": npm_resolve, "go": go_resolve, "cpp": cpp_resolve,
@@ -468,8 +511,9 @@ RESOLVERS = {"cargo": cargo_resolve, "python": python_resolve, "npm": npm_resolv
              "vcpkg": lambda req, cache, root, env: cpp_container_plan("vcpkg", req, cache, root, env)}
 
 
-def resolve(ecosystem, requirements, cache):
-    validate(ecosystem, requirements)
+def resolve(ecosystem, requirements, cache, root_manifest=None):
+    require(root_manifest is None or ecosystem == 'cargo', 'root manifest only admitted for Cargo')
+    validate(ecosystem, requirements, root_manifest)
     require(cache.is_dir() and not cache.is_symlink(), "reviewed local cache directory required")
     cache = cache.resolve()
     # Rust canonicalize() returns extended-length Windows drive paths, whereas
@@ -483,7 +527,10 @@ def resolve(ecosystem, requirements, cache):
         cache = candidate
     with tempfile.TemporaryDirectory(prefix="composer-native-resolution-") as temp:
         root = Path(temp)
-        packages, evidence = RESOLVERS[ecosystem](requirements, cache, root, isolated_env(root))
+        if root_manifest is not None:
+            packages, evidence = cargo_resolve(requirements, cache, root, isolated_env(root), root_manifest)
+        else:
+            packages, evidence = RESOLVERS[ecosystem](requirements, cache, root, isolated_env(root))
     require(0 < len(packages) <= MAX_PACKAGES, "missing or oversized native package closure")
     return {"schema_version": 1, "ecosystem": ecosystem, "requirements": requirements,
             "packages": packages, "package_count": len(packages), "evidence": evidence,
@@ -498,9 +545,14 @@ def main():
     parser.add_argument("requirements", type=Path, help="JSON object of reviewed package constraints")
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--reviewed-local-cache", action="store_true", required=True)
+    parser.add_argument("--cargo-root-manifest", type=Path)
     args = parser.parse_args()
     try:
-        report = resolve(args.ecosystem, read_json(args.requirements), args.cache)
+        manifest = None
+        if args.cargo_root_manifest is not None:
+            require(args.cargo_root_manifest.is_file() and args.cargo_root_manifest.stat().st_size <= 1024*1024, "invalid Cargo root manifest file")
+            manifest = args.cargo_root_manifest.read_bytes().decode("utf-8")
+        report = resolve(args.ecosystem, read_json(args.requirements), args.cache, manifest)
         print(json.dumps(report, indent=2, sort_keys=True))
         return 0
     except NativeResolutionConflict as exc:

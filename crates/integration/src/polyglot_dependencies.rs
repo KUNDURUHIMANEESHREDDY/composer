@@ -264,8 +264,21 @@ pub(crate) fn prepare(
         request.ecosystem.to_ascii_uppercase()
     ))
     .map(PathBuf::from);
+    let manifest = if request.ecosystem == "cargo" {
+        Some(regular(&runtime_root.join("Cargo.toml"), 1024 * 1024)?)
+    } else {
+        None
+    };
     let (mut report, cache, recovered) =
         resolve_with_fallback(request, fallback.as_deref(), |cache| {
+            if let Some(bytes) = &manifest {
+                return crate::native_resolution::resolve_native_cargo_manifest(
+                    &request.requirements,
+                    cache,
+                    request.reviewed_local_cache,
+                    bytes,
+                );
+            }
             resolve_native_dependencies(
                 &request.ecosystem,
                 &request.requirements,
