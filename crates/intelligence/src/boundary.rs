@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use thiserror::Error;
 
@@ -98,6 +98,25 @@ pub fn analyze_feature_boundary(
         }
     }
 
+    // Build adjacency indexes once, rather than rescanning every graph edge
+    // for each file reached by the feature closure.
+    let known_files: HashSet<&std::path::Path> =
+        graph.files.iter().map(|file| file.path.as_path()).collect();
+    let mut imports_by_file: HashMap<&std::path::Path, Vec<&ImportDependency>> = HashMap::new();
+    for import in &graph.imports {
+        imports_by_file
+            .entry(import.source_file.as_path())
+            .or_default()
+            .push(import);
+    }
+    let mut references_by_file: HashMap<&std::path::Path, Vec<&SymbolReference>> = HashMap::new();
+    for reference in &graph.references {
+        references_by_file
+            .entry(reference.source_file.as_path())
+            .or_default()
+            .push(reference);
+    }
+
     let mut included_files = BTreeSet::new();
     let mut included_symbols = BTreeSet::new();
     let mut pending_files = VecDeque::new();
@@ -113,16 +132,17 @@ pub fn analyze_feature_boundary(
     let mut unresolved_imports = Vec::new();
     let mut unfollowed_references = Vec::new();
     let mut handled_files = BTreeSet::new();
+    let mut incomplete_local_edges = 0;
 
     while let Some(file_path) = pending_files.pop_front() {
         if !handled_files.insert(file_path.clone()) {
             continue;
         }
 
-        for import in graph
-            .imports
-            .iter()
-            .filter(|import| import.source_file == file_path)
+        for &import in imports_by_file
+            .get(file_path.as_path())
+            .into_iter()
+            .flatten()
         {
             match import.resolution {
                 ImportResolution::Local => {
@@ -131,8 +151,21 @@ pub fn analyze_feature_boundary(
                     } else {
                         import.resolved_files.clone()
                     };
+                    if targets.is_empty()
+                        || targets.iter().any(|target| !known_files.contains(target.as_path()))
+                    {
+                        // Do not advertise incomplete graph edges as resolved.
+                        let mut unresolved = import.clone();
+                        unresolved.resolution = ImportResolution::UnresolvedOrExternal;
+                        unresolved.resolved_file = None;
+                        unresolved.resolved_files.clear();
+                        unresolved_imports.push(unresolved);
+                        incomplete_local_edges += 1;
+                    }
                     for target in targets {
-                        if included_files.insert(target.clone()) {
+                        if known_files.contains(target.as_path())
+                            && included_files.insert(target.clone())
+                        {
                             pending_files.push_back(target);
                         }
                     }
@@ -150,10 +183,10 @@ pub fn analyze_feature_boundary(
         // Call references are followed only when their target file is already
         // connected by a resolved import (or is this same file). Repository-wide
         // name matching alone is not sufficient evidence to pull in another file.
-        for reference in graph
-            .references
-            .iter()
-            .filter(|reference| &reference.source_file == file_path)
+        for &reference in references_by_file
+            .get(file_path.as_path())
+            .into_iter()
+            .flatten()
         {
             match reference.resolution {
                 SymbolResolution::ScopedNameMatch
@@ -191,6 +224,31 @@ pub fn analyze_feature_boundary(
         "Call references are linked by unique symbol-name matches only and followed across files only when a resolved import already connects the target file; this is not compiler-verified.".to_owned(),
         "Whole source files are included. Unrelated declarations in the same file may be included to preserve local context.".to_owned(),
     ];
+
+    if graph.summary.inventory_truncated || graph.summary.files_skipped > 0 {
+        warnings.push(format!(
+            "Repository analysis is incomplete (truncated={}, skipped files={}); absence of a dependency is not evidence that it does not exist.",
+            graph.summary.inventory_truncated, graph.summary.files_skipped
+        ));
+    }
+    let syntax_errors = graph
+        .files
+        .iter()
+        .filter(|file| included_files.contains(&file.path) && file.has_syntax_errors)
+        .count();
+    if syntax_errors > 0 {
+        warnings.push(format!(
+            "{syntax_errors} included file(s) have parser errors; dependency coverage is incomplete."
+        ));
+    }
+    if incomplete_local_edges > 0 {
+        warnings.push(format!(
+            "{incomplete_local_edges} local import edge(s) lacked analyzed targets; recorded as unresolved."
+        ));
+    }
+    if included_files.iter().any(|file| !known_files.contains(file.as_path())) {
+        warnings.push("A seed symbol points to a file absent from the analyzed inventory.".into());
+    }
 
     if !unresolved_imports.is_empty() {
         warnings.push(format!(
@@ -500,6 +558,56 @@ mod tests {
                 .unwrap();
         assert_eq!(boundary.included_files.len(), 3);
         assert!(boundary.unfollowed_symbol_references.is_empty());
+    }
+
+    #[test]
+    fn missing_local_targets_are_unresolved_not_included() {
+        let mut input = graph();
+        let missing = PathBuf::from("src/missing.rs");
+        input.imports[0].resolved_files.push(missing.clone());
+        let result =
+            analyze_feature_boundary(&input, "authentication", "auth", &["sym-auth".into()])
+                .unwrap();
+        assert!(!result.included_files.contains(&missing));
+        assert!(result.included_files.contains(&PathBuf::from("src/token.rs")));
+        assert_eq!(result.unresolved_imports.len(), 1);
+        assert_eq!(
+            result.unresolved_imports[0].resolution,
+            ImportResolution::UnresolvedOrExternal
+        );
+    }
+
+    #[test]
+    fn incomplete_inventory_and_parser_errors_are_visible() {
+        let mut input = graph();
+        input.summary.inventory_truncated = true;
+        input.summary.files_skipped = 1;
+        input.files[0].has_syntax_errors = true;
+        let result =
+            analyze_feature_boundary(&input, "authentication", "auth", &["sym-auth".into()])
+                .unwrap();
+        assert!(result.warnings.iter().any(|w| w.contains("analysis is incomplete")));
+        assert!(result.warnings.iter().any(|w| w.contains("parser errors")));
+    }
+
+    #[test]
+    fn cyclic_import_closure_terminates_without_duplicates() {
+        let mut input = graph();
+        input.imports.push(ImportDependency {
+            source_file: PathBuf::from("src/token.rs"),
+            target: "crate::auth".into(),
+            kind: "use_declaration".into(),
+            line: 1,
+            resolution: ImportResolution::Local,
+            resolved_file: Some(PathBuf::from("src/auth.rs")),
+            resolved_files: vec![PathBuf::from("src/auth.rs")],
+        });
+        let result =
+            analyze_feature_boundary(&input, "authentication", "auth", &["sym-auth".into()])
+                .unwrap();
+        assert_eq!(result.included_files.len(), 2);
+        assert_eq!(result.included_symbol_ids.len(), 2);
+        assert!(result.unresolved_imports.is_empty());
     }
 
     #[test]
