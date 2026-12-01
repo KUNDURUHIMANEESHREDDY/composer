@@ -8,6 +8,8 @@ report, not supply-chain approval or behavioral integration evidence.
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import hashlib
 import json
 import os
@@ -164,11 +166,20 @@ def npm_resolve(req, cache, root, env):
         require(isinstance(row.get("integrity"), str) and
                 re.fullmatch(r"sha(?:512|384|256|1)-[A-Za-z0-9+/=]+", row["integrity"]),
                 "registry lock integrity missing")
+        archive_sha512 = None
+        if row["integrity"].startswith("sha512-"):
+            try:
+                raw = base64.b64decode(row["integrity"][7:], validate=True)
+                if len(raw) == 64:
+                    archive_sha512 = raw.hex()
+            except (ValueError, binascii.Error):
+                pass
         packages.append({"path": path, "version": row["version"],
                          "integrity": row["integrity"], "requires": row.get("dependencies", {}),
+                         "archive_sha512": archive_sha512,
                          "optional": row.get("optional", False)})
     require(not (root / "node_modules").exists(), "unexpected npm installation")
-    return packages, {"lock_sha256": digest(lock), "lock": read_json(lock),
+    return packages, {"lock_sha256": digest(lock), "lock": read_json(lock), "manifest": manifest,
                       "lifecycle_scripts_disabled": True, "archive_bytes_verified": False}
 
 
@@ -204,7 +215,31 @@ def go_resolve(req, cache, root, env):
                          "sum": row.get("Sum"), "go_mod_sum": row.get("GoModSum")})
     require(all(row["sum"] and row["go_mod_sum"] for row in packages),
             "Go module checksum evidence missing")
+    # Retain exact bytes needed by the isolated Go compiler, including
+    # lower-version go.mod metadata fetched during minimum-version selection.
+    downloads = root / "modcache" / "cache" / "download"
+    proxy_files = {}
+    total = 0
+    for path in sorted(downloads.rglob("*")):
+        if path.suffix not in (".mod", ".info", ".zip") or not path.is_file():
+            continue
+        require(not path.is_symlink(), "unsafe Go download cache file")
+        relative = path.relative_to(downloads).as_posix()
+        original = cache.joinpath(*relative.split("/"))
+        require(original.is_file() and not original.is_symlink() and original.resolve().is_relative_to(cache),
+                "Go proxy artifact outside reviewed cache")
+        size = path.stat().st_size
+        total += size
+        require(0 < size <= 32 * 1024 * 1024 and total <= 64 * 1024 * 1024
+                and len(proxy_files) < 512, "Go proxy artifacts exceed build bounds")
+        sha = digest(path)
+        require(original.stat().st_size == size and digest(original) == sha,
+                "Go downloaded artifact differs from reviewed proxy")
+        proxy_files[relative] = sha
+    require(proxy_files, "Go proxy archive inventory missing")
     return packages, {"graph": graph.splitlines(), "go_sum_sha256": digest(root / "go.sum"),
+                      "go_mod": (root / "go.mod").read_text(encoding="utf-8"),
+                      "proxy_files": proxy_files,
                       "go_sum": (root / "go.sum").read_text(encoding="utf-8"),
                       "sumdb_online_verified": False, "trusted_local_proxy_only": True}
 

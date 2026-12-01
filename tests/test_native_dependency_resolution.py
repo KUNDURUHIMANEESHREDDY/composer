@@ -96,6 +96,8 @@ class NativeResolutionTests(unittest.TestCase):
             self.assertEqual({p["name"]: p["version"] for p in result["packages"]},
                              {"example.org/alpha": "v1.0.0", "example.org/beta": "v1.1.0"})
             self.assertTrue(all(p["sum"] and p["go_mod_sum"] for p in result["packages"]))
+            self.assertIn("example.org/beta v1.1.0", result["evidence"]["go_mod"])
+            self.assertTrue(any(p.endswith("v1.1.0.zip") for p in result["evidence"]["proxy_files"]))
             with self.assertRaises(RuntimeError):
                 resolver.resolve("go", {"example.org/alpha": "v9.0.0"}, proxy)
 

@@ -70,3 +70,20 @@ requests/idna and zlib with independent contracts and wrong-oracle rollback.
 It requires the existing native resolver environment, COMPOSER_REQUESTS_WHEELHOUSE,
 COMPOSER_ZLIB_PC_CACHE, COMPOSER_ZLIB_VERSION, and exact reviewed Python/GCC
 image IDs. These fixtures have no live result until executed successfully.
+
+## npm and Go module archives
+
+The dependency-aware binding also accepts npm for JavaScript/TypeScript and go
+for a single Go source-file entrypoint (not a go.mod project). npm resolution
+records SHA-512 archive identities, then stages only the corresponding content
+files in a temporary npm cache. The immutable runtime executes npm ci offline,
+with lifecycle scripts disabled, validates the lock and dependency tree, then
+runs the copied source. Optional and platform-specific lock nodes are rejected.
+Go resolution records the exact go.mod/go.sum, selected module graph, and
+SHA-256 of downloaded proxy files. The runtime downloads exclusively from that
+read-only local proxy, compares selected modules and lock bytes, runs go mod
+verify, and compiles with -mod=readonly before executing the contract. No source
+project go.mod is silently rewritten. Missing artifacts fail closed, even when
+metadata-only planning succeeds. Package identity depends on operator-reviewed
+caches; Go checksum-database verification is not established. These paths still
+require real immutable-image contract acceptance.

@@ -11,6 +11,9 @@ const MAX_FILE: u64 = 32 * 1024 * 1024;
 const MAX_TOTAL: u64 = 64 * 1024 * 1024;
 const MAX_PACKAGES: usize = 128;
 
+#[path = "polyglot_module_archives.rs"]
+mod module_archives;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PolyglotDependencyRequest {
@@ -26,7 +29,9 @@ fn invalid(message: &str) -> PolyglotError {
 }
 fn compatible(ecosystem: &str, language: SourceLanguage) -> bool {
     matches!((ecosystem, language), ("python", SourceLanguage::Python)
-        | ("cpp", SourceLanguage::C | SourceLanguage::Cpp))
+        | ("cpp", SourceLanguage::C | SourceLanguage::Cpp)
+        | ("npm", SourceLanguage::JavaScript | SourceLanguage::TypeScript)
+        | ("go", SourceLanguage::Go))
 }
 pub(crate) fn validate_requests(options: &PolyglotOptions, requests: &[PolyglotDependencyRequest])
     -> Result<(), PolyglotError> {
@@ -35,7 +40,8 @@ pub(crate) fn validate_requests(options: &PolyglotOptions, requests: &[PolyglotD
         let component = options.components.get(request.component_index)
             .ok_or_else(|| invalid("dependency component index out of bounds"))?;
         if !seen.insert(request.component_index) || !request.reviewed_local_cache
-            || !compatible(&request.ecosystem, component.language) {
+            || !compatible(&request.ecosystem, component.language)
+            || (request.ecosystem == "go" && component.entrypoint.extension().and_then(|x| x.to_str()) != Some("go")) {
             return Err(invalid("duplicate, unreviewed or unsupported dependency runtime request"));
         }
     }
@@ -167,6 +173,9 @@ pub(crate) fn prepare(request: &PolyglotDependencyRequest, root: &Path)
             fs::write(directory.join(wheel), bytes)?;
         }
         fs::write(root.join("requirements.lock"), lock)?;
+    } else if matches!(request.ecosystem.as_str(), "npm" | "go") {
+        let plan = crate::polyglot_dependencies::module_archives::plan(&report)?;
+        crate::polyglot_dependencies::module_archives::stage(&plan, &request.cache, root)?;
     } else if request.ecosystem == "cpp" {
         for (name, bytes) in pc_metadata(&report)? {
             fs::write(root.join(name), bytes)?;
@@ -176,7 +185,8 @@ pub(crate) fn prepare(request: &PolyglotDependencyRequest, root: &Path)
     }
     fs::write(root.join("resolution.json"), serde_json::to_vec_pretty(&report)?)?;
     validate_prepared(root, match request.ecosystem.as_str() {
-        "python" => SourceLanguage::Python, _ => SourceLanguage::C
+        "python" => SourceLanguage::Python, "npm" => SourceLanguage::JavaScript,
+        "go" => SourceLanguage::Go, _ => SourceLanguage::C
     })?;
     Ok(report)
 }
@@ -209,6 +219,8 @@ pub(crate) fn validate_prepared(root: &Path, language: SourceLanguage) -> Result
                 return Err(invalid("staged dependency digest mismatch"));
             }
         }
+    } else if matches!(language, SourceLanguage::JavaScript | SourceLanguage::TypeScript | SourceLanguage::Go) {
+        module_archives::validate(&module_archives::plan(&report)?, root)?;
     } else {
         for (name, expected) in pc_metadata(&report)? {
             if regular(&root.join(name), 1024 * 1024)? != expected {
@@ -223,6 +235,8 @@ pub(crate) fn dependency_runtime_script(language: SourceLanguage, base: &str) ->
         SourceLanguage::Python => Ok(format!(
             "set -eu; python3 -I -m pip --isolated install --no-index --only-binary=:all: --ignore-installed --no-cache-dir --require-hashes --find-links /deps/wheels --target /tmp/dependencies -r /deps/requirements.lock > /case/dependencies.log 2>&1; export PYTHONPATH=/tmp/dependencies; {base}"
         )),
+        SourceLanguage::JavaScript | SourceLanguage::TypeScript | SourceLanguage::Go =>
+            module_archives::runtime_script(language),
         SourceLanguage::C | SourceLanguage::Cpp => {
             // Fixed shell; no eval or caller-controlled command text.
             // Compare every selected version and every public/private edge
