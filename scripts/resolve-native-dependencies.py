@@ -142,7 +142,8 @@ def npm_resolve(req, cache, root, env):
     (root / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
     # Offline npm can write cache bookkeeping. Caller supplies a disposable
     # cache, never a project checkout or a private shared cache.
-    env.update(NPM_CONFIG_USERCONFIG=os.devnull, NPM_CONFIG_GLOBALCONFIG=os.devnull)
+    env.update(NPM_CONFIG_USERCONFIG=str(root / "home" / "empty-user.npmrc"),
+               NPM_CONFIG_GLOBALCONFIG=str(root / "home" / "empty-global.npmrc"))
     run(["npm", "install", "--offline", "--package-lock-only", "--ignore-scripts",
          "--no-audit", "--no-fund", "--registry=https://registry.npmjs.org/",
          "--cache", str(cache)], root, env)
