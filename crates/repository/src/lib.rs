@@ -378,12 +378,17 @@ fn walk_manifests(
     manifests: &mut Vec<String>,
     truncated: &mut bool,
 ) -> Result<(), RepositoryError> {
-    if depth > MAX_INVENTORY_DEPTH || *truncated {
+    if depth > MAX_INVENTORY_DEPTH {
+        *truncated = true;
+        return Ok(());
+    }
+    if *visited_files > MAX_INVENTORY_FILES {
         return Ok(());
     }
 
-    for entry in fs::read_dir(current)? {
-        let entry = entry?;
+    let mut entries = fs::read_dir(current)?.collect::<Result<Vec<_>, _>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
         let file_type = entry.file_type()?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
@@ -395,7 +400,7 @@ fn walk_manifests(
         let path = entry.path();
         if file_type.is_dir() {
             walk_manifests(root, &path, depth + 1, visited_files, manifests, truncated)?;
-            if *truncated {
+            if *visited_files > MAX_INVENTORY_FILES {
                 break;
             }
         } else if file_type.is_file() {
@@ -572,6 +577,26 @@ mod tests {
                 Err(RepositoryError::InvalidGitHubUrl)
             ));
         }
+    }
+
+    #[test]
+    fn inventory_reports_depth_limit_and_continues_other_branches() {
+        let root = std::env::temp_dir().join(format!("composer-inventory-{}", Uuid::new_v4()));
+        let mut deep = root.join("a-deep");
+        for _ in 0..MAX_INVENTORY_DEPTH {
+            deep.push("nested");
+        }
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("Cargo.toml"), "").unwrap();
+        let shallow = root.join("z-shallow");
+        fs::create_dir_all(&shallow).unwrap();
+        fs::write(shallow.join("package.json"), "{}").unwrap();
+        let result = inventory_manifests(&root);
+        fs::remove_dir_all(&root).unwrap();
+        let (manifests, languages, truncated) = result.unwrap();
+        assert!(truncated);
+        assert_eq!(manifests, ["z-shallow/package.json"]);
+        assert_eq!(languages, ["javascript"]);
     }
 
     #[test]
