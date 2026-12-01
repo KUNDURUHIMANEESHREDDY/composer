@@ -49,6 +49,7 @@ def main():
                 assert "kunduruhimaneeshreddy/" not in candidate["upstream_repository"].lower()
                 assert candidate["package"] and candidate["public_symbol"] and candidate["version_requirement"]
             print(json.dumps(component), flush=True)
+        print("DISCOVERY_REPORT "+json.dumps(report), flush=True)
         print("PASS live real-model requirements-driven discovery for both interfaces")
         print("NOT verified: candidate semantics, source/license review, integration, execution or deployment")
 

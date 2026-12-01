@@ -8,6 +8,8 @@ on:
       - 'tests/test_engine_fullstack.py'
       - 'tests/test_engine_real_model.py'
       - 'tests/test_engine_discovery.py'
+      - 'tests/test_engine_assembly.py'
+      - 'scripts/run_reviewed_rust_batch.py'
       - 'scripts/accept-composer-engine-model.sh'
       - '.github/workflows/engine-image-acceptance.yml'
       - 'apps/**'
@@ -36,4 +38,11 @@ jobs:
       - name: Real-model bounded construction and atomic publication
         run: bash scripts/accept-composer-engine-model.sh composer-engine:acceptance
       - name: Requirements-driven upstream discovery (metadata only)
-        run: bash scripts/accept-composer-engine-model.sh composer-engine:acceptance discovery
+        run: |
+          set -o pipefail
+          bash scripts/accept-composer-engine-model.sh composer-engine:acceptance discovery | tee "$RUNNER_TEMP/composer-discovery.log"
+      - name: Verify reviewed assembly and execute combined application in engine
+        run: |
+          bash scripts/prefetch-pinned-rust-verifier.sh
+          cargo build --locked --jobs 2 -p composer-cli --bin composer-assemble-discovery
+          python3 tests/test_engine_assembly.py "$RUNNER_TEMP/composer-discovery.log" target/debug/composer-assemble-discovery composer-engine:acceptance

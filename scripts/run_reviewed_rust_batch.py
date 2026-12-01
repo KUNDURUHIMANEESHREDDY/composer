@@ -77,6 +77,8 @@ def run_reviewed_rust(bundle, cache, inventory, requests, image):
             raise ValueError("missing reviewed archive closure")
     with tempfile.TemporaryDirectory(prefix="composer-runtime-vendor-") as tmp:
         vendor=Path(tmp)
+        # The sandbox UID must be able to read the disposable, pinned vendor tree.
+        vendor.chmod(0o755)
         stage_vendor(bundle,cache,inventory["archive_sha256"],vendor)
         name="composer-combined-"+uuid.uuid4().hex
         cmd=["docker","run","--rm","-i","--pull=never","--name",name,"--network=none",
