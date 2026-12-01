@@ -13,6 +13,7 @@ import socketserver
 import signal
 import subprocess
 import sys
+import uuid
 
 MAX_REQUEST = 256 * 1024
 MAX_REPLY = 2 * 1024 * 1024
@@ -41,6 +42,7 @@ class Policy:
         require(DIGEST.fullmatch(verifier) and DIGEST.fullmatch(engine), "exact image IDs required")
         require(uid > 0 and gid > 0, "non-root user required")
         self.active = set()
+        self.session = uuid.uuid4().hex
 
     def mount(self, value, target, readonly):
         match = re.fullmatch(r"type=bind,source=([^,]+),target=([^,]+)(,readonly)?", value)
@@ -128,17 +130,46 @@ class Policy:
         self.active.add(name)
         return args,None
 
+    def owned_id(self, name):
+        # A rejected Docker launch can collide with an unrelated container.
+        # Never inspect logs or remove by caller-supplied name alone. Resolve
+        # our private session label to an immutable container ID first.
+        p = subprocess.run(
+            ["docker","inspect","--format",'{{.Id}} {{index .Config.Labels "com.composer.verifier.session"}}',name],
+            text=True,capture_output=True,timeout=15,
+        )
+        fields = p.stdout.strip().split()
+        if p.returncode or len(fields)!=2 or not re.fullmatch(r"[0-9a-f]{64}",fields[0]) or fields[1]!=self.session:
+            return None
+        return fields[0]
+
+    def cleanup_worker(self, name):
+        owned = self.owned_id(name)
+        if owned is not None:
+            subprocess.run(["docker","rm","-f",owned],capture_output=True,timeout=15)
+        self.active.discard(name)
+
     def dispatch(self, args, stdin):
         command, immediate=self.authorize(args,stdin)
         if command is None:
             return {"code":0,"stdout":immediate,"stderr":""}
+        original = command
+        if command[0]=="run":
+            command = [command[0],"--label=com.composer.verifier.session="+self.session,*command[1:]]
+        else:
+            owned = self.owned_id(command[-1])
+            if owned is None:
+                if command[:2]==["rm","-f"]:
+                    self.active.discard(command[-1])
+                raise Rejected("worker ownership not established")
+            command = [*command[:-1],owned]
         try:
             p=subprocess.run(["docker",*command],input=stdin,text=True,capture_output=True,timeout=200)
             require(len(p.stdout.encode())+len(p.stderr.encode())<MAX_REPLY//2,"worker output exceeds bound")
             return {"code":p.returncode,"stdout":p.stdout,"stderr":p.stderr}
         finally:
-            if command[:2]==["rm","-f"]:
-                self.active.discard(command[2])
+            if original[:2]==["rm","-f"]:
+                self.active.discard(original[-1])
 
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
@@ -167,8 +198,8 @@ def serve(path, root, verifier, engine):
             server.serve_forever()
     finally:
         os.umask(old)
-        for name in policy.active:
-            subprocess.run(["docker","rm","-f",name],capture_output=True,timeout=15)
+        for name in list(policy.active):
+            policy.cleanup_worker(name)
         Path(path).unlink(missing_ok=True)
 
 def client():

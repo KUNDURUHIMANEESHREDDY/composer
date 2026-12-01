@@ -3,6 +3,8 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+from subprocess import CompletedProcess
 
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]/"scripts"))
 from composer_verifier_broker import Policy, Rejected, RUNTIME, SCRIPTS
@@ -80,6 +82,21 @@ class BrokerPolicy(unittest.TestCase):
         self.reject(["exec","-it",self.name,"sh"])
         self.reject(["rm","-f","unrelated-container"])
         self.reject(["image","inspect","--format","{{.Id}}","unapproved:latest"])
+
+    def test_collision_cannot_remove_unrelated_worker(self):
+        self.policy.active.add(self.name)
+        with patch("composer_verifier_broker.subprocess.run") as call:
+            call.return_value=CompletedProcess([],0,"c"*64+" foreign-session\n","")
+            with self.assertRaises(Rejected):
+                self.policy.dispatch(["rm","-f",self.name],"")
+            self.assertEqual(call.call_count,1)
+            self.assertEqual(call.call_args.args[0][1],"inspect")
+        self.policy.active.add(self.name)
+        with patch("composer_verifier_broker.subprocess.run") as call:
+            call.side_effect=[CompletedProcess([],0,"c"*64+" "+self.policy.session+"\n",""),
+                              CompletedProcess([],0,"","")]
+            self.policy.dispatch(["rm","-f",self.name],"")
+            self.assertEqual(call.call_args.args[0],["docker","rm","-f","c"*64])
 
     def test_mount_controls(self):
         args=self.build()
