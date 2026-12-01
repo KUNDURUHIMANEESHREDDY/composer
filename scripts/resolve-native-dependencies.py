@@ -82,8 +82,10 @@ def isolated_env(root):
            if key in os.environ}
     home = root / "home"
     home.mkdir()
+    scratch = root / "scratch"
+    scratch.mkdir()
     env.update(HOME=str(home), USERPROFILE=str(home), APPDATA=str(home),
-               LOCALAPPDATA=str(home), TEMP=str(root), TMP=str(root), TMPDIR=str(root),
+               LOCALAPPDATA=str(home), TEMP=str(scratch), TMP=str(scratch), TMPDIR=str(scratch),
                CI="true", NO_COLOR="1", GIT_ALLOW_PROTOCOL="", GIT_TERMINAL_PROMPT="0")
     return env
 

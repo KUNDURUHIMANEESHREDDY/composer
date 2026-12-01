@@ -28,6 +28,16 @@ def wheel(root, name, version, dependencies=()):
 
 
 class NativeResolutionTests(unittest.TestCase):
+    def test_native_temp_root_is_separate_from_workspace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            env = resolver.isolated_env(root)
+            for key in ("TEMP", "TMP", "TMPDIR"):
+                scratch = Path(env[key]).resolve()
+                self.assertNotEqual(scratch, root)
+                self.assertTrue(scratch.is_relative_to(root))
+                self.assertTrue(scratch.is_dir())
+
     def test_unsafe_input_refused(self):
         for ecosystem, req in [
             ("python", {"foo": "@https://example.com/x"}),
