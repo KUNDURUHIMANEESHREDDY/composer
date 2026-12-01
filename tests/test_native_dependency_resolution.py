@@ -77,6 +77,16 @@ class NativeResolutionTests(unittest.TestCase):
                 resolver.resolve("python", {"composer-alpha": "==1.0.0", "composer-gamma": "==1.0.0"}, cache)
             self.assertEqual(original, {p.name: resolver.digest(p) for p in cache.iterdir()})
 
+    @unittest.skipUnless(os.name == "nt", "Windows extended-length path regression")
+    def test_python_extended_length_cache_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp).resolve()
+            wheel(cache, "composer-alpha", "1.0.0")
+            extended = Path("\\\\?\\" + str(cache))
+            normal_report = resolver.resolve("python", {"composer-alpha": "==1.0.0"}, cache)
+            extended_report = resolver.resolve("python", {"composer-alpha": "==1.0.0"}, extended)
+            self.assertEqual(normal_report["packages"], extended_report["packages"])
+
     def test_direct_url_wheel_rejected_before_pip(self):
         with tempfile.TemporaryDirectory() as tmp:
             cache = Path(tmp)

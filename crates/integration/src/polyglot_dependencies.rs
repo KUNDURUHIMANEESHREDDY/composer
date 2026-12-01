@@ -17,6 +17,8 @@ const MAX_PACKAGES: usize = 128;
 
 #[path = "polyglot_cargo.rs"]
 mod cargo_archives;
+#[path = "polyglot_dependency_edges.rs"]
+mod dependency_edges;
 #[path = "polyglot_module_archives.rs"]
 mod module_archives;
 
@@ -219,21 +221,64 @@ fn pc_metadata(report: &serde_json::Value) -> Result<BTreeMap<String, Vec<u8>>, 
     );
     Ok(files)
 }
+// Only an explicit native solver conflict is eligible for one retry. Integrity,
+// review, transport and runtime failures never trigger fallback.
+fn resolve_with_fallback<F>(
+    request: &PolyglotDependencyRequest,
+    fallback: Option<&Path>,
+    mut solve: F,
+) -> Result<(serde_json::Value, PathBuf, bool), PolyglotError>
+where
+    F: FnMut(&Path) -> Result<serde_json::Value, crate::VerifiedRustError>,
+{
+    match solve(&request.cache) {
+        Ok(report) => Ok((report, request.cache.clone(), false)),
+        Err(error) => {
+            let recoverable = matches!(&error,crate::VerifiedRustError::Dependency(msg) if msg.starts_with("native dependency resolution: metadata request failed: dependency resolution conflict:"));
+            let Some(cache) = fallback
+                .filter(|p| *p != request.cache && request.reviewed_local_cache && recoverable)
+            else {
+                return Err(invalid(&format!(
+                    "native dependency resolution refused: {error}"
+                )));
+            };
+            // The native bridge independently canonicalizes and checks the same reviewed root.
+            let report = solve(cache).map_err(|e| {
+                invalid(&format!(
+                    "native constraint-preserving recovery failed: {e}"
+                ))
+            })?;
+            Ok((report, cache.to_path_buf(), true))
+        }
+    }
+}
+
 pub(crate) fn prepare(
     request: &PolyglotDependencyRequest,
     root: &Path,
     runtime_root: &Path,
 ) -> Result<serde_json::Value, PolyglotError> {
-    let report = resolve_native_dependencies(
-        &request.ecosystem,
-        &request.requirements,
-        &request.cache,
-        request.reviewed_local_cache,
-    )
-    .map_err(|e| invalid(&format!("native dependency resolution refused: {e}")))?;
+    let fallback = std::env::var_os(format!(
+        "COMPOSER_NATIVE_FALLBACK_{}",
+        request.ecosystem.to_ascii_uppercase()
+    ))
+    .map(PathBuf::from);
+    let (mut report, cache, recovered) =
+        resolve_with_fallback(request, fallback.as_deref(), |cache| {
+            resolve_native_dependencies(
+                &request.ecosystem,
+                &request.requirements,
+                cache,
+                request.reviewed_local_cache,
+            )
+        })?;
+    report["constraint_preserving_recovery"] = serde_json::json!({
+        "attempts": if recovered {2} else {1}, "recovered": recovered,
+        "constraints_changed":false,"strategy":if recovered {"alternate_operator_reviewed_cache"}else{"primary_cache"}
+    });
     fs::create_dir(root)?;
     if request.ecosystem == "cargo" {
-        cargo_archives::stage(&report, &request.cache, root)?;
+        cargo_archives::stage(&report, &cache, root)?;
         cargo_archives::validate_manifest(&runtime_root.join("Cargo.toml"), &report, root, true)?;
     } else if request.ecosystem == "python" {
         let (lock, wheels) = lock_python(&report)?;
@@ -241,7 +286,7 @@ pub(crate) fn prepare(
         fs::create_dir(&directory)?;
         let mut total = 0u64;
         for (wheel, sha) in wheels {
-            let bytes = regular(&request.cache.join(&wheel), MAX_FILE)?;
+            let bytes = regular(&cache.join(&wheel), MAX_FILE)?;
             total += bytes.len() as u64;
             if total > MAX_TOTAL || format!("{:x}", Sha256::digest(&bytes)) != sha {
                 return Err(invalid("wheel closure digest or aggregate size mismatch"));
@@ -251,7 +296,7 @@ pub(crate) fn prepare(
         fs::write(root.join("requirements.lock"), lock)?;
     } else if matches!(request.ecosystem.as_str(), "npm" | "go") {
         let plan = crate::polyglot_dependencies::module_archives::plan(&report)?;
-        crate::polyglot_dependencies::module_archives::stage(&plan, &request.cache, root)?;
+        crate::polyglot_dependencies::module_archives::stage(&plan, &cache, root)?;
     } else if request.ecosystem == "cpp" {
         for (name, bytes) in pc_metadata(&report)? {
             fs::write(root.join(name), bytes)?;
@@ -372,6 +417,7 @@ pub(crate) fn closure_graph(
 ) -> Result<serde_json::Value, PolyglotError> {
     let mut nodes = Vec::new();
     let mut edges = Vec::new();
+    let mut pending = Vec::new();
     for (i, name) in components.iter().enumerate() {
         nodes.push(serde_json::json!({"id": format!("component:{i}"), "kind":"component", "capability_id":name}));
         if i > 0 {
@@ -408,6 +454,7 @@ pub(crate) fn closure_graph(
             );
             edges.push(serde_json::json!({"from":format!("component:{i}"),"to":id,"kind":"resolved_closure_member"}));
         }
+        dependency_edges::normalize(i, report, &mut edges, &mut pending)?;
     }
     let isolated_version_variants = variants
         .into_iter()
@@ -424,7 +471,7 @@ pub(crate) fn closure_graph(
         .collect::<Vec<_>>();
     Ok(
         serde_json::json!({"schema_version":1,"nodes":nodes,"edges":edges,
-        "isolated_version_variants":isolated_version_variants,"package_edges_normalized":false,"component_scope_preserved":true}),
+        "isolated_version_variants":isolated_version_variants,"package_edges_normalized":pending.is_empty(),"unresolved_native_references":pending,"component_scope_preserved":true}),
     )
 }
 
@@ -456,10 +503,61 @@ mod tests {
             1
         );
         assert_eq!(graph["isolated_version_variants"][0]["ecosystem"], "cargo");
-        assert_eq!(graph["package_edges_normalized"], false);
+        assert_eq!(graph["package_edges_normalized"], true);
         let mut invalid = closures.clone();
         invalid.push(closures[0].clone());
         assert!(closure_graph(&names, &invalid).is_err());
+    }
+    #[test]
+    fn reviewed_fallback_is_bounded_and_does_not_retry_integrity_failures() {
+        let request = PolyglotDependencyRequest {
+            component_index: 0,
+            ecosystem: "cargo".into(),
+            requirements: BTreeMap::from([("demo".into(), "=1.0.0".into())]),
+            cache: PathBuf::from("primary"),
+            reviewed_local_cache: true,
+        };
+        let mut calls = 0;
+        let (_,cache,recovered)=resolve_with_fallback(&request,Some(Path::new("alternate")), |_|{
+            calls+=1;
+            if calls==1 {Err(crate::VerifiedRustError::Dependency("native dependency resolution: metadata request failed: dependency resolution conflict: no matching package".into()))}
+            else {Ok(json!({"requirements":request.requirements}))}
+        }).unwrap();
+        assert!(recovered);
+        assert_eq!(cache, Path::new("alternate"));
+        assert_eq!(calls, 2);
+        let mut calls = 0;
+        assert!(resolve_with_fallback(&request,Some(Path::new("alternate")), |_|{
+            calls+=1; Err(crate::VerifiedRustError::Dependency("native dependency resolution: metadata request failed: dependency resolution refused: checksum mismatch".into()))
+        }).is_err());
+        assert_eq!(calls, 1);
+    }
+    #[test]
+    fn normalizes_native_edges_without_guessing_conditional_or_ambiguous_targets() {
+        let reports = [
+            json!({"ecosystem":"cargo","packages":[{"name":"a","version":"1","dependencies":["b 2"]},{"name":"b","version":"1"},{"name":"b","version":"2"}]}),
+            json!({"ecosystem":"python","packages":[{"name":"A","version":"1","requires":["B_pkg>=1","B_pkg; extra == 'test'"]},{"name":"b-pkg","version":"1"}]}),
+            json!({"ecosystem":"npm","packages":[{"path":"node_modules/a","version":"1","requires":{"b":"^2"}},{"path":"node_modules/b","version":"1"},{"path":"node_modules/a/node_modules/b","version":"2"}]}),
+            json!({"ecosystem":"go","packages":[{"name":"x/a","version":"v1"},{"name":"x/b","version":"v2"}],"evidence":{"graph":["x/a@v1 x/b@v1"]}}),
+            json!({"ecosystem":"cpp","packages":[{"name":"a","version":"1","requires":[],"requires_private":["b >= 1"]},{"name":"b","version":"1"}]}),
+        ];
+        let names = (0..5).map(|i| format!("c{i}")).collect::<Vec<_>>();
+        let closures = reports
+            .iter()
+            .enumerate()
+            .map(|(i, r)| json!({"component_index":i,"resolution":r}))
+            .collect::<Vec<_>>();
+        let g = closure_graph(&names, &closures).unwrap();
+        let edges = g["edges"].as_array().unwrap();
+        for (i, target) in [2, 1, 2, 1, 1].into_iter().enumerate() {
+            assert!(edges.iter().any(|e| e["from"] == format!("package:{i}:0")
+                && e["to"] == format!("package:{i}:{target}")));
+        }
+        assert_eq!(
+            g["unresolved_native_references"].as_array().unwrap().len(),
+            1
+        );
+        assert_eq!(g["package_edges_normalized"], false);
     }
     #[test]
     fn dependency_lock_rejects_untrusted_wheel_paths_and_hashes() {

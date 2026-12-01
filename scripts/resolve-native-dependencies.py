@@ -37,6 +37,10 @@ PC_REQ = re.compile(NAME + r"(?:\s*(?:>=|<=|=|>|<)\s*[A-Za-z0-9._+-]+)?")
 MAX_PACKAGES = 4096
 
 
+class NativeResolutionConflict(RuntimeError):
+    """A native solver reported unsatisfiable or unavailable dependency constraints."""
+
+
 def require(condition, message):
     if not condition:
         raise ValueError(message)
@@ -102,7 +106,19 @@ def run(args, root, env):
                           timeout=120, encoding="utf-8", errors="replace")
     require(len(proc.stdout) <= LIMIT and len(proc.stderr) <= LIMIT, "native output exceeded limit")
     if proc.returncode:
-        raise RuntimeError(f"{args[0]} rejected resolution: {proc.stderr[-1800:]}")
+        message = f"{args[0]} rejected resolution: {proc.stderr[-1800:]}"
+        tool_name = Path(args[0]).stem.lower()
+        diagnostic = proc.stderr.lower()
+        markers = {
+            "cargo": ("failed to select a version", "no matching package named", "failed to select a version for the requirement"),
+            "npm": ("eresolve", "enotcached", "etarget"),
+            "python": ("resolutionimpossible", "no matching distribution found", "conflicting dependencies"),
+            "python3": ("resolutionimpossible", "no matching distribution found", "conflicting dependencies"),
+            "go": ("unknown revision",),
+        }
+        if any(m in diagnostic for m in markers.get(tool_name, ())):
+            raise NativeResolutionConflict(message)
+        raise RuntimeError(message)
     return proc.stdout.strip()
 
 
@@ -203,11 +219,15 @@ def go_resolve(req, cache, root, env):
     version = run(["go", "version"], root, env)
     minor = re.search(r"\bgo(\d+\.\d+)", version)
     require(minor is not None, "unsupported Go version")
+    target = os.environ.get("COMPOSER_NATIVE_GO_TARGET", minor[1])
+    require(re.fullmatch(r"1\.\d{1,3}", target) and
+            tuple(map(int, target.split("."))) <= tuple(map(int, minor[1].split("."))),
+            "invalid operator-configured Go target version")
     env.update(GOPROXY=cache.as_uri(), GOSUMDB="off", GONOPROXY="none", GONOSUMDB="none",
                GOPRIVATE="", GOINSECURE="", GOTOOLCHAIN="local", GOWORK="off",
                GOENV="off", GOVCS="*:off", GOPATH=str(root / "gopath"),
                GOMODCACHE=str(root / "modcache"))
-    (root / "go.mod").write_text("module composer.invalid/resolution\n\ngo " + minor[1] +
+    (root / "go.mod").write_text("module composer.invalid/resolution\n\ngo " + target +
         "\n\nrequire (\n" + "".join(f"\t{n} {v}\n" for n, v in req.items()) + ")\n",
         encoding="utf-8")
     run(["go", "mod", "download", "all"], root, env)
@@ -452,6 +472,15 @@ def resolve(ecosystem, requirements, cache):
     validate(ecosystem, requirements)
     require(cache.is_dir() and not cache.is_symlink(), "reviewed local cache directory required")
     cache = cache.resolve()
+    # Rust canonicalize() returns extended-length Windows drive paths, whereas
+    # pip reports conventional file URIs. Keep the identity check, not the prefix.
+    if os.name == "nt" and str(cache).startswith("\\\\?\\"):
+        ordinary = str(cache)[4:]
+        require(re.fullmatch(r"[A-Za-z]:\\.*", ordinary) is not None,
+                "native resolver requires a local Windows drive cache")
+        candidate = Path(ordinary).resolve(strict=True)
+        require(candidate.samefile(cache), "Windows cache identity changed")
+        cache = candidate
     with tempfile.TemporaryDirectory(prefix="composer-native-resolution-") as temp:
         root = Path(temp)
         packages, evidence = RESOLVERS[ecosystem](requirements, cache, root, isolated_env(root))
@@ -474,6 +503,9 @@ def main():
         report = resolve(args.ecosystem, read_json(args.requirements), args.cache)
         print(json.dumps(report, indent=2, sort_keys=True))
         return 0
+    except NativeResolutionConflict as exc:
+        print(f"dependency resolution conflict: {exc}", file=sys.stderr)
+        return 1
     except (ValueError, RuntimeError, OSError, KeyError, zipfile.BadZipFile, subprocess.TimeoutExpired) as exc:
         print(f"dependency resolution refused: {exc}", file=sys.stderr)
         return 1

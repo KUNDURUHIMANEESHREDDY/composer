@@ -143,3 +143,57 @@ The live test live_cargo_dependency_contract requires COMPOSER_CARGO_LOCAL_REGIS
 COMPOSER_RUST_IMAGE_ID, COMPOSER_PYTHON_IMAGE_ID and the existing native resolver
 configuration. It verifies an actual itoa dependency in a Rust-to-Python
 pipeline and refusal to publish on a wrong final oracle.
+
+## Normalized package references and bounded recovery
+
+The component-scoped graph now includes Cargo lockfile references, Python
+unconditional PEP 508 package-name references (PEP 503 normalization), npm
+nearest-ancestor lockfile references including peers and optional dependencies,
+Go selected module paths with original minimum-version references, and
+pkg-config public/private edges. Conditional Python requirements and missing or
+ambiguous targets are recorded under unresolved_native_references; the
+package_edges_normalized flag is false if any such reference remains. This
+does not assert that all graph conditions have been evaluated for every target.
+
+For each supported runtime ecosystem, an operator may configure one alternate
+reviewed cache through COMPOSER_NATIVE_FALLBACK_CARGO, _PYTHON, _NPM, _GO or
+_CPP (full variable prefix COMPOSER_NATIVE_FALLBACK_). The primary native solver
+must report an identified version/availability conflict before a retry is
+allowed. The alternate cache must satisfy the existing reviewed-root checks;
+the same requirements are passed unchanged to the solver, and only artifacts
+from the successful cache are staged. No retry occurs for integrity or policy
+refusals. An unsatisfiable set of constraints still fails closed. The evidence
+records attempts, recovery status and unchanged constraints. This is bounded
+candidate-cache recovery, not a general solver for unsatisfiable manifests.
+
+Windows canonical extended-length drive paths are converted to ordinary paths
+only after verifying identical filesystem identity, which keeps pip file-URI
+containment checks working. The optional COMPOSER_NATIVE_GO_TARGET is an
+operator-selected Go major/minor version no greater than the native tool's
+version; the selected runtime must still accept the actual locked module.
+
+## Five-ecosystem live gate
+
+The ignored Rust test live_five_ecosystem_pipeline uses actual public
+itoa 1.0.18, requests 2.32.5 (and its portable wheel closure), is-odd 3.0.1
+(and is-number), google/uuid v1.6.0, and zlib 1.3.1. It expects
+COMPOSER_CARGO_LOCAL_REGISTRY to be a reviewed local registry missing the
+requested crate and COMPOSER_NATIVE_FALLBACK_CARGO to contain it, proving the
+same pinned requirement recovers. Provide the existing native resolver
+configuration plus COMPOSER_REQUESTS_WHEELHOUSE, COMPOSER_IS_ODD_NPM_CACHE,
+COMPOSER_UUID_GO_PROXY, COMPOSER_ZLIB_PC_CACHE and the exact local image IDs
+COMPOSER_RUST_IMAGE_ID, COMPOSER_PYTHON_IMAGE_ID, COMPOSER_NODE_IMAGE_ID,
+COMPOSER_GO_IMAGE_ID, COMPOSER_GCC_IMAGE_ID. npm cache must contain both
+public package metadata and archive bytes; Go proxy must contain the .mod,
+.info and .zip files; pkg-config metadata must match the runtime image.
+The host resolver needs pip, npm, Go, Cargo and pkg-config (a trusted local
+container tool can supply pkg-config where absent on Windows).
+
+Run cargo test --locked -p composer-integration --lib live_five_ecosystem_pipeline
+with -- --ignored --nocapture. The test checks five component contracts,
+two distinct pipeline outputs against precomputed CRC32 constants, actual
+cache fallback evidence, a normalized npm transitive edge, and rollback on
+a wrong final oracle. COMPOSER_FIVE_EVIDENCE optionally retains positive
+execution evidence after the negative control passes. This is an authored
+fixture and does not establish requirements-only autonomous application
+construction, package publisher authenticity, or all-package compatibility.
