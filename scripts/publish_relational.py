@@ -52,7 +52,11 @@ def verify(stage,model,oracle,tuning=None,profile=False):
     tables=model["schema"]["tables"]
     if set(oracle["expected_rows"])!=set(tables): raise ValueError("oracle must cover every table")
     required={f"/api/{t}/{op}" for t in tables for op in ("create","read","update","remove")}
-    covered=set();latencies=[]
+    rules=model.get("business_rules",[])
+    denied={f"/api/{r['table']}/remove" for r in rules if r["kind"]=="state_transition" and not r["allow_delete"]}
+    required-=denied
+    covered=set();rejected=set();latencies=[]
+    if rules: required.add("/api/transaction/batch")
     with tempfile.TemporaryDirectory(prefix="composer-relational-proof-") as work:
         database=Path(work)/"state.sqlite"
         with open(Path(work)/"stderr.log","w",encoding="utf-8") as err:
@@ -72,7 +76,11 @@ def verify(stage,model,oracle,tuning=None,profile=False):
                     if observed[0]!=case["status"] or json.dumps(observed[1],sort_keys=True)!=json.dumps(case["response"],sort_keys=True):
                         raise ValueError(f"independent HTTP case {i+1} failed")
                     if case["status"]==200: covered.add(case["path"])
-                if not required<=covered: raise ValueError("oracle must exercise all CRUD routes successfully")
+                    if case["status"]==409: rejected.add(case["path"])
+                if not required<=covered or not denied<=rejected:
+                    raise ValueError("oracle must exercise permitted CRUD routes and rejected forbidden deletes")
+                if rules and "/api/transaction/batch" not in rejected:
+                    raise ValueError("oracle must exercise rejected atomic batch")
                 child.terminate()
                 child.wait(timeout=10)
                 with closing(sqlite3.connect(database)) as db:
@@ -82,6 +90,12 @@ def verify(stage,model,oracle,tuning=None,profile=False):
                     for name in sorted(tables):
                         if not re.fullmatch(r"[a-z][a-z0-9_]*",name): raise ValueError("invalid table")
                         actual=[dict(row) for row in db.execute(f'SELECT * FROM "{name}" ORDER BY id')]
+                        for row in actual:
+                            for col, definition in tables[name]["columns"].items():
+                                if definition["kind"]=="boolean":
+                                    if type(row[col]) is not int or row[col] not in (0,1):
+                                        raise ValueError("invalid stored boolean")
+                                    row[col]=bool(row[col])
                         if json.dumps(actual,sort_keys=True)!=json.dumps(oracle["expected_rows"][name],sort_keys=True): raise ValueError(f"independent row mismatch: {name}")
                     if db.execute("PRAGMA foreign_key_check").fetchone(): raise ValueError("foreign key violation")
             finally:

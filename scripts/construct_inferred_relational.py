@@ -1,4 +1,4 @@
-﻿"""Requirement-only relational construction, with independent publication gate.
+"""Requirement-only relational construction, with independent publication gate.
 
 The selected local inference binary receives only the requirement file.
 The oracle is used solely by the trusted existing publication verifier.
@@ -21,24 +21,37 @@ def construct(infer, compiler, model, requirement, oracle, destination):
     digest = hashlib.sha256(requirement.read_bytes()).hexdigest()
     if requirement.stat().st_size > 8192:
         raise ValueError("requirement exceeds bound")
+    oracle_digest = hashlib.sha256(oracle.read_bytes()).hexdigest()
     with tempfile.TemporaryDirectory(prefix="composer-inferred-app-") as scratch:
-        p = subprocess.run([str(Path(infer).resolve(strict=True)), model, str(requirement)],
-                           capture_output=True, encoding="utf-8", errors="replace", timeout=240)
-        if p.returncode:
-            raise RuntimeError("inference failed: " + p.stderr[-3000:])
-        if len(p.stdout) > 8 * 1024 * 1024:
-            raise ValueError("inference output exceeds bound")
-        result = json.loads(p.stdout)
-        if result["draft"]["independently_verified"] is not False or result["draft"]["execution_authorized"] is not False:
-            raise ValueError("invalid inference assurance")
-        if hashlib.sha256(requirement.read_bytes()).hexdigest() != digest:
-            raise ValueError("requirement changed during inference")
         schema = Path(scratch) / "model.json"
-        schema.write_text(json.dumps(result["model"]), encoding="utf-8")
-        # The compiler, not the model, regenerates the application from the typed model.
-        proof = publish(compiler, schema, oracle, destination)
-        return {"requirement_sha256":digest, "model":result["model"], "verification":proof,
-                "published":True, "scope":"bounded relational application; independent acceptance supplied by caller"}
+        for attempt in range(3):
+            if hashlib.sha256(requirement.read_bytes()).hexdigest() != digest or hashlib.sha256(oracle.read_bytes()).hexdigest() != oracle_digest:
+                raise ValueError("input changed during semantic repair")
+            command = [str(Path(infer).resolve(strict=True)), model, str(requirement)]
+            if attempt:
+                command.append(str(schema))  # Only the prior proposal, never the oracle.
+            p = subprocess.run(command, capture_output=True, encoding="utf-8", errors="replace", timeout=240)
+            if p.returncode:
+                raise RuntimeError("inference failed: " + p.stderr[-3000:])
+            if len(p.stdout) > 8 * 1024 * 1024:
+                raise ValueError("inference output exceeds bound")
+            result = json.loads(p.stdout)
+            if result["draft"]["independently_verified"] is not False or result["draft"]["execution_authorized"] is not False:
+                raise ValueError("invalid inference assurance")
+            if hashlib.sha256(requirement.read_bytes()).hexdigest() != digest or hashlib.sha256(oracle.read_bytes()).hexdigest() != oracle_digest:
+                raise ValueError("input changed during inference")
+            schema.write_text(json.dumps(result["model"]), encoding="utf-8")
+            try:
+                proof = publish(compiler, schema, oracle, destination)
+            except ValueError as exc:
+                # Only behavioral mismatch is eligible for correction. Do not
+                # retry infrastructure errors, invalid oracle, or input drift.
+                if attempt == 2 or not str(exc).startswith(("independent HTTP case ", "independent row mismatch: ")):
+                    raise
+                continue
+            return {"requirement_sha256":digest, "model":result["model"], "verification":proof,
+                    "published":True, "inference_attempts":attempt+1,
+                    "scope":"bounded relational application; independent acceptance supplied by caller"}
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()

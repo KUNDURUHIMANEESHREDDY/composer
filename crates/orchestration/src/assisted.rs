@@ -94,6 +94,8 @@ fn structured_schema(system: &str) -> Value {
             "description":{"type":"string","maxLength":2000},
             "search_queries":{"type":"array","minItems":1,"maxItems":5,"items":{"type":"string","maxLength":160}},
             "depends_on":{"type":"array","maxItems":MAX_INFERRED_CAPABILITIES-1,"items":{"type":"string"}}}})
+    } else if system == crate::registry_polyglot::GRAPH_PACKAGE_SYSTEM {
+        crate::registry_polyglot::graph_package_schema()
     } else if system == crate::registry_polyglot::SYSTEM {
         crate::registry_polyglot::schema()
     } else if system == crate::inferred_interfaces::SYSTEM {
@@ -138,6 +140,8 @@ fn structured_schema(system: &str) -> Value {
         }})
     } else if system == crate::relational::RELATIONAL_LINK_SYSTEM {
         crate::relational::relational_link_schema(&json!({}))
+    } else if system == crate::relational_workflow::SYSTEM {
+        crate::relational_workflow::schema()
     } else if system == crate::relational::RELATIONAL_SYSTEM {
         crate::relational::relational_proposal_schema()
     } else if system == FULLSTACK
@@ -342,6 +346,7 @@ impl CompositionModel for HttpCompositionModel {
                 || system == crate::semantic_inference::SYSTEM
                 || system == crate::relational::RELATIONAL_LINK_SYSTEM
                 || system == crate::relational::RELATIONAL_SYSTEM
+                || system == crate::relational_workflow::SYSTEM
                 || system == INTENT
                 || system == FULLSTACK
                 || system == FULLSTACK_OPERATION

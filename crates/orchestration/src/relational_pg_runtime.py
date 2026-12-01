@@ -66,7 +66,42 @@ def pg_connect():
         raise
     return db
 
+def pg_business_catalog(db):
+    expected=CONFIG.get("pg_business")
+    if expected is None:return
+    if os.environ.get("COMPOSER_2PC_TOKEN") or os.environ.get("COMPOSER_2PC_SERVICE") or os.environ.get("COMPOSER_POSTGRES_CLUSTER_ID"):
+        raise ValueError("experimental aggregate candidate excludes 2PC and HA")
+    functions=db.execute("""SELECT p.proname,p.prosrc,p.prosecdef,p.provolatile,p.proconfig,
+        p.pronargs,p.prorettype='pg_catalog.trigger'::regtype AS trigger_result,
+        pg_has_role(p.proowner,'MEMBER') AS owns_function
+        FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+        WHERE n.nspname='composer_business'""").fetchall()
+    if len(functions)!=2 or {f["proname"]:f["prosrc"] for f in functions}!=expected:
+        raise ValueError("aggregate function drift")
+    for f in functions:
+        if not f["prosecdef"] or f["provolatile"]!="v" or f["proconfig"]!=["search_path=pg_catalog"] or f["pronargs"]!=0 or not f["trigger_result"] or f["owns_function"]:
+            raise ValueError("aggregate function security drift")
+    guard=db.execute("""SELECT pg_has_role(c.relowner,'MEMBER') AS owns_guard,
+        has_schema_privilege(current_user,n.oid,'USAGE,CREATE') AS schema_access,
+        has_table_privilege(current_user,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') AS guard_access
+        FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname='composer_business' AND c.relname='writer_guard' AND c.relkind='r'""").fetchone()
+    if not guard or any(guard.values()):raise ValueError("aggregate guard privilege drift")
+    rows=db.execute("""SELECT c.relname,t.tgname,t.tgtype,t.tgenabled,t.tgqual IS NULL AS unconditional,
+        pn.nspname AS function_schema,p.proname,t.tgnargs,
+        has_table_privilege(current_user,c.oid,'TRUNCATE,TRIGGER') AS elevated_dml
+        FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+        JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_proc p ON p.oid=t.tgfoid
+        JOIN pg_namespace pn ON pn.oid=p.pronamespace
+        WHERE n.nspname='public' AND NOT t.tgisinternal""").fetchall()
+    observed={(r["relname"],r["tgname"],r["tgtype"],r["tgenabled"],r["unconditional"],r["function_schema"],r["proname"],r["tgnargs"],r["elevated_dml"]) for r in rows}
+    required={(table,name,kind,"A",True,"composer_business",func,0,False)
+        for table in CONFIG["schema"]["tables"]
+        for name,kind,func in (("composer_business_lock",62,"lock_writer"),("composer_business_check",60,"check_rules"))}
+    if observed!=required or len(rows)!=len(required):raise ValueError("aggregate trigger drift")
+
 def pg_catalog(db):
+    pg_business_catalog(db)
     role=db.execute("""SELECT r.rolsuper,r.rolcreaterole,r.rolcreatedb,
         has_schema_privilege(current_user,'public','CREATE') AS schema_create
         FROM pg_roles r WHERE r.rolname=current_user""").fetchone()

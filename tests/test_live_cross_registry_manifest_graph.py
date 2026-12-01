@@ -55,12 +55,12 @@ def main():
              "approved_sources":[{"repository":f"https://github.com/{repo}.git","commit":pin,"license_reviewed":True} for repo,pin,_,_ in pins],
              "manifest_provisioning":{"python_cache":cache["python"],"npm_cache":cache["npm"]},
              "excluded_owners":["KUNDURUHIMANEESHREDDY"]}
-        request=work/"request.json";request.write_text(json.dumps({"mode":"graph","request":req}),encoding="utf-8")
+        request=work/"request.json";request.write_text(json.dumps(req),encoding="utf-8")
         print("RUNNING MIXED GRAPH",flush=True)
-        proc=subprocess.run([str(Path(sys.argv[1]).resolve(strict=True)),"--model","qwen2.5:3b-instruct","--request",str(request)],capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=600)
+        proc=subprocess.run([str(Path(sys.argv[1]).resolve(strict=True)),"construct","qwen2.5:3b-instruct",str(request)],capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=600)
         if proc.returncode:
             print("FAIL",proc.stderr[-5000:],flush=True);assert not (work/"output").exists();return 1
-        proof=json.loads(proc.stdout);Path(sys.argv[2]).write_text(json.dumps(proof,indent=2),encoding="utf-8")
+        proof={"result":json.loads(proc.stdout)};Path(sys.argv[2]).write_text(json.dumps(proof,indent=2),encoding="utf-8")
         rt=proof["result"]["runtime"]
         assert proof["result"]["published"] and rt["polyglot_verified"] and rt["runtime_family_count"]==2
         assert rt["component_count"]==2 and rt["graph_cases_passed"]==5 and rt["all_graph_node_outputs_independently_verified"]

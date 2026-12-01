@@ -28,10 +28,10 @@ def main():
                 if mode=="graph":
                     if name not in reviews:raise ValueError("exact reviewed approvals and caches not supplied")
                     req.update(**{k:reviews[name][k] for k in ("python_image_id","node_image_id","approved_sources","manifest_provisioning")})
-                path=root/"request.json";path.write_text(json.dumps({"mode":mode,"request":req}),encoding="utf-8")
-                proc=subprocess.run([str(args.exe.resolve()),"--model","qwen2.5:3b-instruct","--request",str(path)],capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=600)
+                path=root/"request.json";path.write_text(json.dumps(req),encoding="utf-8")
+                proc=subprocess.run([str(args.exe.resolve()),"discover" if mode=="discover" else "construct","qwen2.5:3b-instruct",str(path)],capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=600)
                 if proc.returncode:raise ValueError(proc.stderr[-4000:])
-                proof=json.loads(proc.stdout);result=proof["result"]
+                result=json.loads(proc.stdout);proof={"result":result}
                 if mode=="discover":
                     assert result["discovery_only"] and not result["execution_authorized"] and not output.exists()
                     record={"status":"discovered","proof":proof}
