@@ -18,7 +18,7 @@ use std::{
     process::Command,
 };
 
-pub(crate) const SYSTEM: &str = "Infer an ordered pipeline of two to five Python, JavaScript, Go, Rust, C or C++ components from the requirement. Preserve explicitly requested language and order. Return JSON stages, each with name, language (python, javascript, go, rust, c, cpp), purpose, and package_candidates (one to three likely real package names: PyPI/npm/crates.io names, lower-case github.com Go module paths, or C/C++ pkg-config names; no URLs). Use only required stages, no code, versions, tests, paths, approval or execution claims. Return uncertainties as an empty array when the requirement is clear; otherwise explain missing facts. Package suggestions are advisory and will be looked up in the real registry.";
+pub(crate) const SYSTEM: &str = "Infer an ordered pipeline of two to five Python, JavaScript, Go, Rust, C or C++ components from the requirement. Preserve explicitly requested language and order. Return JSON stages, each with name, language (python, javascript, go, rust, c, cpp), purpose, and package_candidates (one to three likely real package names: PyPI/npm/crates.io names, lower-case github.com Go module paths, or C/C++ pkg-config names; no URLs). Use only required stages, no code, versions, tests, paths, approval or execution claims. Return uncertainties as an empty array when the requirement is clear; otherwise explain missing facts. Package suggestions are advisory and will be looked up in the real registry. If discovery_feedback is present, preserve the original task and propose different real packages for the exhausted capability; do not repeat an unavailable candidate.";
 
 pub(crate) fn schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["stages","uncertainties"],"properties":{
@@ -253,10 +253,23 @@ fn lookup_registry(
 }
 
 fn infer(model: &dyn CompositionModel, requirement: &str) -> Result<Vec<Stage>, String> {
+    infer_with_feedback(model, requirement, None)
+}
+
+fn infer_with_feedback(
+    model: &dyn CompositionModel,
+    requirement: &str,
+    previous: Option<&str>,
+) -> Result<Vec<Stage>, String> {
     if !clean(requirement, 4096) {
         return Err("invalid requirement".into());
     }
-    retry_json::<Proposal, _>(model, SYSTEM, json!({"requirement":requirement}), |p| {
+    let input = if let Some(feedback) = previous {
+        json!({"requirement":requirement,"discovery_feedback":feedback})
+    } else {
+        json!({"requirement":requirement})
+    };
+    retry_json::<Proposal, _>(model, SYSTEM, input, |p| {
         let mut ids = BTreeSet::new();
         let mut languages = BTreeSet::new();
         if !p.uncertainties.is_empty() || !(2..=5).contains(&p.stages.len()) {
@@ -321,11 +334,66 @@ fn component_ecosystem(language: SourceLanguage) -> Option<&'static str> {
     }
 }
 
+#[derive(Debug)]
+enum MatchFailure {
+    Exhausted(String),
+    Fatal(String),
+}
+impl From<String> for MatchFailure {
+    fn from(error: String) -> Self {
+        Self::Fatal(error)
+    }
+}
+impl From<&str> for MatchFailure {
+    fn from(error: &str) -> Self {
+        Self::Fatal(error.into())
+    }
+}
+impl std::fmt::Display for MatchFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Exhausted(e) | Self::Fatal(e) => f.write_str(e),
+        }
+    }
+}
+
+type PreparedPipeline = (PolyglotOptions, Vec<PolyglotDependencyRequest>, Value);
+
 fn prepare(
     model: &dyn CompositionModel,
     request: &DiscoveredPolyglotRequest,
     lookup: impl Fn(&str, &str, Option<&str>) -> Result<Option<RegistryPackage>, String>,
-) -> Result<(PolyglotOptions, Vec<PolyglotDependencyRequest>, Value), String> {
+) -> Result<PreparedPipeline, String> {
+    // Retry only candidate exhaustion. Integrity/transport/review failures
+    // are fatal and never converted to approval or semantic fallback.
+    let mut previous = None;
+    let mut failures = Vec::new();
+    for attempt in 1..=3 {
+        match prepare_once(model, request, &lookup, previous.as_deref()) {
+            Ok((options, deps, mut report)) => {
+                report["selection_attempts"] = json!(attempt);
+                report["candidate_exhaustion_history"] = json!(failures);
+                return Ok((options, deps, report));
+            }
+            Err(MatchFailure::Exhausted(feedback)) => {
+                failures.push(feedback.clone());
+                previous = Some(feedback);
+            }
+            Err(MatchFailure::Fatal(error)) => return Err(error),
+        }
+    }
+    Err(format!(
+        "reviewed package selection exhausted after three attempts: {}",
+        failures.join("; ")
+    ))
+}
+
+fn prepare_once(
+    model: &dyn CompositionModel,
+    request: &DiscoveredPolyglotRequest,
+    lookup: &impl Fn(&str, &str, Option<&str>) -> Result<Option<RegistryPackage>, String>,
+    previous: Option<&str>,
+) -> Result<PreparedPipeline, MatchFailure> {
     if !request.license_reviewed
         || !(2..=32).contains(&request.inventory.len())
         || !(1..=32).contains(&request.pipeline_cases.len())
@@ -349,7 +417,7 @@ fn prepare(
             return Err("invalid or ambiguous reviewed inventory entry".into());
         }
     }
-    let stages = infer(model, &request.requirement)?;
+    let stages = infer_with_feedback(model, &request.requirement, previous)?;
     let mut components = Vec::new();
     let mut dependencies = Vec::new();
     let mut discovery = Vec::new();
@@ -417,8 +485,10 @@ fn prepare(
             choice = Some((entry, pin));
             break;
         }
-        let (entry, pin) =
-            choice.ok_or_else(|| format!("no discovered reviewed package for {}", stage.name))?;
+        let (entry, pin) = choice.ok_or_else(|| MatchFailure::Exhausted(format!(
+            "No reviewed registry match for {} in {}. Proposed names: {}. Suggest different real packages for this capability.",
+            stage.name,stage.language,stage.package_candidates.join(", ")
+        )))?;
         used.insert((stage.language.clone(), entry.package.clone()));
         components.push(entry.component.clone());
         let constraint = match registry {
@@ -554,6 +624,52 @@ mod tests {
     }
 
     #[test]
+    fn candidate_exhaustion_triggers_bounded_regeneration_without_inventory_or_oracle() {
+        struct RecoveryModel(std::cell::Cell<usize>);
+        impl CompositionModel for RecoveryModel {
+            fn complete(&self, system: &str, input: &Value) -> Result<String, String> {
+                assert_eq!(system, SYSTEM);
+                let attempt = self.0.get() + 1;
+                self.0.set(attempt);
+                assert!(input["input"].get("inventory").is_none());
+                assert!(input["input"].get("pipeline_cases").is_none());
+                if attempt > 1 {
+                    assert!(
+                        input["input"]["discovery_feedback"]
+                            .as_str()
+                            .unwrap()
+                            .contains("unavailable-choice")
+                    );
+                }
+                let name = if attempt == 1 {
+                    "unavailable-choice"
+                } else {
+                    "is-odd"
+                };
+                Ok(json!({"stages":[
+                    {"name":"normalize","language":"python","purpose":"normalize labels","package_candidates":["idna"]},
+                    {"name":"classify","language":"javascript","purpose":"classify parity","package_candidates":[name]}
+                ],"uncertainties":[]}).to_string())
+            }
+        }
+        let m = RecoveryModel(std::cell::Cell::new(0));
+        let (_, deps, report) = prepare(&m, &request(), fixture).unwrap();
+        assert_eq!(deps[1].requirements["is-odd"], "3.0.1");
+        assert_eq!(report["selection_attempts"], 2);
+        assert_eq!(
+            report["candidate_exhaustion_history"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(m.0.get(), 2);
+        let m = RecoveryModel(std::cell::Cell::new(0));
+        assert!(prepare(&m, &request(), |_, _, _| Err("integrity failure".into())).is_err());
+        assert_eq!(m.0.get(), 1);
+    }
+
+    #[test]
     fn refuses_unreviewed_ambiguous_or_mismatched_releases() {
         let mut r = request();
         r.license_reviewed = false;
@@ -573,7 +689,7 @@ mod tests {
             ))
             .is_err()
         );
-        assert!(prepare(&Model, &r, |_, _, _| Ok(None)).is_err());
+        assert!(prepare_once(&Model, &r, &|_, _, _| Ok(None), None).is_err());
         assert!(!package_name("../evil") && !package_name("@scope/pkg"));
         assert!(valid_name("go", "github.com/google/uuid"));
         assert!(
@@ -978,6 +1094,9 @@ int main(void) {
             "strsim"
         );
         println!("PASS direct reviewed Go/Cargo pipeline, 2 independent records");
+        if std::env::var_os("COMPOSER_DIRECT_GO_CARGO_ONLY").is_some() {
+            return;
+        }
         // Unordered permission set. No package names or mappings in model input.
         let request=DiscoveredPolyglotRequest {
             requirement:"Build a five-stage international label integrity application, exactly in this order: Python converts the label to IDNA ASCII and returns its byte length. JavaScript checks if that integer is odd with a reusable npm package. Go chooses the fixed UUID 550e8400-e29b-41d4-a716-446655440000 when true, or the nil UUID when false, using a reusable Go UUID module. Rust computes the Levenshtein distance of that UUID string from the nil UUID string using an upstream crate. C uses the zlib-compatible CRC32 library to checksum the decimal text of that integer distance. Return the checksum integer.".into(),

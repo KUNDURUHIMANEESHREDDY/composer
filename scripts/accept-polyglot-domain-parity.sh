@@ -30,8 +30,18 @@ printf '%s\n' '{"name":"composer-domain-probe","version":"1.0.0","private":true,
 )
 if [[ "${1:-}" == five-family ]]; then
   bash scripts/accept-five-family.sh
+elif [[ "${1:-}" == direct-go-cargo ]]; then
+  COMPOSER_DIRECT_GO_CARGO_ONLY=1 bash scripts/accept-five-family.sh
 elif [[ "${1:-}" == real-model ]]; then
-  cargo test --locked -j 2 -p composer-orchestration --lib live_real_model_polyglot_discovery -- --ignored --nocapture
+  passed=0
+  for attempt in 1 2 3; do
+    echo "REAL_MODEL_TRIAL $attempt"
+    if cargo test --locked -j 2 -p composer-orchestration --lib live_real_model_polyglot_discovery -- --ignored --nocapture; then
+      passed=$((passed+1))
+    fi
+  done
+  echo "REAL_MODEL_TRIAL_SUMMARY $passed/3"
+  test "$passed" -eq 3
 else
   cargo test --locked -j 2 -p composer-integration --lib live_domain_label_parity_pipeline -- --ignored --nocapture
 fi
