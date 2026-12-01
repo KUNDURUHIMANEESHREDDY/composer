@@ -115,3 +115,5 @@ mod semantic_fields;
 pub use semantic_fields::{SemanticField, derive_semantic_mapping};
 
 pub use git_discovery::{PublicUnaryApi, inspect_public_unary_apis, inspect_unary_source};
+
+pub use git_discovery::{RegistryRepositoryHint, registry_repository_hints};

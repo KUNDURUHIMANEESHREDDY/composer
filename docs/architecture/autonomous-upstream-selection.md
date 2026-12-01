@@ -155,3 +155,40 @@ and application execution separately. Source/license/cache approval and
 independent component and application cases remain required operator inputs.
 Arbitrary generics, class APIs, dependency-bearing Python installation,
 and automatic semantic repair are not established by this change.
+
+
+## Registry-linked discovery and bounded generic specialization
+
+API-aware discovery now queries crates.io keyword metadata and makes bounded
+exact-name PyPI project probes derived from inferred capability/query terms.
+It admits only public non-archived GitHub repositories with matching primary
+language and declared license metadata, then uses existing exact-commit API
+inspection. Fixed HTTPS registry endpoints, response size and time bounds,
+validated package names, and a finite candidate budget constrain discovery.
+Registry query errors are recorded and do not grant execution. Release names
+and versions are hints: source-to-release/archive equivalence is explicitly
+unverified, and these hints do not authorize a cache or a source checkout.
+
+The Rust scanner admits synchronous public unary functions whose only
+generic bound is AsRef<str> or AsRef<[u8]>, including equivalent impl Trait
+argument forms. A concrete String, i64, or bool result is required. The
+deterministic adapter passes an observed text borrow or UTF-8 bytes and
+compiles the exact source in the existing runtime; arbitrary bounds,
+generic results, extra parameters and where clauses remain unsupported.
+
+The Python adapter checks static root PEP 621 project dependencies against
+explicitly reviewed requirements before generating a wrapper. Dynamic
+dependencies, conditional direct requirements, URL dependencies and extras
+are refused by this bridge. The existing native resolver checks universal
+wheel digests and target markers, and the existing isolated runtime installs
+the frozen closure with no registry access. No upstream build backend is
+executed. Project-wide metadata and package installation layouts beyond
+regular packages are not inferred by this bridge.
+
+The live unary diagnostic now requires --wheelhouse in addition to
+--reviewed-cache and exact Python/Rust runtime image IDs. It uses the pinned
+upstream reverse_words Python function, an authored package wrapper which
+calls requests.utils.unquote, the reviewed requests 2.32.5 wheel closure,
+and an authored feature-gated Rust AsRef<[u8]> byte-length library. It is
+independent behavioral evidence of adapter/dependency execution, not an
+autonomously selected requirements-only application.

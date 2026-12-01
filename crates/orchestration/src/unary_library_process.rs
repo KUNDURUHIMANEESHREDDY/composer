@@ -320,11 +320,88 @@ pub(crate) fn api_matches_interface(
         }
         SourceLanguage::Rust => {
             (api.input == rust_type(interface.input)
-                || (matches!(interface.input, LibraryScalar::Text) && api.input == "&str"))
+                || (matches!(interface.input, LibraryScalar::Text)
+                    && matches!(api.input.as_str(), "&str" | "AsRef<str>" | "AsRef<[u8]>")))
                 && api.output == rust_type(interface.output)
         }
         _ => false,
     }
+}
+fn validate_python_project(
+    raw: &str,
+    dep: Option<&PolyglotDependencyRequest>,
+) -> Result<(), String> {
+    let doc: toml::Value = toml::from_str(raw).map_err(|e| e.to_string())?;
+    let project = doc
+        .get("project")
+        .and_then(|p| p.as_table())
+        .ok_or("only static PEP 621 project metadata is supported")?;
+    if project.get("dynamic").is_some_and(|v| {
+        v.as_array().is_none_or(|a| {
+            a.iter()
+                .any(|v| matches!(v.as_str(), Some("dependencies" | "optional-dependencies")))
+        })
+    }) {
+        return Err("dynamic Python dependency metadata is unsupported".into());
+    }
+    let deps = match project.get("dependencies") {
+        Some(v) => v.as_array().ok_or("invalid Python dependencies")?.clone(),
+        None => vec![],
+    };
+    let normalize = |s: &str| s.to_ascii_lowercase().replace(['_', '.'], "-");
+    let mut expected = std::collections::BTreeMap::new();
+    for req in deps {
+        let raw = req.as_str().ok_or("invalid Python dependency")?;
+        if raw.contains([';', '@', '[', ']']) {
+            return Err("conditional, URL and extra dependencies require separate review".into());
+        }
+        let split = raw
+            .find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_' | '.'))
+            .unwrap_or(raw.len());
+        let (name, version) = raw.split_at(split);
+        if name.is_empty()
+            || expected
+                .insert(
+                    normalize(name),
+                    version
+                        .chars()
+                        .filter(|c| !c.is_whitespace())
+                        .collect::<String>(),
+                )
+                .is_some()
+        {
+            return Err("duplicate or invalid Python dependency".into());
+        }
+    }
+    let actual = if let Some(dep) = dep {
+        if dep.ecosystem != "python" || !dep.reviewed_local_cache {
+            return Err("Python wheel closure requires explicit review".into());
+        }
+        let mut actual = std::collections::BTreeMap::new();
+        for (name, version) in &dep.requirements {
+            if actual
+                .insert(
+                    normalize(name),
+                    version
+                        .chars()
+                        .filter(|c| !c.is_whitespace())
+                        .collect::<String>(),
+                )
+                .is_some()
+            {
+                return Err("duplicate canonical Python dependency".into());
+            }
+        }
+        actual
+    } else {
+        Default::default()
+    };
+    if actual != expected {
+        return Err(
+            "reviewed Python dependency constraints differ from pinned project metadata".into(),
+        );
+    }
+    Ok(())
 }
 pub(crate) fn prepare_library_process(
     model: &dyn CompositionModel,
@@ -375,6 +452,14 @@ pub(crate) fn prepare_library_process(
         Some(rust_manifest(&raw, dep)?)
     } else if language == SourceLanguage::Python {
         python_entry(entry)?;
+        if let Some(project) = manifest.files.iter().find(|f| {
+            f.source_path.as_deref() == Some(Path::new("pyproject.toml"))
+                && f.file_kind == "dependency_manifest"
+        }) {
+            let raw = fs::read_to_string(verified.root.join(&project.capsule_path))
+                .map_err(|e| e.to_string())?;
+            validate_python_project(&raw, dependency)?;
+        }
         for parent in entry
             .ancestors()
             .skip(1)
@@ -402,7 +487,10 @@ pub(crate) fn prepare_library_process(
         {
             return Err("selected API does not match exact reviewed interface".into());
         }
-        (api.symbol.clone(), api.input == "&str")
+        (
+            api.symbol.clone(),
+            matches!(api.input.as_str(), "&str" | "AsRef<str>" | "AsRef<[u8]>"),
+        )
     } else {
         let mut candidates = Vec::new();
         for name in names {
@@ -430,7 +518,16 @@ pub(crate) fn prepare_library_process(
         candidates[selected].clone()
     };
     let (name, code) = match &rust_plan {
-        Some((key, _)) => ("src/main.rs", rust(key, &symbol, interface, borrow)?),
+        Some((key, _)) => {
+            let mut code = rust(key, &symbol, interface, borrow)?;
+            if selected_api.is_some_and(|a| a.input == "AsRef<[u8]>") {
+                code = code.replace(
+                    &format!("{key}::{symbol}(input.as_str())"),
+                    &format!("{key}::{symbol}(input.as_bytes())"),
+                );
+            }
+            ("src/main.rs", code)
+        }
         None => (
             "composer_library_process.py",
             python(&python_entry(entry)?, &symbol, interface)?,
@@ -581,6 +678,25 @@ mod tests {
         assert!(rust_manifest(&format!("{raw}\n[workspace]"), &d).is_err());
     }
     #[test]
+    fn python_project_constraints_must_match_review() {
+        let raw = "[project]\nname='fixture'\nversion='0.1.0'\ndependencies=['requests==2.32.5']\n";
+        let mut dep = PolyglotDependencyRequest {
+            component_index: 0,
+            ecosystem: "python".into(),
+            requirements: std::collections::BTreeMap::from([(
+                "requests".into(),
+                "==2.32.5".into(),
+            )]),
+            cache: "unused".into(),
+            reviewed_local_cache: true,
+        };
+        assert!(validate_python_project(raw, Some(&dep)).is_ok());
+        assert!(validate_python_project(raw, None).is_err());
+        dep.requirements.insert("requests".into(), "==2.0.0".into());
+        assert!(validate_python_project(raw, Some(&dep)).is_err());
+        assert!(validate_python_project("[project]\ndynamic=['dependencies']", None).is_err());
+    }
+    #[test]
     #[ignore = "requires pinned Python source fixture, reviewed Cargo cache and immutable Docker images"]
     fn live_generated_unary_library_pipeline() {
         use composer_integration::{
@@ -624,6 +740,13 @@ mod tests {
         let rust_cap = build(&rust_source, "rust-length-fixture", "length");
         let text = LibraryScalar::Text;
         let integer = LibraryScalar::Integer;
+        let py_dep = PolyglotDependencyRequest {
+            component_index: 0,
+            ecosystem: "python".into(),
+            requirements: BTreeMap::from([("requests".into(), "==2.32.5".into())]),
+            cache: PathBuf::from(std::env::var_os("COMPOSER_UNARY_PYTHON_WHEELHOUSE").unwrap()),
+            reviewed_local_cache: true,
+        };
         let dep = PolyglotDependencyRequest {
             component_index: 1,
             ecosystem: "cargo".into(),
@@ -671,10 +794,10 @@ mod tests {
             "reverse words",
             &std::env::var("COMPOSER_PYTHON_IMAGE_ID").unwrap(),
             &[PolyglotContractCase {
-                input: json!("red blue"),
+                input: json!("red%20blue"),
                 expected_output: json!("blue red"),
             }],
-            None,
+            Some(&py_dep),
         )
         .unwrap();
         let rust_component = prepare_library_process(
@@ -713,11 +836,11 @@ mod tests {
             components: vec![py_component, rust_component],
             pipeline_cases: vec![
                 PolyglotPipelineCase {
-                    input: json!("a    b"),
+                    input: json!("a%20%20%20%20b"),
                     expected_output: json!(3),
                 },
                 PolyglotPipelineCase {
-                    input: json!("  alpha beta "),
+                    input: json!("%20alpha%20beta%20"),
                     expected_output: json!(10),
                 },
             ],
@@ -725,14 +848,14 @@ mod tests {
             output_root: base.join("published"),
             license_reviewed: true,
         };
-        let result = compose_verified_polyglot_with_dependencies(&options, &[dep]).unwrap();
+        let result = compose_verified_polyglot_with_dependencies(&options, &[py_dep, dep]).unwrap();
         assert_eq!(result.pipeline_cases_passed, 2);
         assert_eq!(
             fs::read_to_string(target.join("README.md")).unwrap(),
             "unchanged"
         );
         println!(
-            "Generated adapter diagnostic: exact API binding, pinned Python source, authored feature-gated Rust library, actual root Cargo resolution. 2 component and 2 pipeline cases passed; not requirements-only construction."
+            "Generated adapter diagnostic: exact API binding, pinned Python source, authored feature-gated Rust library, actual root Cargo resolution, AsRef<[u8]> specialization and real Python wheel dependency. 2 component and 2 pipeline cases passed; not requirements-only construction."
         );
     }
 }

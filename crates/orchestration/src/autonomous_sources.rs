@@ -215,8 +215,10 @@ fn semantic_api_compatible(
     let lower = purpose.contains("lowercase") || purpose.contains("lower case");
     let hex = purpose.contains("hexadecimal") || purpose.contains("hex digest");
     if (trim || lower || digest || hex)
-        && (!matches!(api.input.as_str(), "text" | "String" | "&str" | "unknown")
-            || !matches!(api.output.as_str(), "text" | "String" | "unknown"))
+        && (!matches!(
+            api.input.as_str(),
+            "text" | "String" | "&str" | "AsRef<str>" | "AsRef<[u8]>" | "unknown"
+        ) || !matches!(api.output.as_str(), "text" | "String" | "unknown"))
     {
         return false;
     }
@@ -285,6 +287,36 @@ fn recovery_queries(query: &str, cap: &crate::IntentCapability) -> Vec<String> {
     found
 }
 
+fn registry_terms(cap: &crate::IntentCapability, query: &str, lang: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut push = |s: &str| {
+        let v = s.to_ascii_lowercase();
+        if (2..=64).contains(&v.len())
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            && !matches!(
+                v.as_str(),
+                "rust" | "python" | "component" | "library" | "application" | "string" | "text"
+            )
+            && seen.insert(v.clone())
+        {
+            terms.push(v);
+        }
+    };
+    if lang == "Python" {
+        push(&cap.id);
+    }
+    for token in cap.id.split(|c: char| !c.is_ascii_alphanumeric()) {
+        push(token);
+    }
+    for token in query.split_whitespace() {
+        push(token);
+    }
+    terms.truncate(3);
+    terms
+}
+
 /// Refine an existing requirements-only discovery report with pinned static APIs.
 /// Metadata remains advisory; never grants source review or execution.
 pub fn discover_requirement_sources_with_apis(
@@ -324,6 +356,29 @@ pub fn discover_requirement_sources_with_apis(
         if let Some(repo) = previous["metadata"]["repository"].as_str() {
             candidates.sort_by_key(|c| c.repository != repo);
         }
+        let terms = registry_terms(cap, &query, &lang);
+        let (hints, registry_error) = if terms.is_empty() {
+            (vec![], None)
+        } else {
+            match composer_integration::registry_repository_hints(&lang, &terms) {
+                Ok(v) => (v, None),
+                Err(e) => (vec![], Some(e.to_string())),
+            }
+        };
+        // Registry metadata prioritizes concrete release-linked repositories.
+        // A registry hint NEVER establishes source/release equivalence.
+        let mut merged = hints
+            .iter()
+            .map(|h| h.candidate.clone())
+            .collect::<Vec<_>>();
+        merged.extend(candidates);
+        let mut unique = BTreeSet::new();
+        merged.retain(|c| unique.insert(c.repository.to_ascii_lowercase()));
+        candidates = merged;
+        selection["registry_queries"] = json!(terms);
+        selection["registry_hints"] = json!(hints);
+        selection["registry_discovery_error"] = json!(registry_error);
+        selection["registry_release_source_equivalence_verified"] = json!(false);
         let mut inspected = BTreeSet::new();
         let mut attempts = Vec::new();
         let mut eligible = Vec::new();
@@ -331,7 +386,7 @@ pub fn discover_requirement_sources_with_apis(
         // structural rejection/no-selection triggers replacement; errors fail closed.
         for phase in 0..=1 {
             for candidate in &candidates {
-                if inspected.len() >= 8 {
+                if inspected.len() >= if phase == 0 { 6 } else { 10 } {
                     break;
                 }
                 if candidate.language != lang || !inspected.insert(candidate.repository.clone()) {
@@ -395,7 +450,7 @@ pub fn discover_requirement_sources_with_apis(
                 }
             }
             selection["selected"] = Value::Null;
-            if phase == 0 && inspected.len() < 8 {
+            if phase == 0 && inspected.len() < 10 {
                 let alternatives = recovery_queries(&query, cap);
                 candidates = Vec::new();
                 for q in alternatives.into_iter().filter(|q| q != &query).take(2) {

@@ -562,8 +562,99 @@ fn python_unary_apis(path: &str, source: &str) -> Vec<PublicUnaryApi> {
         .take(16)
         .collect()
 }
+// Narrow generic adapter: one public synchronous unary function, one AsRef
+// bound, concrete owned scalar result. No model-generated type expressions.
+fn rust_asref_unary_apis(source: &str) -> Vec<PublicUnaryApi> {
+    let mut parser = tree_sitter::Parser::new();
+    if parser
+        .set_language(&tree_sitter_rust::LANGUAGE.into())
+        .is_err()
+    {
+        return vec![];
+    }
+    let Some(tree) = parser.parse(source, None) else {
+        return vec![];
+    };
+    let root = tree.root_node();
+    if root.has_error() {
+        return vec![];
+    }
+    let text = |n: tree_sitter::Node<'_>| n.utf8_text(source.as_bytes()).ok();
+    let compact = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let mut cursor = root.walk();
+    root.named_children(&mut cursor)
+        .filter_map(|node| {
+            if node.kind() != "function_item" {
+                return None;
+            }
+            let name = node.child_by_field_name("name")?;
+            if source.get(node.start_byte()..name.start_byte())?.trim() != "pub fn" {
+                return None;
+            }
+            let symbol = text(name)?;
+            if !api_identifier(symbol) {
+                return None;
+            }
+            let args = node.child_by_field_name("parameters")?;
+            let result = node.child_by_field_name("return_type")?;
+            let body = node.child_by_field_name("body")?;
+            if !source
+                .get(result.end_byte()..body.start_byte())?
+                .trim()
+                .is_empty()
+            {
+                return None;
+            }
+            let out = text(result)?;
+            if !matches!(out, "String" | "i64" | "bool") {
+                return None;
+            }
+            let mut walk = args.walk();
+            let params = args.named_children(&mut walk).collect::<Vec<_>>();
+            if params.len() != 1 || params[0].kind() != "parameter" {
+                return None;
+            }
+            let pat = params[0].child_by_field_name("pattern")?;
+            if pat.kind() != "identifier" {
+                return None;
+            }
+            let ty = compact(text(params[0].child_by_field_name("type")?)?);
+            let generics = compact(source.get(name.end_byte()..args.start_byte())?);
+            let bound = if generics.is_empty() {
+                ty.strip_prefix("impl")?.to_owned()
+            } else {
+                let (t, b) = generics
+                    .strip_prefix('<')?
+                    .strip_suffix('>')?
+                    .split_once(':')?;
+                if !api_identifier(t) || ty != t {
+                    return None;
+                }
+                b.to_owned()
+            };
+            let input = match bound.as_str() {
+                "AsRef<str>" => "AsRef<str>",
+                "AsRef<[u8]>" => "AsRef<[u8]>",
+                _ => return None,
+            };
+            let code = text(body)?;
+            if code.contains("todo!") || code.contains("unimplemented!") {
+                return None;
+            }
+            Some(PublicUnaryApi {
+                path: "src/lib.rs".into(),
+                symbol: symbol.into(),
+                input: input.into(),
+                output: out.into(),
+                implementation_terms: bounded_api_terms(code),
+                documentation: String::new(),
+            })
+        })
+        .take(16)
+        .collect()
+}
 fn rust_unary_apis(source: &str) -> Vec<PublicUnaryApi> {
-    crate::api_discovery::top_level_git_scalar_paths(source)
+    let mut found = crate::api_discovery::top_level_git_scalar_paths(source)
         .into_iter()
         .filter_map(|symbol| {
             let (docs, args, out) =
@@ -586,7 +677,15 @@ fn rust_unary_apis(source: &str) -> Vec<PublicUnaryApi> {
             })
         })
         .take(16)
-        .collect()
+        .collect::<Vec<_>>();
+    found.extend(rust_asref_unary_apis(source));
+    let mut counts = std::collections::BTreeMap::new();
+    for api in &found {
+        *counts.entry(api.symbol.clone()).or_insert(0usize) += 1;
+    }
+    found.retain(|api| counts[&api.symbol] == 1);
+    found.truncate(16);
+    found
 }
 /// Recheck the exact selected source bytes after acquisition, without executing them.
 pub fn inspect_unary_source(language: &str, path: &str, source: &str) -> Vec<PublicUnaryApi> {
@@ -779,5 +878,263 @@ mod public_unary_tests {
         );
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].symbol, "good");
+    }
+    #[test]
+    fn bounded_asref_specialization() {
+        let source = r#"pub fn digest<T: AsRef<[u8]>>(v:T)->String{format!("{}",v.as_ref().len())}
+pub fn text(v:impl AsRef<str>)->String{v.as_ref().to_owned()}
+pub fn arbitrary<T>(v:T)->String{String::new()}
+pub fn extra<T:AsRef<str>+Clone>(v:T)->String{v.as_ref().to_owned()}"#;
+        let apis = rust_unary_apis(source);
+        assert_eq!(apis.len(), 2);
+        assert!(
+            apis.iter()
+                .any(|a| a.symbol == "digest" && a.input == "AsRef<[u8]>")
+        );
+        assert!(
+            apis.iter()
+                .any(|a| a.symbol == "text" && a.input == "AsRef<str>")
+        );
+    }
+}
+
+// Registry metadata is discovery evidence only: release source equivalence and
+// approved archive digests are deliberately not asserted here.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegistryRepositoryHint {
+    pub registry: String,
+    pub package: String,
+    pub release: String,
+    pub candidate: PublicComponentMetadata,
+}
+fn registry_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.as_bytes()[0].is_ascii_alphanumeric()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        && !s.contains("..")
+}
+fn registry_json(
+    url: &str,
+    query: Option<&str>,
+) -> Result<Option<serde_json::Value>, VerifiedRustError> {
+    let mut cmd = Command::new("curl");
+    cmd.args([
+        "--disable",
+        "--proto",
+        "=https",
+        "--silent",
+        "--show-error",
+        "--max-time",
+        "12",
+        "--max-filesize",
+        "120000",
+        "--user-agent",
+        "ComposerMetadata/1.0",
+        "--write-out",
+        "\n%{http_code}",
+    ]);
+    if let Some(q) = query {
+        cmd.args([
+            "--get",
+            "--data-urlencode",
+            &format!("q={q}"),
+            "--data-urlencode",
+            "per_page=4",
+        ]);
+    }
+    cmd.arg(url);
+    let output = bounded_command(&mut cmd, "registry metadata")?;
+    let (body, status) = output
+        .trim_end()
+        .rsplit_once('\n')
+        .ok_or_else(|| VerifiedRustError::Dependency("registry HTTP status absent".into()))?;
+    if status == "404" {
+        return Ok(None);
+    }
+    if status != "200" {
+        return Err(VerifiedRustError::Dependency(format!(
+            "registry HTTP status {status}"
+        )));
+    }
+    Ok(Some(serde_json::from_str(body)?))
+}
+fn registry_candidate(
+    repository: &str,
+    language: &str,
+) -> Result<Option<PublicComponentMetadata>, VerifiedRustError> {
+    let Ok(repo) = GitHubRepository::parse(repository) else {
+        return Ok(None);
+    };
+    let raw = gh(&[
+        "api",
+        "--hostname",
+        "github.com",
+        &format!("repos/{}/{}", repo.owner, repo.name),
+        "--jq",
+        "{repository:.html_url,language:.language,description:(.description//\"\"),declared_license:(.license.spdx_id//\"\"),private:.private,archived:.archived}",
+    ])?;
+    let row: serde_json::Value = serde_json::from_str(&raw)?;
+    if row["private"] != false || row["archived"] != false || row["language"] != language {
+        return Ok(None);
+    }
+    let mut candidate: PublicComponentMetadata = serde_json::from_value(row)?;
+    if candidate.declared_license.is_empty()
+        || candidate.declared_license == "NOASSERTION"
+        || candidate.declared_license.len() > 80
+    {
+        return Ok(None);
+    }
+    let actual = GitHubRepository::parse(&candidate.repository)
+        .map_err(|_| VerifiedRustError::Unsafe("invalid registry repository identity".into()))?;
+    if !actual.clone_url.eq_ignore_ascii_case(&repo.clone_url) {
+        return Ok(None);
+    }
+    candidate.repository = actual.clone_url;
+    candidate.description = candidate
+        .description
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(240)
+        .collect();
+    Ok(Some(candidate))
+}
+fn registry_rows(language: &str, value: &serde_json::Value) -> Vec<(String, String, String)> {
+    if language == "Rust" {
+        value["crates"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .take(4)
+            .filter_map(|r| {
+                let name = r["name"].as_str()?;
+                let version = r["max_stable_version"].as_str()?;
+                if !registry_name(name)
+                    || semver::Version::parse(version).is_err()
+                    || r["yanked"] == true
+                {
+                    return None;
+                }
+                Some((
+                    name.into(),
+                    version.into(),
+                    r["repository"].as_str()?.into(),
+                ))
+            })
+            .collect()
+    } else {
+        let info = &value["info"];
+        let Some(name) = info["name"].as_str().filter(|n| registry_name(n)) else {
+            return vec![];
+        };
+        let Some(version) = info["version"].as_str().filter(|v| registry_name(v)) else {
+            return vec![];
+        };
+        let mut urls = Vec::new();
+        if let Some(map) = info["project_urls"].as_object() {
+            for (key, value) in map {
+                if matches!(
+                    key.to_ascii_lowercase().as_str(),
+                    "source" | "source code" | "repository" | "github" | "code"
+                ) {
+                    if let Some(url) = value.as_str() {
+                        urls.push(url);
+                    }
+                }
+            }
+        }
+        if let Some(url) = info["home_page"].as_str() {
+            urls.push(url);
+        }
+        urls.into_iter()
+            .filter(|u| GitHubRepository::parse(u).is_ok())
+            .take(2)
+            .map(|url| (name.into(), version.into(), url.into()))
+            .collect()
+    }
+}
+/// Cargo keyword search and exact PyPI name probes. This is not a general
+/// PyPI search (PyPI has no supported public search API). No archives executed.
+pub fn registry_repository_hints(
+    language: &str,
+    terms: &[String],
+) -> Result<Vec<RegistryRepositoryHint>, VerifiedRustError> {
+    if !matches!(language, "Rust" | "Python")
+        || terms.is_empty()
+        || terms.len() > 4
+        || terms.iter().any(|s| !registry_name(s))
+    {
+        return Err(VerifiedRustError::Unsafe(
+            "invalid registry query budget or name".into(),
+        ));
+    }
+    let mut rows = Vec::new();
+    if language == "Rust" {
+        if let Some(value) = registry_json("https://crates.io/api/v1/crates", Some(&terms[0]))? {
+            rows.extend(registry_rows(language, &value));
+        }
+    } else {
+        for name in terms.iter().take(3) {
+            if let Some(value) = registry_json(&format!("https://pypi.org/pypi/{name}/json"), None)?
+            {
+                let canonical = |s: &str| s.to_ascii_lowercase().replace(['_', '.'], "-");
+                rows.extend(
+                    registry_rows(language, &value)
+                        .into_iter()
+                        .filter(|r| canonical(&r.0) == canonical(name)),
+                );
+            }
+        }
+    }
+    let mut found = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (package, release, repository) in rows.into_iter().take(4) {
+        let Ok(repo) = GitHubRepository::parse(&repository) else {
+            continue;
+        };
+        if !seen.insert(repo.clone_url.to_ascii_lowercase()) {
+            continue;
+        }
+        if let Some(candidate) = registry_candidate(&repository, language)? {
+            found.push(RegistryRepositoryHint {
+                registry: if language == "Rust" {
+                    "crates.io".into()
+                } else {
+                    "PyPI".into()
+                },
+                package,
+                release,
+                candidate,
+            });
+        }
+    }
+    Ok(found)
+}
+#[cfg(test)]
+mod registry_hint_tests {
+    use super::*;
+    #[test]
+    fn bounded_metadata_rows() {
+        let rust = serde_json::json!({"crates":[{"name":"good","max_stable_version":"1.2.3","repository":"https://github.com/example/good","yanked":false},{"name":"bad/../x","max_stable_version":"1.0.0","repository":"https://github.com/example/bad"}]});
+        assert_eq!(registry_rows("Rust", &rust).len(), 1);
+        let python = serde_json::json!({"info":{"name":"some_pkg","version":"2.0","project_urls":{"Source":"https://github.com/example/library","Documentation":"https://example.com"}}});
+        assert_eq!(
+            registry_rows("Python", &python),
+            vec![(
+                "some_pkg".into(),
+                "2.0".into(),
+                "https://github.com/example/library".into()
+            )]
+        );
+    }
+    #[test]
+    #[ignore = "live public registry and GitHub metadata"]
+    fn live_registry_hints() {
+        for (lang, name) in [("Rust", "sha256"), ("Python", "idna")] {
+            let hints = registry_repository_hints(lang, &[name.into()]).unwrap();
+            assert!(!hints.is_empty());
+            println!("{}", serde_json::to_string(&hints).unwrap());
+        }
     }
 }
