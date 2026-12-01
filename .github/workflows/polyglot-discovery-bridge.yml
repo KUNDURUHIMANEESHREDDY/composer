@@ -1,7 +1,18 @@
 name: Registry discovery to polyglot assembly bridge
 on:
   push:
-    branches: [p0-polyglot-discovery]
+    branches: [main, p0-polyglot-discovery]
+    paths:
+      - 'crates/**'
+      - 'apps/cli/**'
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+      - 'packaging/Dockerfile.engine'
+      - 'scripts/resolve-native-dependencies.py'
+      - 'scripts/accept-five-family.sh'
+      - 'scripts/accept-polyglot-domain-parity.sh'
+      - 'scripts/accept-real-model-polyglot.sh'
+      - '.github/workflows/polyglot-discovery-bridge.yml'
   workflow_dispatch:
 permissions:
   contents: read

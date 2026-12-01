@@ -2736,10 +2736,23 @@ fn execute_component_in_mode_with_dependencies(
     if !status.success() {
         let stderr = read_bounded(&case_dir.join("stderr.log"), 4000);
         let docker = read_bounded(&case_dir.join("docker.log"), 4000);
+        let dependency_log = if dependency_root.is_some() {
+            read_bounded(&case_dir.join("dependencies.log"), 4000)
+        } else {
+            String::new()
+        };
+        let mut reason = format!(
+            "component exited unsuccessfully ({status}); stderr={stderr}; docker={docker}; dependencies={dependency_log}"
+        );
+        if let Some((_, coordinator, _)) = session
+            && let Some(db) = coordinator.postgres
+        {
+            reason = reason.replace(&db.password, "[redacted]");
+        }
         return Err(PolyglotError::ContractFailed {
             capability_id: capability_id.to_owned(),
             case_index,
-            reason: format!("component exited unsuccessfully; stderr={stderr}; docker={docker}"),
+            reason,
         });
     }
 

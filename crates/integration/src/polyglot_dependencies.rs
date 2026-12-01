@@ -255,6 +255,100 @@ where
     }
 }
 
+fn go_minor(value: &str) -> Option<u32> {
+    let mut parts = value.split('.');
+    if parts.next()? != "1" {
+        return None;
+    }
+    let minor = parts.next()?;
+    if minor.is_empty()
+        || minor.len() > 3
+        || !minor.bytes().all(|b| b.is_ascii_digit())
+        || (minor.len() > 1 && minor.starts_with('0'))
+        || parts.next().is_some()
+    {
+        return None;
+    }
+    minor.parse().ok()
+}
+
+fn select_go_target(version: &str, configured: Option<&str>) -> Result<String, PolyglotError> {
+    let mut fields = version.split_whitespace();
+    if fields.next() != Some("go") || fields.next() != Some("version") {
+        return Err(invalid("invalid Go runtime version evidence"));
+    }
+    let version = fields
+        .next()
+        .and_then(|v| v.strip_prefix("go"))
+        .ok_or_else(|| invalid("missing Go runtime version"))?;
+    let mut parts = version.split('.');
+    let major = parts.next().unwrap_or("");
+    let minor = parts.next().unwrap_or("");
+    let patch = parts.next().unwrap_or("");
+    if parts.next().is_some() || patch.is_empty() || !patch.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid("unsupported Go runtime release"));
+    }
+    let version = format!("{major}.{minor}");
+    let max = go_minor(&version).ok_or_else(|| invalid("unsupported Go runtime version"))?;
+    if let Some(target) = configured {
+        let requested = go_minor(target).ok_or_else(|| invalid("invalid configured Go target"))?;
+        if requested > max {
+            return Err(invalid(
+                "configured Go target exceeds reviewed runtime version",
+            ));
+        }
+        return Ok(target.to_owned());
+    }
+    Ok(version)
+}
+
+fn reviewed_go_target(image: &str) -> Result<String, PolyglotError> {
+    // Called after immutable runtime image admission. No source or host mount.
+    let name = format!("composer-go-version-{}", uuid::Uuid::new_v4().simple());
+    let mut command = std::process::Command::new("docker");
+    command.args([
+        "run",
+        "--rm",
+        "--pull=never",
+        "--name",
+        &name,
+        "--network=none",
+        "--read-only",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--pids-limit=32",
+        "--memory=128m",
+        "--cpus=1",
+        "--user",
+        &crate::polyglot::container_user()?,
+        "--env",
+        "GOTOOLCHAIN=local",
+        "--env",
+        "GOENV=off",
+        "--entrypoint",
+        "go",
+        image,
+        "version",
+    ]);
+    let output = match crate::external_discovery::bounded_command_with_timeout(
+        &mut command,
+        "reviewed Go runtime version",
+        std::time::Duration::from_secs(30),
+    ) {
+        Ok(output) => output,
+        Err(error) => {
+            let _ = std::process::Command::new("docker")
+                .args(["rm", "-f", &name])
+                .output();
+            return Err(invalid(&format!(
+                "Go runtime version probe refused: {error}"
+            )));
+        }
+    };
+    let configured = std::env::var("COMPOSER_NATIVE_GO_TARGET").ok();
+    select_go_target(&output, configured.as_deref())
+}
+
 pub(crate) fn prepare(
     request: &PolyglotDependencyRequest,
     root: &Path,
@@ -278,8 +372,21 @@ pub(crate) fn prepare(
     } else {
         None
     };
+    let go_target = if request.ecosystem == "go" {
+        Some(reviewed_go_target(runtime_image)?)
+    } else {
+        None
+    };
     let (mut report, cache, recovered) =
         resolve_with_fallback(request, fallback.as_deref(), |cache| {
+            if let Some(target) = &go_target {
+                return crate::native_resolution::resolve_native_go_target(
+                    &request.requirements,
+                    cache,
+                    request.reviewed_local_cache,
+                    target,
+                );
+            }
             if let Some(bytes) = &manifest {
                 return crate::native_resolution::resolve_native_cargo_manifest(
                     &request.requirements,
@@ -295,6 +402,10 @@ pub(crate) fn prepare(
                 request.reviewed_local_cache,
             )
         })?;
+    if let Some(target) = go_target {
+        report["target_go_version"] = serde_json::json!(target);
+        report["target_go_image_id"] = serde_json::json!(runtime_image);
+    }
     report["constraint_preserving_recovery"] = serde_json::json!({
         "attempts": if recovered {2} else {1}, "recovered": recovered,
         "constraints_changed":false,"strategy":if recovered {"alternate_operator_reviewed_cache"}else{"primary_cache"}
@@ -585,6 +696,17 @@ pub(crate) fn closure_graph(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn go_solver_target_is_bound_to_reviewed_runtime() {
+        let version = "go version go1.24.4 linux/amd64";
+        assert_eq!(select_go_target(version, None).unwrap(), "1.24");
+        assert_eq!(select_go_target(version, Some("1.23")).unwrap(), "1.23");
+        assert!(select_go_target(version, Some("1.27")).is_err());
+        assert!(select_go_target(version, Some("1.024")).is_err());
+        assert!(select_go_target("go version go1.24rc1 linux/amd64", None).is_err());
+        assert!(select_go_target("unexpected", None).is_err());
+    }
 
     #[test]
     fn closure_graph_keeps_five_ecosystems_and_conflicting_scopes_distinct() {

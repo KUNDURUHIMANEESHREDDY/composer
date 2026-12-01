@@ -14,8 +14,32 @@ pub fn resolve_native_dependencies(
     cache: &Path,
     reviewed_local_cache: bool,
 ) -> Result<serde_json::Value, VerifiedRustError> {
-    resolve_native_dependencies_inner(ecosystem, requirements, cache, reviewed_local_cache, None)
+    resolve_native_dependencies_inner(
+        ecosystem,
+        requirements,
+        cache,
+        reviewed_local_cache,
+        None,
+        None,
+    )
 }
+/// Bind the Go solver to the target runtime's admitted version, not the host default.
+pub(crate) fn resolve_native_go_target(
+    requirements: &BTreeMap<String, String>,
+    cache: &Path,
+    reviewed_local_cache: bool,
+    target: &str,
+) -> Result<serde_json::Value, VerifiedRustError> {
+    resolve_native_dependencies_inner(
+        "go",
+        requirements,
+        cache,
+        reviewed_local_cache,
+        None,
+        Some(target),
+    )
+}
+
 pub(crate) fn resolve_native_cargo_manifest(
     requirements: &BTreeMap<String, String>,
     cache: &Path,
@@ -31,6 +55,7 @@ pub(crate) fn resolve_native_cargo_manifest(
         cache,
         reviewed_local_cache,
         Some(manifest),
+        None,
     )
 }
 fn resolve_native_dependencies_inner(
@@ -39,6 +64,7 @@ fn resolve_native_dependencies_inner(
     cache: &Path,
     reviewed_local_cache: bool,
     manifest: Option<&[u8]>,
+    go_target: Option<&str>,
 ) -> Result<serde_json::Value, VerifiedRustError> {
     if !reviewed_local_cache {
         return Err(refused(
@@ -97,6 +123,9 @@ fn resolve_native_dependencies_inner(
             .arg("--cache")
             .arg(&cache)
             .arg("--reviewed-local-cache");
+        if let Some(target) = go_target {
+            command.env("COMPOSER_NATIVE_GO_TARGET", target);
+        }
         if let Some(bytes) = manifest {
             let path = work.join("reviewed-Cargo.toml");
             fs::write(&path, bytes)?;
