@@ -28,7 +28,8 @@ jobs:
       - name: Compile bridge and CLI
         run: cargo check --locked -j 2 -p composer-cli --bin composer-construct-polyglot
       - name: Exercise reviewed matching and failure controls
-        run: cargo test --locked -j 2 -p composer-orchestration --lib registry_polyglot::
+        run: |
+          cargo test --locked -j 2 -p composer-orchestration --lib registry_polyglot::
       - name: Check actual pinned registry metadata
         run: cargo test --locked -j 2 -p composer-orchestration --lib live_registry_identity_lookup -- --ignored --nocapture
       - name: Build reviewed runtime image
