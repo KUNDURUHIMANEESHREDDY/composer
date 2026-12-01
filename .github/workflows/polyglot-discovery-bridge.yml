@@ -8,7 +8,7 @@ permissions:
 jobs:
   bridge:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -20,3 +20,7 @@ jobs:
         run: cargo test --locked -j 2 -p composer-orchestration --lib registry_polyglot::tests
       - name: Check actual pinned registry metadata
         run: cargo test --locked -j 2 -p composer-orchestration --lib live_registry_identity_lookup -- --ignored --nocapture
+      - name: Build reviewed runtime image
+        run: bash scripts/smoke-composer-engine.sh composer-engine:acceptance
+      - name: Real model registry selection and independent pipeline execution
+        run: bash scripts/accept-real-model-polyglot.sh

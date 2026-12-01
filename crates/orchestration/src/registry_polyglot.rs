@@ -339,4 +339,67 @@ mod tests {
         assert_eq!(lookup_registry("python","idna",Some("3.11")).unwrap().unwrap().version,"3.11");
         assert_eq!(lookup_registry("npm","is-odd",Some("3.0.1")).unwrap().unwrap().version,"3.0.1");
     }
+    #[test]
+    #[ignore = "requires pinned real model, reviewed caches and engine image"]
+    fn live_real_model_polyglot_discovery() {
+        use composer_intelligence::{analyze_repository, create_feature_capsule, CapsuleOptions};
+        use std::{fs, time::{SystemTime, UNIX_EPOCH}};
+        use crate::{HttpCompositionModel, ModelProvider};
+        let root = std::env::temp_dir().join(format!("composer-live-discovered-polyglot-{}-{}",std::process::id(),SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup { fn drop(&mut self) { let _=std::fs::remove_dir_all(&self.0); } }
+        let _cleanup=Cleanup(root.clone());
+        let target=root.join("target");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("README.md"),"original").unwrap();
+        let make = |id:&str, language, entry:&str, source:&str, seed:&str, input, expected_output| {
+            let src=root.join(format!("{id}-source"));
+            fs::create_dir(&src).unwrap();
+            fs::write(src.join(entry),source).unwrap();
+            fs::write(src.join("LICENSE-MIT"),include_str!("../../../LICENSE-MIT")).unwrap();
+            let graph=analyze_repository(&src).unwrap();
+            let symbol=graph.symbols.iter().find(|s|s.name==seed).unwrap();
+            let capsule=root.join(id);
+            create_feature_capsule(&graph,&CapsuleOptions{capability_id:id.into(),description:"Reviewed reusable domain-label component".into(),seed_symbol_ids:vec![symbol.id.clone()],output_dir:capsule.clone()}).unwrap();
+            PolyglotComponent{capsule_root:capsule,language,entrypoint:entry.into(),
+                runtime_image_id:std::env::var("COMPOSER_ENGINE_IMAGE_ID").unwrap(),
+                contract_cases:vec![PolyglotContractCase{input,expected_output}]}
+        };
+        let normalize=make("normalize-label",SourceLanguage::Python,"main.py",
+            "import json,sys,idna\ndef normalize(v):\n    return len(idna.encode(v))\nprint(json.dumps({'value':normalize(json.load(sys.stdin)['value'])}))\n",
+            "normalize",json!({"value":"bücher"}),json!({"value":13}));
+        let classify=make("classify-length",SourceLanguage::JavaScript,"main.js",
+            "const fs=require('node:fs'); const odd=require('is-odd'); function classify(n){ return odd(n); } const v=JSON.parse(fs.readFileSync(0,'utf8')); console.log(JSON.stringify({value:classify(v.value)}));\n",
+            "classify",json!({"value":13}),json!({"value":true}));
+        let decoy=make("is-number-check",SourceLanguage::JavaScript,"main.js",
+            "const fs=require('node:fs'); const numeric=require('is-number'); function check(n){ return numeric(n); } const v=JSON.parse(fs.readFileSync(0,'utf8')); console.log(JSON.stringify({value:check(v.value)}));\n",
+            "check",json!({"value":13}),json!({"value":true}));
+        let npm_cache=PathBuf::from(std::env::var_os("COMPOSER_IS_ODD_NPM_CACHE").unwrap());
+        let request=DiscoveredPolyglotRequest {
+            requirement:"Build a two-stage application. In Python, convert an international domain label to its IDNA ASCII representation and return its byte length. Then in JavaScript, use a reusable npm library to return whether that integer length is odd.".into(),
+            inventory:vec![
+                ReviewedPolyglotPackage{package:"is-number".into(),version:"6.0.0".into(),component:decoy,cache:npm_cache.clone(),reviewed:true},
+                ReviewedPolyglotPackage{package:"is-odd".into(),version:"3.0.1".into(),component:classify,cache:npm_cache,reviewed:true},
+                ReviewedPolyglotPackage{package:"idna".into(),version:"3.11".into(),component:normalize,cache:PathBuf::from(std::env::var_os("COMPOSER_IDNA_WHEELHOUSE").unwrap()),reviewed:true},
+            ],
+            pipeline_cases:vec![
+                PolyglotPipelineCase{input:json!({"value":"bücher"}),expected_output:json!({"value":true})},
+                PolyglotPipelineCase{input:json!({"value":"test"}),expected_output:json!({"value":false})},
+                PolyglotPipelineCase{input:json!({"value":"example"}),expected_output:json!({"value":true})},
+            ],
+            target_root:target.clone(),output_root:root.join("published"),license_reviewed:true,
+        };
+        let model=HttpCompositionModel{provider:ModelProvider::Ollama,model:"qwen2.5:3b-instruct".into()};
+        let proof=compose_discovered_polyglot(&model,&request).unwrap();
+        assert_eq!(proof["verification"]["pipeline_cases_passed"],3);
+        let stages=proof["discovery"]["stages"].as_array().unwrap();
+        assert_eq!(stages.len(),2);
+        assert_eq!(stages[0]["selected_release"]["name"],"idna");
+        assert_eq!(stages[1]["selected_release"]["name"],"is-odd");
+        assert!(request.output_root.is_dir());
+        assert_eq!(fs::read_to_string(target.join("README.md")).unwrap(),"original");
+        println!("PASS real-model package selection and Python/JavaScript construction: {}",proof);
+    }
+
 }
