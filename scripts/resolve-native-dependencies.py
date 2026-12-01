@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+import uuid
 from email.parser import BytesParser
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
@@ -64,6 +65,9 @@ def validate(ecosystem, requirements):
             valid = GO_NAME.fullmatch(name) and GO_VERSION.fullmatch(version)
         elif ecosystem == "cpp":
             valid = re.fullmatch(NAME, name) and PC_REQ.fullmatch(name + " " + version if version else name)
+        elif ecosystem in ("conan", "vcpkg"):
+            valid = (re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", name)
+                     and re.fullmatch(r"[0-9][A-Za-z0-9.\-_]{0,63}", version))
         else:
             valid = False
         require(valid, f"unsupported dependency constraint for {ecosystem}: {name!r}")
@@ -232,7 +236,101 @@ def cpp_resolve(req, cache, root, env):
                                     "package_install_or_version_selection": False}
 
 
-RESOLVERS = {"python": python_resolve, "npm": npm_resolve, "go": go_resolve, "cpp": cpp_resolve}
+def cpp_container_plan(ecosystem, req, cache, root, env):
+    # Conan graph evaluation may execute recipe Python even without building.
+    # Never invoke it on the host. The operator supplies a reviewed immutable
+    # local Linux image containing the relevant trusted package manager.
+    image = os.environ.get("COMPOSER_NATIVE_CPP_IMAGE_ID", "")
+    require(re.fullmatch(r"sha256:[0-9a-f]{64}", image), "reviewed local C++ resolver image ID required")
+    require(run(["docker", "image", "inspect", "--format", "{{.Id}}", image], root, env) == image,
+            "C++ resolver image identity mismatch")
+    # Single manifest file is mounted read-only, not the host work directory.
+    manifest = root / "manifest"
+    if ecosystem == "conan":
+        manifest.write_text("[requires]\n" + "".join(f"{n}/{v}\n" for n, v in sorted(req.items())), encoding="utf-8")
+        script = ('set -eu; mkdir -p /work/conan; cp -R /cache/. /work/conan/; '
+                  'export CONAN_HOME=/work/conan; cp /manifest /work/conanfile.txt; '
+                  'exec conan graph info /work/conanfile.txt --no-remote --format=json')
+    else:
+        baseline = cache / "composer-baseline.txt"
+        require(baseline.is_file() and not baseline.is_symlink() and baseline.stat().st_size <= 64,
+                "vcpkg reviewed registry baseline file required")
+        pin = baseline.read_text(encoding="ascii").strip()
+        require(re.fullmatch(r"[0-9a-f]{40}", pin), "invalid vcpkg baseline commit")
+        manifest.write_text(json.dumps({"name": "composer-native-resolution", "version-string": "0",
+            "builtin-baseline": pin, "dependencies": sorted(req),
+            "overrides": [{"name": name, "version": ver} for name, ver in sorted(req.items())]}),
+            encoding="utf-8")
+        script = ('set -eu; mkdir -p /work/vcpkg /work/project; cp -R /cache/. /work/vcpkg/; '
+                  'cp /manifest /work/project/vcpkg.json; cd /work/project; '
+                  'export VCPKG_DISABLE_METRICS=1 VCPKG_BINARY_SOURCES=clear; '
+                  'exec /usr/local/bin/vcpkg install --dry-run --no-downloads --disable-metrics '
+                  '--vcpkg-root=/work/vcpkg --triplet=x64-linux --host-triplet=x64-linux')
+    def mount(path, target):
+        source = str(path)
+        if source.startswith("\\\\?\\UNC\\"):
+            raise ValueError("UNC Docker mounts refused")
+        if source.startswith("\\\\?\\"):
+            source = source[4:]
+        require(not any(c in source for c in ",\r\n"), "unsupported Docker mount path")
+        return f"type=bind,source={source},target={target},readonly"
+    name = "composer-native-plan-" + uuid.uuid4().hex
+    command = ["docker", "run", "--rm", "--pull=never", "--name", name,
+               "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+               "--user=65534:65534", "--memory=1024m", "--cpus=1", "--pids-limit=64",
+               "--tmpfs=/work:rw,nosuid,nodev,mode=1777,size=768m",
+               "--tmpfs=/tmp:rw,nosuid,nodev,mode=1777,size=128m",
+               "--env=HOME=/tmp", "--workdir=/work",
+               "--mount", mount(cache, "/cache"), "--mount", mount(manifest, "/manifest"),
+               "--entrypoint=/bin/sh", image, "-c", script]
+    try:
+        output = run(command, root, env)
+    finally:
+        # Clean up only the UUID-named container owned by this request,
+        # including after a timeout; never stop other user containers.
+        try:
+            subprocess.run(["docker", "rm", "-f", name], cwd=root, env=env,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    if ecosystem == "conan":
+        graph = json.loads(output)["graph"]
+        require(not graph.get("error"), "Conan reported unresolved graph")
+        packages = []
+        for node in graph["nodes"].values():
+            if node.get("recipe") in ("Cli", "Consumer", "Virtual") or node.get("ref") == "conanfile":
+                continue
+            require(not node.get("invalid_build") and not node.get("info_invalid"),
+                    "invalid Conan recipe graph node")
+            ref = node.get("ref", "")
+            require(isinstance(ref, str) and "/" in ref and "#" in ref, "Conan recipe revision missing")
+            name_version = ref.split("#", 1)[0].split("@", 1)[0].split("/", 1)
+            packages.append({"name": name_version[0], "version": name_version[1],
+                             "ref": ref, "package_id": node.get("package_id"),
+                             "binary_status": node.get("binary"), "requires": node.get("dependencies", {})})
+        require(all(any(p["name"] == n and p["version"] == v for p in packages)
+                    for n, v in req.items()), "Conan graph did not retain exact direct versions")
+    else:
+        # vcpkg dry-run text is intentionally not treated as a lockfile.
+        # Refuse unknown output or incomplete direct package plan.
+        packages = []
+        for line in output.splitlines():
+            match = re.match(r"^\s*\*?\s*([a-z0-9-]+)(?:\[[^\]]+\])?:x64-linux@([^\s]+)", line)
+            if match:
+                name, version = match.groups()
+                packages.append({"name": name, "version": version, "triplet": "x64-linux"})
+        require(all(any(p["name"] == n and p["version"].split("#", 1)[0] == v
+                        for p in packages) for n, v in req.items()),
+                "vcpkg dry-run omitted exact requested versions or format unsupported")
+    return packages, {"image_id": image, "network_disabled": True, "build_executed": False,
+                      "binary_availability_verified": False, "package_plan_only": True,
+                      "native_output_sha256": hashlib.sha256(output.encode()).hexdigest(),
+                      "native_output": output}
+
+
+RESOLVERS = {"python": python_resolve, "npm": npm_resolve, "go": go_resolve, "cpp": cpp_resolve,
+             "conan": lambda req, cache, root, env: cpp_container_plan("conan", req, cache, root, env),
+             "vcpkg": lambda req, cache, root, env: cpp_container_plan("vcpkg", req, cache, root, env)}
 
 
 def resolve(ecosystem, requirements, cache):
@@ -246,7 +344,7 @@ def resolve(ecosystem, requirements, cache):
     return {"schema_version": 1, "ecosystem": ecosystem, "requirements": requirements,
             "packages": packages, "package_count": len(packages), "evidence": evidence,
             "resolution_only": True, "behavior_verified": False, "production_ready": False,
-            "os_network_isolation_verified": False}
+            "os_network_isolation_verified": ecosystem in ("conan", "vcpkg")}
 
 
 def main():
