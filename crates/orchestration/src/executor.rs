@@ -208,6 +208,14 @@ pub(crate) fn execute_binding_with_model(
                 to_value(result, FailureClass::Contract)?,
             )
         }
+        DecisionBinding::ResolveNativeDependencies {
+            ecosystem, requirements, cache, reviewed_local_cache,
+        } => {
+            let report = composer_integration::resolve_native_dependencies(
+                ecosystem, requirements, cache, *reviewed_local_cache,
+            ).map_err(|error| EngineFailure::new(FailureClass::Dependency, error))?;
+            (format!("resolved native {} dependency metadata (not behavioral verification)", ecosystem), report)
+        }
         DecisionBinding::StageIntegration {
             capsule_root,
             target_root,

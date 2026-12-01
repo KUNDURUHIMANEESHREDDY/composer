@@ -10,6 +10,8 @@ mod compatibility;
 mod contract_batch;
 mod contract_driven;
 mod dependencies;
+mod native_resolution;
+pub use native_resolution::resolve_native_dependencies;
 mod external_discovery;
 mod git_discovery;
 mod glue;

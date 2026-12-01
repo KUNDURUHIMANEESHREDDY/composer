@@ -27,6 +27,7 @@ pub enum EngineKind {
     DiscoverPublicGit,
     VerifyCapsule,
     PlanCompatibility,
+    ResolveNativeDependencies,
     StageIntegration,
     WireRust,
     VerifyRust,
@@ -38,7 +39,7 @@ pub enum EngineKind {
 }
 
 impl EngineKind {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::InspectRepository,
         Self::AnalyzeRepository,
         Self::RecommendFeature,
@@ -47,6 +48,7 @@ impl EngineKind {
         Self::DiscoverPublicGit,
         Self::VerifyCapsule,
         Self::PlanCompatibility,
+        Self::ResolveNativeDependencies,
         Self::StageIntegration,
         Self::WireRust,
         Self::VerifyRust,
@@ -65,7 +67,7 @@ impl EngineKind {
             | Self::BuildCapsule
             | Self::DiscoverExternalRust
             | Self::DiscoverPublicGit => EngineFamily::Source,
-            Self::PlanCompatibility | Self::StageIntegration | Self::WireRust => {
+            Self::PlanCompatibility | Self::ResolveNativeDependencies | Self::StageIntegration | Self::WireRust => {
                 EngineFamily::Integration
             }
             Self::VerifyCapsule
@@ -91,7 +93,7 @@ impl EngineKind {
                     DecisionCategory::Boundary | DecisionCategory::State
                 )
             }
-            Self::PlanCompatibility | Self::StageIntegration | Self::WireRust => {
+            Self::PlanCompatibility | Self::ResolveNativeDependencies | Self::StageIntegration | Self::WireRust => {
                 category == DecisionCategory::Interface
             }
             Self::VerifyCapsule => category == DecisionCategory::Verification,
@@ -209,6 +211,12 @@ pub enum DecisionBinding {
     PlanCompatibility {
         capsule_root: PathBuf,
         target_root: PathBuf,
+    },
+    ResolveNativeDependencies {
+        ecosystem: String,
+        requirements: BTreeMap<String, String>,
+        cache: PathBuf,
+        reviewed_local_cache: bool,
     },
     StageIntegration {
         capsule_root: PathBuf,
@@ -342,6 +350,7 @@ impl DecisionBinding {
             Self::DiscoverPublicGit { .. } => EngineKind::DiscoverPublicGit,
             Self::VerifyCapsule { .. } => EngineKind::VerifyCapsule,
             Self::PlanCompatibility { .. } => EngineKind::PlanCompatibility,
+            Self::ResolveNativeDependencies { .. } => EngineKind::ResolveNativeDependencies,
             Self::StageIntegration { .. } => EngineKind::StageIntegration,
             Self::WireRust { .. } => EngineKind::WireRust,
             Self::VerifyRust { .. } => EngineKind::VerifyRust,

@@ -275,7 +275,9 @@ fn execute_architecture_internal(
             };
 
             let mut fingerprint = digest_json(binding)?;
-            if binding.family() == EngineFamily::Verifier {
+            if binding.family() == EngineFamily::Verifier
+                || matches!(binding, DecisionBinding::ResolveNativeDependencies { .. }) {
+
                 fingerprint = digest_json(&(fingerprint, decision.id.as_str()))?;
             }
             records[index].engine = Some(binding.engine_kind());
