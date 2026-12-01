@@ -44,6 +44,12 @@ assert len(archives)==1 and sha(archives[0])==pin
 assert len(list((root/"registry/src").glob("*/strsim-0.11.1/Cargo.toml")))==1
 (root/"review.json").write_text(json.dumps({"manifest_sha256":sha(root/"Cargo.toml"),"lock_sha256":sha(root/"Cargo.lock"),"archive_sha256":{"strsim@0.11.1":pin}}))
 PY
+# Direct two-family acceptance needs neither a C toolchain nor Python/npm
+# packages. The same reviewed Go/Cargo sources and independent outputs apply.
+if [[ "${COMPOSER_DIRECT_GO_CARGO_ONLY:-}" == 1 ]]; then
+  cargo test --locked -j 2 -p composer-orchestration --lib live_real_model_five_family_application -- --ignored --nocapture
+  exit 0
+fi
 # Installed native binary identity is the exact immutable engine image;
 # export its pkg-config metadata without granting host filesystem access.
 docker run --rm --pull never --network none --cap-drop ALL --security-opt no-new-privileges \

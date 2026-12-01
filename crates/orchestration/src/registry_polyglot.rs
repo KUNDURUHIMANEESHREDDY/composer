@@ -1114,8 +1114,21 @@ int main(void) {
         let env_path = |name: &str| PathBuf::from(std::env::var_os(name).unwrap());
         // Independent direct admission gate, deliberately separate from model
         // success. Exercise actual reviewed Go and Cargo dependency staging.
+        let direct_only = std::env::var_os("COMPOSER_DIRECT_GO_CARGO_ONLY").is_some();
+        let mut direct_go = go.clone();
+        let mut direct_rust = rust.clone();
+        // Independent local gate may use separate operator-admitted images.
+        // The full five-family gate always uses its original engine image.
+        if direct_only {
+            if let Ok(image) = std::env::var("COMPOSER_DIRECT_GO_IMAGE_ID") {
+                direct_go.runtime_image_id = image;
+            }
+            if let Ok(image) = std::env::var("COMPOSER_DIRECT_RUST_IMAGE_ID") {
+                direct_rust.runtime_image_id = image;
+            }
+        }
         let direct = PolyglotOptions {
-            components: vec![go.clone(), rust.clone()],
+            components: vec![direct_go, direct_rust],
             pipeline_cases: vec![
                 PolyglotPipelineCase {
                     input: json!({"value":true}),
@@ -1157,7 +1170,7 @@ int main(void) {
             "strsim"
         );
         println!("PASS direct reviewed Go/Cargo pipeline, 2 independent records");
-        if std::env::var_os("COMPOSER_DIRECT_GO_CARGO_ONLY").is_some() {
+        if direct_only {
             return;
         }
         // Unordered permission set. No package names or mappings in model input.

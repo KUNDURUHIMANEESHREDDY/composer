@@ -11,6 +11,10 @@ export COMPOSER_NATIVE_CACHE_ROOT="$tmp"
 export COMPOSER_IDNA_WHEELHOUSE="$tmp/wheels"
 export COMPOSER_IS_ODD_NPM_CACHE="$tmp/npm"
 export COMPOSER_ENGINE_IMAGE_ID="$(docker image inspect --format '{{.Id}}' composer-engine:acceptance)"
+if [[ "${1:-}" == direct-go-cargo ]]; then
+  COMPOSER_DIRECT_GO_CARGO_ONLY=1 bash scripts/accept-five-family.sh
+  exit 0
+fi
 # Fetch public artifacts only, never install third-party code on the host.
 "$COMPOSER_NATIVE_PYTHON" -I -m pip --isolated download --only-binary=:all: --no-deps --no-cache-dir --dest "$tmp/wheels" idna==3.11
 printf '%s  %s\n' 771a87f49d9defaf64091e6e6fe9c18d4833f140bd19464795bc32d966ca37ea "$tmp/wheels/idna-3.11-py3-none-any.whl" | sha256sum -c -
@@ -29,9 +33,9 @@ printf '%s\n' '{"name":"composer-domain-probe","version":"1.0.0","private":true,
   test ! -e node_modules
 )
 if [[ "${1:-}" == five-family ]]; then
-  bash scripts/accept-five-family.sh
-elif [[ "${1:-}" == direct-go-cargo ]]; then
-  COMPOSER_DIRECT_GO_CARGO_ONLY=1 bash scripts/accept-five-family.sh
+  # A stale direct-only flag must not silently turn the full gate into a
+  # two-component smoke test.
+  env -u COMPOSER_DIRECT_GO_CARGO_ONLY bash scripts/accept-five-family.sh
 elif [[ "${1:-}" == real-model ]]; then
   passed=0
   for attempt in 1 2 3; do
