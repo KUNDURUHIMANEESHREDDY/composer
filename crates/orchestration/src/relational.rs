@@ -17,12 +17,17 @@ pub struct ForeignKey {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RelationalModel {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub business_rules: Vec<BusinessRule>,
     pub schema: DatabaseSchema,
     #[serde(default)]
     pub foreign_keys: Vec<ForeignKey>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub row_rules: BTreeMap<String, Vec<String>>,
 }
+#[path = "relational_business_rules.rs"]
+mod business;
+pub use business::{BusinessRule, Comparison};
 fn scalar(kind: ColumnType) -> Result<ApiScalar, String> {
     match kind {
         ColumnType::Integer => Ok(ApiScalar::Integer),
@@ -143,6 +148,10 @@ fn draft_relational_application_with_dialect(
             .collect::<Result<Vec<_>, _>>()?;
         rules.insert(name.clone(), compiled);
     }
+    if postgres && !model.business_rules.is_empty() {
+        return Err("business triggers require SQLite; PostgreSQL concurrency validation pending".into());
+    }
+    let business_triggers = business::compile(model)?;
     // Reuse compiler-validated identifiers and its deterministic CREATE TABLE output.
     // Constraints are generated only from typed references, never raw caller SQL.
     let mut statements = Vec::new();
@@ -179,9 +188,14 @@ fn draft_relational_application_with_dialect(
             statements.push(statement);
         }
     }
+    statements.extend(business_triggers.values().map(|sql| format!("{sql};")));
     let ddl = format!("BEGIN;\n{}\nCOMMIT;\n", statements.join("\n"));
     let mut bindings = compile_api_bindings(&endpoints)?;
     queries::append_queries(model, &mut bindings, &mut routes)?;
+    if !postgres && !model.business_rules.is_empty() {
+        routes.insert("/api/transaction/batch".into(), json!({"batch":true}));
+        bindings.openapi["paths"]["/api/transaction/batch"] = json!({"post":{"operationId":"transaction_batch","summary":"Atomic ordered SQLite mutations","requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","required":["path","request"],"additionalProperties":false,"properties":{"path":{"type":"string"},"request":{"type":"object"}}}}}}},"responses":{"200":{"description":"Committed mutations"},"409":{"description":"Constraint rejected; entire batch rolled back"}}}});
+    }
     if postgres {
         routes.insert("/api/transaction/batch".into(), json!({"batch":true}));
         for action in ["prepare", "status", "commit", "abort"] {
@@ -193,7 +207,7 @@ fn draft_relational_application_with_dialect(
         bindings.openapi["paths"]["/api/transaction/batch"] = json!({"post":{"operationId":"transaction_batch","summary":"Atomically execute 1-16 mutation operations in one PostgreSQL database","requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","required":["path","request"],"additionalProperties":false,"properties":{"path":{"type":"string"},"request":{"type":"object"}}}}}}},"responses":{"200":{"description":"Committed mutation results","content":{"application/json":{"schema":{"type":"array","items":{"type":"object"}}}}},"409":{"description":"Constraint rejected; entire batch rolled back"}}}});
     }
     let config =
-        json!({"schema":model.schema,"foreign_keys":model.foreign_keys,"routes":routes,"ddl":ddl});
+        json!({"schema":model.schema,"foreign_keys":model.foreign_keys,"routes":routes,"ddl":ddl,"business_triggers":business_triggers});
     let mut files = BTreeMap::new();
     let server = format!(
         "{}\nCONFIG = json.loads({})\nif __name__ == '__main__':\n    main()\n",
@@ -278,6 +292,8 @@ struct Proposal {
     foreign_keys: Vec<ForeignKey>,
     #[serde(default)]
     row_rules: Vec<ProposedRule>,
+    #[serde(default)]
+    business_rules: Vec<BusinessRule>,
     uncertainties: Vec<String>,
 }
 #[derive(serde::Deserialize)]
@@ -298,7 +314,7 @@ struct ProposedColumn {
     name: String,
     kind: ColumnType,
 }
-pub(crate) const RELATIONAL_SYSTEM: &str = "Translate the user's requirement into a relational CRUD schema. Output JSON with tables, foreign_keys, row_rules, uncertainties. Copy exact lowercase table and column names. Column kinds: integer, text, boolean. Each table has integer id. A foreign key names the table containing the reference column, that column, and the target table. Supported operations: CRUD, equality filtering, joins, pagination. For each requested invariant within one row, emit {table,expression}. Expression syntax: eq(a,b), ne(a,b), lt(a,b), le(a,b), gt(a,b), ge(a,b), and(a,b), or(a,b), not(a). Operands are column names, integers, true or false. Translate each independent constraint separately; do not omit a constraint after adding another on the same field. Nonnegative => ge(units,0); positive => gt(units,0); at most capacity => le(units,capacity); strictly below capacity => lt(units,capacity). Inclusive ranges require both bounds. For a conditional invariant, encode IF A THEN B as or(not(A),B); for alternatives use or(A,B), not two separate rules. Use true and false for boolean fields, not integer substitutes. A rule must reference existing columns of its own table. Never silently replace cross-row totals, state transitions involving prior values, uniqueness, temporal requirements, or external side effects with row-local checks: report the actual unsupported clause in uncertainties. Before returning, compare every requested constraint with the proposed rules and check comparison direction, strictness, conditions, and omissions. Include every stated invariant, and only stated invariants. Use empty arrays when no relationships or rules are requested. Start with uncertainties=[]; add an uncertainty ONLY for an actual clause in the user's requirement that cannot be represented, quoting that clause and explaining why. Do not list general limitations, instructions, or features the user did not request. Explicit exclusions are not requests. On retry, inspect the original requirement and correct the previous proposal; do not copy previous validation errors into uncertainties. Output JSON only.";
+pub(crate) const RELATIONAL_SYSTEM: &str = "Translate the user's requirement into a relational CRUD schema. Output JSON with tables, foreign_keys, row_rules, business_rules, uncertainties. Copy exact lowercase table and column names. Column kinds: integer, text, boolean. Each table has integer id. A foreign key names the table containing the reference column, that column, and the target table. Supported operations: CRUD, equality filtering, joins, pagination. For each requested invariant within one row, emit {table,expression}. Expression syntax: eq(a,b), ne(a,b), lt(a,b), le(a,b), gt(a,b), ge(a,b), and(a,b), or(a,b), not(a). Operands are column names, integers, true or false. Translate each independent constraint separately; do not omit a constraint after adding another on the same field. Nonnegative => ge(units,0); positive => gt(units,0); at most capacity => le(units,capacity); strictly below capacity => lt(units,capacity). Inclusive ranges require both bounds. For a conditional invariant, encode IF A THEN B as or(not(A),B); for alternatives use or(A,B), not two separate rules. Use true and false for boolean fields, not integer substitutes. A rule must reference existing columns of its own table. For cross-table comparisons via a declared foreign key, use business_rules entries {kind:parent_compare,child_table,foreign_key,child_value,parent_table,parent_value,comparison} with comparison le,lt,ge,gt,eq,ne (child versus parent). For explicitly specified integer state transitions use {kind:state_transition,table,column,initial:[integer],transitions:[[old,new]],allow_delete:boolean}; unchanged states are allowed. Do not invent initial states or deletion policy: report ambiguity. For all other cross-row totals, uniqueness, temporal requirements, or external side effects report the actual unsupported clause in uncertainties. When business_rules is nonempty the SQLite runtime supports atomic ordered batches of 1 to 16 CRUD mutations; every intermediate mutation must satisfy all constraints. Never promise arbitrary transactional workflows or external effects. Use business_rules:[] when not requested. Before returning, compare every requested constraint with the proposed rules and check comparison direction, strictness, conditions, and omissions. Include every stated invariant, and only stated invariants. Use empty arrays when no relationships or rules are requested. Start with uncertainties=[]; add an uncertainty ONLY for an actual clause in the user's requirement that cannot be represented, quoting that clause and explaining why. Do not list general limitations, instructions, or features the user did not request. Explicit exclusions are not requests. On retry, inspect the original requirement and correct the previous proposal; do not copy previous validation errors into uncertainties. Output JSON only.";
 // The model sometimes echoes an explicitly excluded feature as an uncertainty.
 // Only exact standalone exclusions of known out-of-scope features are recognized.
 // Never remove a positive request or a partial/fuzzy match from uncertainty.
@@ -344,12 +360,23 @@ pub fn draft_inferred_relational(
     model: &dyn crate::CompositionModel,
     requirement: &str,
 ) -> Result<InferredRelationalDraft, String> {
+    draft_inferred_relational_with_feedback(model, requirement, None)
+}
+
+/// Retry after an independent execution failure without exposing oracle data.
+pub fn draft_inferred_relational_with_feedback(
+    model: &dyn crate::CompositionModel,
+    requirement: &str,
+    previous_model: Option<serde_json::Value>,
+) -> Result<InferredRelationalDraft, String> {
     if requirement.trim().is_empty() || requirement.len() > 8192 {
         return Err("invalid relational requirement".into());
     }
     let exclusions = explicit_scope_exclusions(requirement);
-    let mut error = String::new();
-    let mut previous = serde_json::Value::Null;
+    let mut error = if previous_model.is_some() {
+        "Independent execution rejected the previous draft. Re-read the original requirement; check missing or extra constraints, transition edges, foreign-key direction, and strictness. Do not weaken a requested rule.".to_string()
+    } else { String::new() };
+    let mut previous = previous_model.unwrap_or(serde_json::Value::Null);
     for _ in 0..3 {
         let raw = model.complete(
             RELATIONAL_SYSTEM,
@@ -427,11 +454,13 @@ pub fn draft_inferred_relational(
                 schema: DatabaseSchema { tables },
                 foreign_keys: p.foreign_keys,
                 row_rules,
+                business_rules: p.business_rules,
             };
             if let Some(e) = relational_link_error(&inferred) {
                 // Validate table structure independently before asking for a link repair.
                 let mut tables_only = inferred.clone();
                 tables_only.foreign_keys.clear();
+                tables_only.business_rules.clear();
                 draft_relational_application(&tables_only)?;
                 repair_relational_links(model, requirement, &mut inferred, &e)?;
             }
@@ -503,12 +532,16 @@ pub use evolution::{RelationalEvolution, RelationalEvolutionPlan, compile_relati
 
 pub(crate) fn relational_proposal_schema() -> serde_json::Value {
     let identifier = json!({"type":"string","pattern":"^[a-z][a-z0-9_]{0,47}$"});
-    json!({"type":"object","additionalProperties":false,"required":["tables","foreign_keys","uncertainties","row_rules"],
+    json!({"type":"object","additionalProperties":false,"required":["tables","foreign_keys","uncertainties","row_rules","business_rules"],
     "properties":{
         "tables":{"type":"array","minItems":0,"maxItems":8,"items":{"type":"object","additionalProperties":false,
             "required":["name","columns"],"properties":{"name":identifier.clone(),"columns":{"type":"array","minItems":1,"maxItems":16,
                 "items":{"type":"object","additionalProperties":false,"required":["name","kind"],"properties":{"name":identifier.clone(),"kind":{"enum":["integer","text","boolean"]}}}}}}},
         "row_rules":{"type":"array","maxItems":32,"items":{"type":"object","additionalProperties":false,"required":["table","expression"],"properties":{"table":identifier.clone(),"expression":{"type":"string","maxLength":1024}}}},
+        "business_rules":{"type":"array","maxItems":16,"items":{"oneOf":[
+            {"type":"object","additionalProperties":false,"required":["kind","child_table","foreign_key","child_value","parent_table","parent_value","comparison"],"properties":{"kind":{"const":"parent_compare"},"child_table":identifier.clone(),"foreign_key":identifier.clone(),"child_value":identifier.clone(),"parent_table":identifier.clone(),"parent_value":identifier.clone(),"comparison":{"enum":["le","lt","ge","gt","eq","ne"]}}},
+            {"type":"object","additionalProperties":false,"required":["kind","table","column","initial","transitions","allow_delete"],"properties":{"kind":{"const":"state_transition"},"table":identifier.clone(),"column":identifier.clone(),"initial":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"integer"}},"transitions":{"type":"array","maxItems":64,"items":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer"}}},"allow_delete":{"type":"boolean"}}}
+        ]}},
         "foreign_keys":{"type":"array","maxItems":32,"items":{"type":"object","additionalProperties":false,"required":["table","column","references"],"properties":{"table":identifier.clone(),"column":identifier.clone(),"references":identifier}}},
         "uncertainties":{"type":"array","description":"Empty when all requested clauses are representable. Only actual unsupported or ambiguous requested clauses, never general limitations.","maxItems":8,"items":{"type":"string","maxLength":256}}
     }})
@@ -519,7 +552,7 @@ fn relational_proposal_schema_matches_deserializer() {
     let schema = relational_proposal_schema();
     assert_eq!(
         schema["required"],
-        json!(["tables", "foreign_keys", "uncertainties", "row_rules"])
+        json!(["tables", "foreign_keys", "uncertainties", "row_rules", "business_rules"])
     );
     assert_eq!(
         schema["properties"]["tables"]["items"]["properties"]["columns"]["items"]["properties"]["kind"]

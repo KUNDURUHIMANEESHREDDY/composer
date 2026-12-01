@@ -27,6 +27,7 @@ fn lower(p: &GeneratedRelationalParticipant) -> Result<RelationalPostgresPartici
     if p.model.schema.tables.len() != 1
         || !p.model.foreign_keys.is_empty()
         || !p.model.row_rules.is_empty()
+        || !p.model.business_rules.is_empty()
         || !draft.files.contains_key("server.py")
     {
         return Err("bounded PostgreSQL acceptance requires one generated table per participant, no foreign keys".into());
