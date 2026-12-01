@@ -47,7 +47,11 @@ fn fk_set(model: &RelationalModel) -> BTreeSet<(&str, &str, &str)> {
 pub fn compile_relational_evolution(
     request: &RelationalEvolution,
 ) -> Result<RelationalEvolutionPlan, String> {
-    if !request.current.row_rules.is_empty() || !request.desired.row_rules.is_empty() {
+    if !request.current.row_rules.is_empty()
+        || !request.desired.row_rules.is_empty()
+        || !request.current.business_rules.is_empty()
+        || !request.desired.business_rules.is_empty()
+    {
         return Err(
             "row-rule schema evolution requires independent constraint and data validation".into(),
         );

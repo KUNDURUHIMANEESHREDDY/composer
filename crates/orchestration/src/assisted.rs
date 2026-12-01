@@ -135,6 +135,8 @@ fn structured_schema(system: &str) -> Value {
         }})
     } else if system == crate::relational::RELATIONAL_LINK_SYSTEM {
         crate::relational::relational_link_schema(&json!({}))
+    } else if system == crate::relational_workflow::SYSTEM {
+        crate::relational_workflow::schema()
     } else if system == crate::relational::RELATIONAL_SYSTEM {
         crate::relational::relational_proposal_schema()
     } else if system == FULLSTACK
@@ -331,6 +333,7 @@ impl CompositionModel for HttpCompositionModel {
                 || system == crate::semantic_inference::SYSTEM
                 || system == crate::relational::RELATIONAL_LINK_SYSTEM
                 || system == crate::relational::RELATIONAL_SYSTEM
+                || system == crate::relational_workflow::SYSTEM
                 || system == INTENT
                 || system == FULLSTACK
                 || system == FULLSTACK_OPERATION

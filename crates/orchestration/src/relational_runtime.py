@@ -41,6 +41,8 @@ def catalog(db):
         actual_fk={(r[3],r[2],r[4],r[6]) for r in db.execute("PRAGMA main.foreign_key_list("+ident(n)+")")}
         expected_fk={(f["column"],f["references"],"id","RESTRICT") for f in CONFIG["foreign_keys"] if f["table"]==n}
         if actual_fk!=expected_fk: raise ValueError("foreign key drift")
+    observed_triggers={r[0]:r[1] for r in db.execute("SELECT name,sql FROM sqlite_schema WHERE type='trigger'")}
+    if observed_triggers!=CONFIG.get("business_triggers",{}): raise ValueError("business trigger drift")
     if db.execute("PRAGMA foreign_key_check").fetchone(): raise ValueError("foreign key violation")
 # Fixed opt-in candidate. No caller-provided SQL, no changes to existing files.
 TUNING_DEFAULT="baseline"
@@ -71,7 +73,7 @@ def perform_query(db,route,data):
     join=route.get("join")
     if join:
         for col in CONFIG["schema"]["tables"][join["parent"]]["columns"]:
-            sql+=", p."+ident(col)+" AS "+ident("parent_"+col)
+            sql+=", p."+ident(col)+" AS "+ident(join.get("aliases",{}).get(col,"parent_"+col))
     sql+=" FROM "+table+" AS t"
     if join:
         sql+=" JOIN "+ident(join["parent"])+" AS p ON t."+ident(join["column"])+"=p.id"
@@ -120,6 +122,18 @@ def perform(db,route,data):
 INTEGRITY_ERRORS=(sqlite3.IntegrityError,)
 DATABASE_ERRORS=(sqlite3.Error,)
 def execute_request(database,route,data):
+    if route.get("batch"):
+        if type(data) is not list or not 1<=len(data)<=16: raise ValueError("batch bounds")
+        validated=[]
+        for item in data:
+            if type(item) is not dict or set(item)!={"path","request"} or type(item["path"]) is not str: raise ValueError("invalid batch operation")
+            target=CONFIG["routes"].get(item["path"],{})
+            if target.get("operation") not in ("create","update","delete"): raise ValueError("mutation required")
+            check(item["request"],target["request"])
+            validated.append((target,item["request"]))
+        with closing(connect(database)) as db,db:
+            db.execute("BEGIN IMMEDIATE")
+            return [perform(db,target,request) for target,request in validated]
     check(data,route["request"])
     with closing(connect(database)) as db,db:
         db.execute("BEGIN IMMEDIATE")
