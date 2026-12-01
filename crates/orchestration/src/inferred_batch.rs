@@ -6,8 +6,9 @@ use composer_integration::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -307,6 +308,7 @@ fn discover_requirement_components_with(
         .iter()
         .all(|c| c["candidate_count"].as_u64().is_some_and(|n| n > 0));
     Ok(json!({
+        "requirement_sha256":format!("{:x}", Sha256::digest(requirement.as_bytes())),
         "interfaces":interfaces,
         "components":components,
         "discovery_complete":discovery_complete,
@@ -315,6 +317,196 @@ fn discover_requirement_components_with(
         "independently_verified":false,
         "scope":"requirements-driven scalar Rust candidate discovery; no source execution or release provenance proof",
     }))
+}
+
+/// Replay a requirements-derived discovery report through the existing strict
+/// reviewed batch verifier. The report is untrusted advisory input, not proof
+/// of freshness or authorization. The inventory and contracts remain separate.
+pub fn compose_discovered_requirements_batch(
+    requirement: &str,
+    report: &Value,
+    contracts: &BTreeMap<String, PathBuf>,
+    options: &ContractBatchOptions,
+) -> Result<Value, String> {
+    if !options.license_reviewed
+        || options.semantic_model.is_some()
+        || options.semantic_reranker.is_some()
+        || options.semantic_source_context
+        || !options.reviewed_stage_candidates.is_empty()
+    {
+        return Err("reviewed inventory and linked discovery mode required".into());
+    }
+    let (mut plan, mut discoveries) = discovery_batch_plan(requirement, report, contracts)?;
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "composer-discovered-batch-{}-{nonce}",
+        std::process::id()
+    ));
+    fs::create_dir(&dir).map_err(|e| e.to_string())?;
+    let scratch = Scratch(dir);
+    let mut resolved = options.clone();
+    resolved.plan = scratch.0.join("plan.json");
+    let mut attempted = BTreeSet::new();
+    let mut recovery = Vec::new();
+    // Only typed candidate exhaustion permits another search. Integrity,
+    // sandbox or compilation infrastructure errors must fail immediately.
+    for retry in 0..=3 {
+        fs::write(
+            &resolved.plan,
+            serde_json::to_vec(&plan).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        match compose_contract_batch_linked(&resolved, discoveries.clone()) {
+            Ok(proof) => {
+                if proof["completed"] != true
+                    || proof["integrations_verified"] != json!(contracts.len())
+                {
+                    return Err("incomplete reviewed batch".into());
+                }
+                return Ok(json!({
+                    "requirement_sha256":report["requirement_sha256"],
+                    "discovery_report_sha256":format!("{:x}", Sha256::digest(serde_json::to_vec(report).map_err(|e| e.to_string())?)),
+                    "discovery_freshness_verified":false,
+                    "reviewed_recovery":recovery,
+                    "batch_retries":retry,
+                    "batch":proof,
+                    "scope":"reviewed discovered stateless Rust components; not verified application transport or deployment",
+                }));
+            }
+            Err(VerifiedRustError::ReviewedBatchExhausted { step, details })
+                if retry < 3 && step > 0 && step <= plan.len() =>
+            {
+                let i = step - 1;
+                let signature = plan[i]["target_signature"]
+                    .as_str()
+                    .ok_or("missing validated signature")?;
+                let hints = reviewed_scalar_discovery_hints(
+                    &resolved.inventory,
+                    &resolved.registry_cache,
+                    signature,
+                    &resolved.excluded_owners,
+                )
+                .map_err(|e| e.to_string())?;
+                let mut next = None;
+                for (package, symbol) in hints {
+                    if !attempted.insert((i, package.clone(), symbol.clone())) {
+                        continue;
+                    }
+                    let found = discover_external_rust(&ExternalDiscoveryOptions {
+                        query: package,
+                        function_name: Some(symbol),
+                        api_kind: "scalar".into(),
+                        exclude_owners: resolved.excluded_owners.clone(),
+                        registry_cache: resolved.registry_cache.clone(),
+                        max_candidates: 5,
+                    })
+                    .map_err(|e| e.to_string())?;
+                    recovery.push(json!({"step":step,"prior_failure":details,"discovery":found}));
+                    if !found.candidates.is_empty() {
+                        next = Some(found);
+                        break;
+                    }
+                }
+                let found = next.ok_or_else(|| format!("reviewed discovery exhausted at step {step}; nothing published; recovery: {}",json!(recovery)))?;
+                plan[i]["query"] = json!(found.query);
+                discoveries[i] = found;
+            }
+            Err(error) => {
+                return Err(format!(
+                    "reviewed batch failed: {error}; recovery: {}",
+                    json!(recovery)
+                ));
+            }
+        }
+    }
+    Err("reviewed batch recovery budget exhausted".into())
+}
+
+fn discovery_batch_plan(
+    requirement: &str,
+    report: &Value,
+    contracts: &BTreeMap<String, PathBuf>,
+) -> Result<(Vec<Value>, Vec<ExternalDiscoveryResult>), String> {
+    if !crate::contract_draft::clean(requirement, 4096)
+        || report["requirement_sha256"] != format!("{:x}", Sha256::digest(requirement.as_bytes()))
+        || report["discovery_complete"] != true
+        || report["review_required"] != true
+        || report["execution_authorized"] != false
+        || report["independently_verified"] != false
+        || !(2..=5).contains(&contracts.len())
+    {
+        return Err("invalid, incomplete or mismatched advisory discovery report".into());
+    }
+    let components = report["components"]
+        .as_array()
+        .ok_or("missing discovered components")?;
+    if components.len() != contracts.len() {
+        return Err("discovery must cover exactly the independent contract set".into());
+    }
+    let mut aliases = BTreeSet::new();
+    let mut tests = BTreeSet::new();
+    let mut plan = Vec::new();
+    let mut discoveries = Vec::new();
+    for c in components {
+        let interface: crate::ComponentInterface = serde_json::from_value(c["interface"].clone())
+            .map_err(|_| "invalid discovered interface")?;
+        if !crate::contract_draft::identifier(&interface.name)
+            || !crate::contract_draft::clean(&interface.purpose, 512)
+            || !aliases.insert(interface.name.to_ascii_lowercase())
+            || !(1..=4).contains(&interface.inputs.len())
+            || interface
+                .inputs
+                .iter()
+                .any(|t| !crate::inferred_interfaces::INPUT_TYPES.contains(&t.as_str()))
+            || !crate::inferred_interfaces::OUTPUT_TYPES.contains(&interface.output.as_str())
+            || c["review_required"] != true
+            || c["execution_authorized"] != false
+        {
+            return Err("invalid or duplicate advisory interface".into());
+        }
+        let signature = format!(
+            "{}({})->{}",
+            interface.name,
+            interface.inputs.join(","),
+            interface.output
+        );
+        let contract = contracts
+            .get(&interface.name)
+            .ok_or("missing independent contract for discovered interface")?;
+        if c["signature"] != signature
+            || !tests.insert(contract.to_string_lossy().to_ascii_lowercase())
+        {
+            return Err("mismatched signature or duplicate contract".into());
+        }
+        let attempts = c["discovery_attempts"]
+            .as_array()
+            .ok_or("missing discovery attempts")?;
+        if !(1..=4).contains(&attempts.len()) {
+            return Err("invalid discovery attempt count".into());
+        }
+        let discovered: ExternalDiscoveryResult =
+            serde_json::from_value(attempts.last().unwrap().clone())
+                .map_err(|_| "invalid discovery result")?;
+        if discovered.api_kind != "scalar"
+            || discovered.inspected_packages == 0
+            || !(1..=5).contains(&discovered.candidates.len())
+            || c["candidate_count"] != json!(discovered.candidates.len())
+            || !(2..=64).contains(&discovered.query.len())
+            || !discovered
+                .query
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_' | b'-'))
+        {
+            return Err("invalid or empty linked discovery result".into());
+        }
+        plan.push(json!({"query":discovered.query,"target_alias":interface.name,
+            "target_signature":signature,"contract_test":contract,"api_kind":"scalar","disable_default_features":false}));
+        discoveries.push(discovered);
+    }
+    Ok((plan, discoveries))
 }
 
 fn discover_next(
@@ -517,6 +709,26 @@ mod tests {
         assert_eq!(report["execution_authorized"], false);
         assert_eq!(report["independently_verified"], false);
         assert_eq!(report["review_required"], true);
+        let contracts = BTreeMap::from([
+            ("distance".into(), PathBuf::from("tests/distance.rs")),
+            ("digest".into(), PathBuf::from("tests/digest.rs")),
+        ]);
+        let requirement = "Build a label comparison and checksum tool";
+        assert!(discovery_batch_plan(requirement, &report, &contracts).is_err());
+        let mut complete = report.clone();
+        let candidate = complete["components"][0]["discovery_attempts"][0].clone();
+        complete["components"][1]["discovery_attempts"] = json!([candidate]);
+        complete["components"][1]["candidate_count"] = json!(1);
+        complete["discovery_complete"] = json!(true);
+        let (plan, linked) = discovery_batch_plan(requirement, &complete, &contracts).unwrap();
+        assert_eq!(plan[0]["target_alias"], "distance");
+        assert_eq!(plan[1]["target_signature"], "digest(&[u8])->u32");
+        assert_eq!(linked.len(), 2);
+        assert!(discovery_batch_plan("different requirements", &complete, &contracts).is_err());
+        complete["components"][1]["signature"] = json!("digest(&[u8])->u64");
+        assert!(discovery_batch_plan(requirement, &complete, &contracts).is_err());
+        // This test validates the untrusted replay shape, not candidate semantics or review.
+
         assert_eq!(
             calls.borrow().as_slice(),
             ["text similarity", "adler32", "adler32 checksum"]

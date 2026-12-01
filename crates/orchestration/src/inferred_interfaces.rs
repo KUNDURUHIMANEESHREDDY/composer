@@ -7,11 +7,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-const INPUT_TYPES: &[&str] = &[
+pub(crate) const INPUT_TYPES: &[&str] = &[
     "bool", "char", "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize", "f32",
     "f64", "String", "&str", "&[u8]",
 ];
-const OUTPUT_TYPES: &[&str] = &[
+pub(crate) const OUTPUT_TYPES: &[&str] = &[
     "bool", "char", "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize", "f32",
     "f64", "String",
 ];

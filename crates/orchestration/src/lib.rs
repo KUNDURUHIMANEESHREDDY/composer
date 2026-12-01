@@ -111,7 +111,8 @@ pub use distributed_relational_publication::{
 
 mod inferred_batch;
 pub use inferred_batch::{
-    InferredBatchSlot, compose_inferred_batch, discover_requirement_components, infer_batch_plan,
+    InferredBatchSlot, compose_discovered_requirements_batch, compose_inferred_batch,
+    discover_requirement_components, infer_batch_plan,
 };
 
 mod inferred_interfaces;
