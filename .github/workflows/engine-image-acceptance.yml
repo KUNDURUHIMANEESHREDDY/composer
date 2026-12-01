@@ -44,11 +44,8 @@ jobs:
         run: |
           set -o pipefail
           bash scripts/accept-composer-engine-model.sh composer-engine:acceptance discovery | tee "$RUNNER_TEMP/composer-discovery.log"
-      - name: Verify reviewed assembly and execute combined application in engine
-        run: |
-          bash scripts/prefetch-pinned-rust-verifier.sh
-          cargo build --locked --jobs 2 -p composer-cli --bin composer-assemble-discovery
-          python3 tests/test_engine_assembly.py "$RUNNER_TEMP/composer-discovery.log" target/debug/composer-assemble-discovery composer-engine:acceptance
+      - name: Provision pinned sandbox worker image (no host assembly)
+        run: bash scripts/prefetch-pinned-rust-verifier.sh
       - name: Check restricted worker launcher policy
         run: python3 tests/test_composer_verifier_broker.py -v
       - name: Engine-owned assembly through restricted worker launcher
