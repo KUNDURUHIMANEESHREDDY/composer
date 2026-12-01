@@ -20,7 +20,7 @@ pub fn resolve_native_dependencies(
     }
     if !matches!(
         ecosystem,
-        "python" | "npm" | "go" | "cpp" | "conan" | "vcpkg"
+        "cargo" | "python" | "npm" | "go" | "cpp" | "conan" | "vcpkg"
     ) || requirements.is_empty()
         || requirements.len() > 64
         || requirements

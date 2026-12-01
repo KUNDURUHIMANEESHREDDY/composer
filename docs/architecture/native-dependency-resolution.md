@@ -97,3 +97,28 @@ A Linux native smoke confirmed Go 1.23 normalizes whitespace in proxy
 .info JSON; therefore the resolver compares Version and Time and freezes
 the SHA-256 of the original proxy file rather than incorrectly comparing
 raw cache bytes. No live Docker claim is made by this smoke test.
+
+## Cargo resolution-only bridge
+
+The manual native resolver now accepts ecosystem \`cargo\`. Configure
+\`COMPOSER_NATIVE_CARGO\` with an absolute trusted toolchain Cargo executable
+(not a rustup shim), and supply a reviewed local-registry directory with an
+\`index/\` tree and matching \`.crate\` archives. The registry is not the user's
+Cargo home. A temporary Cargo home replaces crates.io with that registry and
+runs \`cargo generate-lockfile --offline\` against a generated manifest.
+The resolver checks all selected archive SHA-256 values against the lockfile
+and returns exact package identities, dependency references and the lockfile
+hash. It does not compile crates, execute build scripts, install packages,
+establish independent publisher authenticity, or provide OS-level network
+isolation. Feature selection, Git/path requirements, and dependency-aware
+Rust execution are not implemented by this bridge.
+
+Run \`python tests/test_cargo_native_resolution.py\` using Python 3.11+.
+To enable the opt-in real-cache case, configure \`COMPOSER_NATIVE_CARGO\` and
+\`COMPOSER_CARGO_FIXTURE_HOME\` with an approved crates.io Cargo home containing
+the test's pinned packages. The fixture copies only selected index records and
+verified archives to a disposable local registry. It checks transitive
+resolution, reproducibility, unchanged input cache, missing versions and
+archive tampering. The scheduler bridge regression also tests rejection of
+unreviewed Cargo requests. None of these tests substitutes for a compiled
+application or full scheduler acceptance.

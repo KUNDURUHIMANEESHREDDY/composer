@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import zipfile
 import uuid
 from email.parser import BytesParser
@@ -61,6 +62,10 @@ def validate(ecosystem, requirements):
         if ecosystem == "python":
             valid = (re.fullmatch(NAME, name) and (not version or version.lstrip().startswith(("=", "!", "<", ">", "~")))
                      and PY_REQ.fullmatch(name + version))
+        elif ecosystem == "cargo":
+            valid = (re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", name)
+                     and re.fullmatch(r"[0-9A-Za-z.*+^~<>=, -]{1,128}", version)
+                     and name != "composer-native-resolver-probe")
         elif ecosystem == "npm":
             valid = NPM_NAME.fullmatch(name) and NPM_VERSION.fullmatch(version)
         elif ecosystem == "go":
@@ -372,7 +377,61 @@ def cpp_container_plan(ecosystem, req, cache, root, env):
                       "native_output": output}
 
 
-RESOLVERS = {"python": python_resolve, "npm": npm_resolve, "go": go_resolve, "cpp": cpp_resolve,
+def cargo_resolve(req, cache, root, env):
+    # A reviewed local-registry (index/ and .crate archives), not a user's
+    # Cargo home. Do not load project manifests, registry credentials or
+    # execute build scripts. Native resolution remains advisory.
+    require((cache / "index").is_dir() and not (cache / "index").is_symlink(),
+            "Cargo requires a reviewed local registry with an index directory")
+    cargo = Path(os.environ.get("COMPOSER_NATIVE_CARGO", ""))
+    require(cargo.is_absolute() and cargo.is_file(),
+            "configure COMPOSER_NATIVE_CARGO with the absolute toolchain Cargo executable")
+    home = root / "cargo-home"
+    home.mkdir()
+    env.update(CARGO_HOME=str(home), CARGO_NET_OFFLINE="true",
+               CARGO_TERM_COLOR="never")
+    config = home / "config.toml"
+    config.write_text('[source.crates-io]\nreplace-with = "composer-reviewed"\n'
+                      '[source.composer-reviewed]\nlocal-registry = '
+                      + json.dumps(str(cache)) + '\n', encoding="utf-8")
+    manifest = '[package]\nname = "composer-native-resolver-probe"\nversion = "0.0.0"\n'
+    manifest += 'edition = "2021"\npublish = false\n[dependencies]\n'
+    manifest += ''.join(json.dumps(n) + ' = ' + json.dumps(v) + '\n'
+                        for n, v in sorted(req.items()))
+    (root / "Cargo.toml").write_text(manifest, encoding="utf-8")
+    (root / "src").mkdir()
+    (root / "src" / "lib.rs").touch()
+    run([str(cargo), "generate-lockfile", "--offline", "--manifest-path",
+         str(root / "Cargo.toml")], root, env)
+    lock = root / "Cargo.lock"
+    require(lock.is_file() and lock.stat().st_size <= LIMIT, "invalid Cargo lock size")
+    lock_bytes = lock.read_bytes()
+    lock_text = lock_bytes.decode("utf-8")
+    data = tomllib.loads(lock_text)
+    packages = []
+    for node in data["package"]:
+        name, version = node["name"], node["version"]
+        if name == "composer-native-resolver-probe" and "source" not in node:
+            continue
+        require(node.get("source") == "registry+https://github.com/rust-lang/crates.io-index"
+                and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", name)
+                and re.fullmatch(r"[0-9][A-Za-z0-9.+-]{0,127}", version)
+                and re.fullmatch(r"[0-9a-f]{64}", node.get("checksum", "")),
+                "Cargo lock contains unsupported package identity")
+        archive = cache / f"{name}-{version}.crate"
+        require(archive.is_file() and not archive.is_symlink()
+                and digest(archive) == node["checksum"],
+                f"missing or mismatched Cargo archive: {name} {version}")
+        packages.append({"name": name, "version": version, "sha256": node["checksum"],
+                         "source": node["source"], "dependencies": node.get("dependencies", [])})
+    require(all(any(p["name"] == n for p in packages) for n in req),
+            "Cargo lock omitted a requested dependency")
+    return packages, {"cargo_lock": lock_text, "cargo_lock_sha256":
+                      hashlib.sha256(lock_bytes).hexdigest(),
+                      "archive_checksums_verified": True, "build_executed": False}
+
+
+RESOLVERS = {"cargo": cargo_resolve, "python": python_resolve, "npm": npm_resolve, "go": go_resolve, "cpp": cpp_resolve,
              "conan": lambda req, cache, root, env: cpp_container_plan("conan", req, cache, root, env),
              "vcpkg": lambda req, cache, root, env: cpp_container_plan("vcpkg", req, cache, root, env)}
 
