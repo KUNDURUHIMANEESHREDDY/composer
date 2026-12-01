@@ -1,5 +1,6 @@
 use composer_orchestration::{
-    RelationalModel, draft_postgres_relational_application, draft_relational_application,
+    RelationalModel, draft_postgres_aggregate_candidate, draft_postgres_relational_application,
+    draft_relational_application,
 };
 use std::{
     error::Error,
@@ -11,7 +12,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         .nth(1)
         .ok_or("usage: composer-relational <model.json>")?;
     let extra = std::env::args_os().nth(2);
-    let postgres = extra.as_deref() == Some(std::ffi::OsStr::new("--postgres"));
+    let candidate =
+        extra.as_deref() == Some(std::ffi::OsStr::new("--postgres-aggregate-experimental"));
+    let postgres = candidate || extra.as_deref() == Some(std::ffi::OsStr::new("--postgres"));
     if std::env::args_os().count() != if postgres { 3 } else { 2 } {
         return Err("expected one model file".into());
     }
@@ -27,7 +30,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err("model exceeds 1 MiB".into());
     }
     let model: RelationalModel = serde_json::from_slice(&bytes)?;
-    let draft = if postgres {
+    let draft = if candidate {
+        draft_postgres_aggregate_candidate(&model)
+    } else if postgres {
         draft_postgres_relational_application(&model)
     } else {
         draft_relational_application(&model)

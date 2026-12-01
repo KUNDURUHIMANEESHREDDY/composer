@@ -50,7 +50,7 @@ pub enum Comparison {
     Ne,
 }
 
-fn q(name: &str) -> Result<String, String> {
+pub(super) fn q(name: &str) -> Result<String, String> {
     if name.is_empty()
         || name.len() > 48
         || !name.as_bytes()[0].is_ascii_lowercase()
@@ -63,7 +63,11 @@ fn q(name: &str) -> Result<String, String> {
     Ok(format!("\"{name}\""))
 }
 
-fn int_field(model: &RelationalModel, table: &str, column: &str) -> Result<String, String> {
+pub(super) fn int_field(
+    model: &RelationalModel,
+    table: &str,
+    column: &str,
+) -> Result<String, String> {
     q(table)?;
     let field = model
         .schema

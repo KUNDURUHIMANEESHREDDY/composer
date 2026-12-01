@@ -27,6 +27,8 @@ pub struct RelationalModel {
 }
 #[path = "relational_business_rules.rs"]
 mod business;
+#[path = "relational_pg_aggregate.rs"]
+mod pg_aggregate;
 pub use business::{AggregateKind, BusinessRule, Comparison};
 fn scalar(kind: ColumnType) -> Result<ApiScalar, String> {
     match kind {
@@ -39,17 +41,22 @@ fn scalar(kind: ColumnType) -> Result<ApiScalar, String> {
 pub fn draft_relational_application(
     model: &RelationalModel,
 ) -> Result<crate::FullstackDraft, String> {
-    draft_relational_application_with_dialect(model, false)
+    draft_relational_application_with_dialect(model, false, false)
 }
 /// Generate the same typed API and UI backed by a provisioned PostgreSQL schema.
 pub fn draft_postgres_relational_application(
     model: &RelationalModel,
 ) -> Result<crate::FullstackDraft, String> {
-    draft_relational_application_with_dialect(model, true)
+    draft_relational_application_with_dialect(model, true, false)
+}
+/// Experimental draft only; ordinary PostgreSQL construction remains fail-closed.
+pub fn draft_postgres_aggregate_candidate(model: &RelationalModel) -> Result<crate::FullstackDraft, String> {
+    draft_relational_application_with_dialect(model, true, true)
 }
 fn draft_relational_application_with_dialect(
     model: &RelationalModel,
     postgres: bool,
+    aggregate_candidate: bool,
 ) -> Result<crate::FullstackDraft, String> {
     if !(1..=8).contains(&model.schema.tables.len()) || model.foreign_keys.len() > 32 {
         return Err("relational model exceeds limits".into());
@@ -148,10 +155,13 @@ fn draft_relational_application_with_dialect(
             .collect::<Result<Vec<_>, _>>()?;
         rules.insert(name.clone(), compiled);
     }
-    if postgres && !model.business_rules.is_empty() {
+    if postgres && !aggregate_candidate && !model.business_rules.is_empty() {
         return Err("business triggers require SQLite; PostgreSQL concurrency validation pending".into());
     }
-    let business_triggers = business::compile(model)?;
+    let (pg_statements, pg_business) = if aggregate_candidate {
+        pg_aggregate::compile(model)?
+    } else { (Vec::new(), serde_json::Value::Null) };
+    let business_triggers = if postgres { BTreeMap::new() } else { business::compile(model)? };
     // Reuse compiler-validated identifiers and its deterministic CREATE TABLE output.
     // Constraints are generated only from typed references, never raw caller SQL.
     let mut statements = Vec::new();
@@ -189,6 +199,7 @@ fn draft_relational_application_with_dialect(
         }
     }
     statements.extend(business_triggers.values().map(|sql| format!("{sql};")));
+    statements.extend(pg_statements);
     let ddl = format!("BEGIN;\n{}\nCOMMIT;\n", statements.join("\n"));
     let mut bindings = compile_api_bindings(&endpoints)?;
     queries::append_queries(model, &mut bindings, &mut routes)?;
@@ -207,7 +218,7 @@ fn draft_relational_application_with_dialect(
         bindings.openapi["paths"]["/api/transaction/batch"] = json!({"post":{"operationId":"transaction_batch","summary":"Atomically execute 1-16 mutation operations in one PostgreSQL database","requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","required":["path","request"],"additionalProperties":false,"properties":{"path":{"type":"string"},"request":{"type":"object"}}}}}}},"responses":{"200":{"description":"Committed mutation results","content":{"application/json":{"schema":{"type":"array","items":{"type":"object"}}}}},"409":{"description":"Constraint rejected; entire batch rolled back"}}}});
     }
     let config =
-        json!({"schema":model.schema,"foreign_keys":model.foreign_keys,"routes":routes,"ddl":ddl,"business_triggers":business_triggers});
+        json!({"schema":model.schema,"foreign_keys":model.foreign_keys,"routes":routes,"ddl":ddl,"business_triggers":business_triggers,"pg_business":pg_business});
     let mut files = BTreeMap::new();
     let server = format!(
         "{}\nCONFIG = json.loads({})\nif __name__ == '__main__':\n    main()\n",

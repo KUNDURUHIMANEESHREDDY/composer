@@ -128,6 +128,8 @@ fn structured_schema(system: &str) -> Value {
         }})
     } else if system == crate::relational::RELATIONAL_LINK_SYSTEM {
         crate::relational::relational_link_schema(&json!({}))
+    } else if system == crate::relational_workflow::SYSTEM {
+        crate::relational_workflow::schema()
     } else if system == crate::relational::RELATIONAL_SYSTEM {
         crate::relational::relational_proposal_schema()
     } else if system == FULLSTACK || system == FULLSTACK_OPERATION || system == FULLSTACK_TYPED_OPERATION {
@@ -292,7 +294,7 @@ impl CompositionModel for HttpCompositionModel {
             body["format"]=schema;
         }
         if matches!(self.provider, ModelProvider::Ollama)
-            && (system == crate::architecture_expansion::SYSTEM || system == crate::architecture_restructure::SYSTEM || system == crate::http_pipeline::SELECT_ROUTE || system == crate::unified_construction::SELECT_STAGE || system == CAPABILITY_INVENTORY || system == NAMED_CAPABILITY || system == crate::inferred_interfaces::SYSTEM || system == crate::glue::SYSTEM || system == crate::semantic_inference::SYSTEM || system == crate::relational::RELATIONAL_LINK_SYSTEM || system == crate::relational::RELATIONAL_SYSTEM || system == INTENT || system == FULLSTACK || system == FULLSTACK_OPERATION || system == FULLSTACK_TYPED_OPERATION || system == CHOOSE_SOURCE || system == REGENERATE
+            && (system == crate::architecture_expansion::SYSTEM || system == crate::architecture_restructure::SYSTEM || system == crate::http_pipeline::SELECT_ROUTE || system == crate::unified_construction::SELECT_STAGE || system == CAPABILITY_INVENTORY || system == NAMED_CAPABILITY || system == crate::inferred_interfaces::SYSTEM || system == crate::glue::SYSTEM || system == crate::semantic_inference::SYSTEM || system == crate::relational::RELATIONAL_LINK_SYSTEM || system == crate::relational::RELATIONAL_SYSTEM || system == crate::relational_workflow::SYSTEM || system == INTENT || system == FULLSTACK || system == FULLSTACK_OPERATION || system == FULLSTACK_TYPED_OPERATION || system == CHOOSE_SOURCE || system == REGENERATE
                 || system == crate::contract_draft::SYSTEM
                 || system == crate::spec_extract::SYSTEM
                 || system == crate::spec_extract::CATALOG_SYSTEM

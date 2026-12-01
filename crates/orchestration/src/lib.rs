@@ -75,6 +75,8 @@ pub use core_sources::{CoreSourceReport, acquire_core_sources, derive_core_sourc
 pub use requirement_compile::{FullstackDraft, draft_fullstack_application};
 
 mod relational;
+mod relational_workflow;
+pub use relational_workflow::{WorkflowPlan, WorkflowDraft, compile_workflow, infer_workflow};
 pub use relational::{AggregateKind, BusinessRule, Comparison, ForeignKey,RelationalModel,draft_relational_application};
 
 pub use relational::{InferredRelationalDraft,draft_inferred_relational,draft_inferred_relational_with_feedback};
@@ -90,7 +92,7 @@ pub use relational_transaction::{GeneratedRelationalParticipant,GeneratedRelatio
 mod semantic_polyglot;
 pub use semantic_polyglot::{SemanticAdapterEdge, InferredSemanticAdapterEdge, compose_semantic_polyglot, compose_inferred_semantic_polyglot};
 
-pub use relational::draft_postgres_relational_application;
+pub use relational::{draft_postgres_relational_application,draft_postgres_aggregate_candidate};
 
 mod semantic_inference;
 pub use semantic_inference::{DescribedField, SemanticMappingDraft, infer_semantic_fields, infer_semantic_projection};
