@@ -152,4 +152,7 @@ mod pg_replica_pool;
 pub use pg_replica_pool::{run_postgres_pool, run_postgres_pool_bounded};
 
 mod registry_polyglot;
-pub use registry_polyglot::{DiscoveredPolyglotRequest, ReviewedPolyglotPackage, compose_discovered_polyglot, discover_polyglot_requirements};
+pub use registry_polyglot::{
+    DiscoveredPolyglotRequest, ReviewedPolyglotPackage, compose_discovered_polyglot,
+    discover_polyglot_requirements,
+};
