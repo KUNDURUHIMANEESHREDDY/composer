@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -137,7 +137,6 @@ pub fn infer_batch_plan(
 // Query recovery is bounded and advisory. Try the exact query first,
 // then remove leading language noise and shorten the remaining prefix.
 // Every accepted query still needs fresh discovery and reviewed contracts.
-#[cfg(test)]
 fn discovery_queries(query: &str, identifier_guard: bool) -> Vec<String> {
     let mut out = vec![query.to_owned()];
     if identifier_guard {
@@ -189,11 +188,11 @@ fn add_search(queue: &mut Vec<SearchAttempt>, query: &str, function: Option<Stri
     }
     queue.push(SearchAttempt { query, function });
 }
-fn search_attempts(slot: &InferredBatchSlot, record: &Value) -> Vec<SearchAttempt> {
+fn search_attempts(requirement: &str, record: &Value) -> Vec<SearchAttempt> {
     let mut queue = Vec::new();
     add_search(&mut queue, record["query"].as_str().unwrap_or(""), None);
-    if let Some(anchor) = explicit_identifier(&slot.requirement) {
-        let lower = slot.requirement.to_ascii_lowercase();
+    if let Some(anchor) = explicit_identifier(requirement) {
+        let lower = requirement.to_ascii_lowercase();
         let tokens = lower
             .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
             .filter(|s| !s.is_empty())
@@ -215,6 +214,109 @@ fn search_attempts(slot: &InferredBatchSlot, record: &Value) -> Vec<SearchAttemp
     queue.truncate(4);
     queue
 }
+/// Discover candidates for inferred interfaces, without a caller-provided
+/// source catalog, component mapping, target, or executable contract.
+/// The report is advisory: package HEAD is not a release provenance proof,
+/// and no discovered candidate gains execution or review authority.
+pub fn discover_requirement_components(
+    model: &dyn CompositionModel,
+    requirement: &str,
+    registry_cache: &Path,
+    excluded_owners: &[String],
+) -> Result<Value, String> {
+    discover_requirement_components_with(
+        model,
+        requirement,
+        registry_cache,
+        excluded_owners,
+        |options| discover_external_rust(options).map_err(|e| e.to_string()),
+    )
+}
+
+fn discover_requirement_components_with(
+    model: &dyn CompositionModel,
+    requirement: &str,
+    registry_cache: &Path,
+    excluded_owners: &[String],
+    discover: impl Fn(&ExternalDiscoveryOptions) -> Result<ExternalDiscoveryResult, String>,
+) -> Result<Value, String> {
+    if excluded_owners.len() > 20
+        || excluded_owners.iter().any(|owner| {
+            owner.is_empty()
+                || owner.len() > 39
+                || !owner
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    {
+        return Err("invalid discovery owner exclusions".into());
+    }
+    let interfaces = crate::infer_component_interfaces(model, requirement)?;
+    let mut components = Vec::new();
+    for (component, signature) in interfaces.components.iter().zip(&interfaces.signatures) {
+        let query_requirement = format!(
+            "Provide exactly one reusable Rust function {}. {}",
+            component.name, component.purpose
+        );
+        let inferred = infer_reviewed_component_query(model, &query_requirement)?;
+        let (query, _) = preserve_identifier(&query_requirement, &inferred.query);
+        let anchor = explicit_identifier(&query_requirement);
+        let record = json!({"query":query,"capability":inferred.capability});
+        let mut queue = search_attempts(&query_requirement, &record);
+        // Recover from overly verbose search strings without weakening the
+        // explicit algorithm anchor or allowing arbitrary command arguments.
+        for q in discovery_queries(&query, anchor.is_some()) {
+            add_search(&mut queue, &q, None);
+        }
+        if let Some(anchor) = anchor {
+            queue.retain(|attempt| {
+                attempt
+                    .query
+                    .split_whitespace()
+                    .any(|word| word.replace('-', "").eq_ignore_ascii_case(&anchor))
+            });
+        }
+        queue.truncate(4);
+        let mut attempts = Vec::new();
+        let mut candidate_count = 0;
+        for attempt in queue {
+            let report = discover(&ExternalDiscoveryOptions {
+                query: attempt.query,
+                function_name: attempt.function,
+                api_kind: "scalar".into(),
+                exclude_owners: excluded_owners.to_vec(),
+                registry_cache: registry_cache.to_path_buf(),
+                max_candidates: 5,
+            })?;
+            candidate_count = report.candidates.len();
+            attempts.push(report);
+            if candidate_count != 0 {
+                break;
+            }
+        }
+        components.push(json!({
+            "interface":component,
+            "signature":signature,
+            "discovery_attempts":attempts,
+            "candidate_count":candidate_count,
+            "review_required":true,
+            "execution_authorized":false,
+        }));
+    }
+    let discovery_complete = components
+        .iter()
+        .all(|c| c["candidate_count"].as_u64().is_some_and(|n| n > 0));
+    Ok(json!({
+        "interfaces":interfaces,
+        "components":components,
+        "discovery_complete":discovery_complete,
+        "review_required":true,
+        "execution_authorized":false,
+        "independently_verified":false,
+        "scope":"requirements-driven scalar Rust candidate discovery; no source execution or release provenance proof",
+    }))
+}
+
 fn discover_next(
     slot: &InferredBatchSlot,
     queue: &[SearchAttempt],
@@ -273,7 +375,7 @@ pub fn compose_inferred_batch(
     resolved.plan = scratch.0.join("plan.json");
     let mut queues = Vec::new();
     for (i, slot) in slots.iter().enumerate() {
-        let mut queue = search_attempts(slot, &inferred["inference"][i]);
+        let mut queue = search_attempts(&slot.requirement, &inferred["inference"][i]);
         // Reviewed typed package/symbol hints are search inputs only. They
         // cannot enter a linked batch without actual live discovery.
         if slot.api_kind == "scalar" {
@@ -354,6 +456,74 @@ pub fn compose_inferred_batch(
 mod tests {
     use super::*;
     #[test]
+    fn requirements_discovery_keeps_unreviewed_candidates_advisory_and_reports_missing() {
+        struct Model;
+        impl CompositionModel for Model {
+            fn complete(&self, system: &str, input: &Value) -> Result<String, String> {
+                assert!(input["input"].get("inventory").is_none());
+                assert!(input["input"].get("contract_test").is_none());
+                if system == crate::inferred_interfaces::SYSTEM {
+                    return Ok(json!({"components":[
+                        {"name":"distance","purpose":"Compare labels","inputs":["&str","&str"],"output":"usize"},
+                        {"name":"digest","purpose":"Calculate an Adler-32 checksum","inputs":["&[u8]"],"output":"u32"}
+                    ],"uncertainties":[]}).to_string());
+                }
+                let req = input["input"]["requirement"].as_str().unwrap();
+                let (id, queries) = if req.contains("Adler-32") {
+                    ("checksum", vec!["text similarity", "unrelated"])
+                } else {
+                    ("comparison", vec!["text similarity"])
+                };
+                Ok(json!({"capabilities":[{"id":id,"description":"Reusable scalar function","search_queries":queries,"depends_on":[]}],"glue":"typed interface"}).to_string())
+            }
+        }
+        let calls = std::cell::RefCell::new(Vec::new());
+        let report = discover_requirement_components_with(
+            &Model,
+            "Build a label comparison and checksum tool",
+            Path::new("unused"),
+            &["excluded-owner".into()],
+            |options| {
+                calls.borrow_mut().push(options.query.clone());
+                assert_eq!(options.exclude_owners, ["excluded-owner"]);
+                assert_eq!(options.api_kind, "scalar");
+                let candidates = if options.query == "text similarity" {
+                    vec![composer_integration::UpstreamRecoveryCandidate {
+                        package: "example".into(),
+                        version_requirement: "1.0.0".into(),
+                        public_symbol: "distance".into(),
+                        upstream_repository: "https://github.com/example/example".into(),
+                        upstream_commit: "a".repeat(40),
+                    }]
+                } else {
+                    vec![]
+                };
+                Ok(ExternalDiscoveryResult {
+                    query: options.query.clone(),
+                    function_name: None,
+                    api_kind: "scalar".into(),
+                    selection_mode: "test fixture".into(),
+                    candidates,
+                    inspected_packages: 1,
+                    rejected_packages: 0,
+                    provenance_limit: "unverified".into(),
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(report["components"][0]["candidate_count"], 1);
+        assert_eq!(report["components"][1]["candidate_count"], 0);
+        assert_eq!(report["discovery_complete"], false);
+        assert_eq!(report["execution_authorized"], false);
+        assert_eq!(report["independently_verified"], false);
+        assert_eq!(report["review_required"], true);
+        assert_eq!(
+            calls.borrow().as_slice(),
+            ["text similarity", "adler32", "adler32 checksum"]
+        );
+    }
+
+    #[test]
     fn empty_search_recovery_keeps_bounded_prefixes() {
         assert_eq!(
             discovery_queries("rust jaro similarity title", false),
@@ -382,7 +552,7 @@ mod tests {
             disable_default_features: false,
         };
         let record = json!({"query":"adler32","capability":{"search_queries":["adler32","adler-32","checksum","bad; command","extra","more"]}});
-        let queue = search_attempts(&slot, &record);
+        let queue = search_attempts(&slot.requirement, &record);
         assert_eq!(queue[0].query, "adler32");
         assert_eq!(queue[1].query, "adler32 checksum");
         assert_eq!(queue.len(), 4);
