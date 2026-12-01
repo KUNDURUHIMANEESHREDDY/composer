@@ -96,7 +96,8 @@ class NativeResolutionTests(unittest.TestCase):
             cache = root / "cache"
             cache.mkdir()
             env = resolver.isolated_env(root)
-            env.update(NPM_CONFIG_USERCONFIG=os.devnull, NPM_CONFIG_GLOBALCONFIG=os.devnull)
+            env.update(NPM_CONFIG_USERCONFIG=str(root / "home" / "empty-user.npmrc"),
+                       NPM_CONFIG_GLOBALCONFIG=str(root / "home" / "empty-global.npmrc"))
             for i, deps in enumerate([
                 {"is-odd": "3.0.1"},
                 {"react": "17.0.2"},
