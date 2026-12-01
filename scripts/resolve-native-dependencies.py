@@ -17,7 +17,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from urllib.parse import unquote, urlsplit
+import zipfile
+from email.parser import BytesParser
+from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 LIMIT = 8 * 1024 * 1024
@@ -54,7 +56,8 @@ def validate(ecosystem, requirements):
         require(isinstance(name, str) and isinstance(version, str) and len(version) <= 128,
                 "dependency names and constraints must be bounded strings")
         if ecosystem == "python":
-            valid = re.fullmatch(NAME, name) and PY_REQ.fullmatch(name + version)
+            valid = (re.fullmatch(NAME, name) and (not version or version.lstrip().startswith(("=", "!", "<", ">", "~")))
+                     and PY_REQ.fullmatch(name + version))
         elif ecosystem == "npm":
             valid = NPM_NAME.fullmatch(name) and NPM_VERSION.fullmatch(version)
         elif ecosystem == "go":
@@ -75,7 +78,7 @@ def isolated_env(root):
     home.mkdir()
     env.update(HOME=str(home), USERPROFILE=str(home), APPDATA=str(home),
                LOCALAPPDATA=str(home), TEMP=str(root), TMP=str(root), TMPDIR=str(root),
-               CI="true", NO_COLOR="1")
+               CI="true", NO_COLOR="1", GIT_ALLOW_PROTOCOL="", GIT_TERMINAL_PROMPT="0")
     return env
 
 
@@ -90,7 +93,26 @@ def run(args, root, env):
     return proc.stdout.strip()
 
 
+def inspect_wheelhouse(cache):
+    # pip --no-index still accepts direct-URL requirements from wheel metadata.
+    # Refuse them before invoking the resolver, and admit wheel files only.
+    entries = list(cache.iterdir())
+    require(0 < len(entries) <= MAX_PACKAGES, "wheelhouse outside bounded inventory")
+    for wheel in entries:
+        require(wheel.is_file() and not wheel.is_symlink() and wheel.suffix == ".whl",
+                "wheelhouse must contain only regular reviewed wheel files")
+        with zipfile.ZipFile(wheel) as archive:
+            metadata = [i for i in archive.infolist() if i.filename.endswith(".dist-info/METADATA")]
+            require(len(metadata) == 1 and metadata[0].file_size <= 1024 * 1024,
+                    "invalid or oversized wheel metadata")
+            parsed = BytesParser().parsebytes(archive.read(metadata[0]))
+            for dependency in parsed.get_all("Requires-Dist", []):
+                require("@" not in dependency and "://" not in dependency,
+                        "direct URL dependency in wheel metadata refused")
+
+
 def python_resolve(req, cache, root, env):
+    inspect_wheelhouse(cache)
     env.update(PIP_CONFIG_FILE=os.devnull, PIP_DISABLE_PIP_VERSION_CHECK="1")
     report = root / "report.json"
     run([sys.executable, "-I", "-m", "pip", "--isolated", "install", "--dry-run",
@@ -102,7 +124,7 @@ def python_resolve(req, cache, root, env):
         info = row["download_info"]
         url = urlsplit(info["url"])
         require(url.scheme == "file" and not url.netloc, "wheel must be a local file")
-        wheel = Path(url2pathname(unquote(url.path))).resolve()
+        wheel = Path(url2pathname(url.path)).resolve()
         require(wheel.is_relative_to(cache) and wheel.suffix == ".whl" and wheel.is_file(),
                 "resolved wheel outside reviewed wheelhouse")
         sha = info.get("archive_info", {}).get("hashes", {}).get("sha256")
@@ -222,7 +244,8 @@ def resolve(ecosystem, requirements, cache):
     require(0 < len(packages) <= MAX_PACKAGES, "missing or oversized native package closure")
     return {"schema_version": 1, "ecosystem": ecosystem, "requirements": requirements,
             "packages": packages, "package_count": len(packages), "evidence": evidence,
-            "resolution_only": True, "behavior_verified": False, "production_ready": False}
+            "resolution_only": True, "behavior_verified": False, "production_ready": False,
+            "os_network_isolation_verified": False}
 
 
 def main():
@@ -236,7 +259,7 @@ def main():
         report = resolve(args.ecosystem, read_json(args.requirements), args.cache)
         print(json.dumps(report, indent=2, sort_keys=True))
         return 0
-    except (ValueError, RuntimeError, OSError, KeyError, subprocess.TimeoutExpired) as exc:
+    except (ValueError, RuntimeError, OSError, KeyError, zipfile.BadZipFile, subprocess.TimeoutExpired) as exc:
         print(f"dependency resolution refused: {exc}", file=sys.stderr)
         return 1
 
