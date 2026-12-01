@@ -3,6 +3,8 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 log="${1:?current-run discovery log required}"
+mode="${2:-baseline}"
+[[ "$mode" == baseline || "$mode" == heldout ]]
 engine=composer-engine:acceptance
 verifier="$(docker image inspect --format '{{.Id}}' rust:1.99-slim)"
 engine_id="$(docker image inspect --format '{{.Id}}' "$engine")"
@@ -34,11 +36,15 @@ docker run --rm --pull never --network bridge --cap-drop ALL \
   --mount "type=bind,source=$root/tests,target=/suite/tests,readonly" \
   --mount "type=bind,source=$root/scripts,target=/suite/scripts,readonly" \
   --env "COMPOSER_VERIFIER_SOCKET=/broker/verifier.sock" \
-  --env "TMPDIR=$job" --env "HOME=$job" --env "CARGO_HOME=$job/cargo" \
+  --env "TMPDIR=$job" --env "HOME=$job" --env "CARGO_HOME=$job/cargo" --env "COMPOSER_ACCEPTANCE_MODE=$mode" \
   --entrypoint /bin/sh "$engine_id" -ec '
     test ! -S /var/run/docker.sock
     test "$(id -u)" -ne 0
     export PATH="/broker/bin:$PATH"
-    python /suite/tests/test_engine_assembly.py "$TMPDIR/discovery.log" /usr/local/bin/composer-assemble-discovery composer-engine:acceptance
+    if [ "$COMPOSER_ACCEPTANCE_MODE" = heldout ]; then
+      python /suite/tests/test_engine_heldout.py assemble "$TMPDIR/discovery.log"
+    else
+      python /suite/tests/test_engine_assembly.py "$TMPDIR/discovery.log" /usr/local/bin/composer-assemble-discovery composer-engine:acceptance
+    fi
   '
 echo "PASS engine-owned assembly coordination via restricted worker launcher (no host Docker socket)"

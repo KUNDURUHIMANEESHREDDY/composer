@@ -42,9 +42,17 @@ mode="${2:-construction}"
 case "$mode" in
   construction) network=none; harness=test_engine_real_model.py ;;
   discovery) network=bridge; harness=test_engine_discovery.py ;;
+  heldout) network=bridge; harness=test_engine_heldout.py ;;
   *) printf 'Invalid acceptance mode\n' >&2; exit 2 ;;
 esac
 start_server "$serve" "$network"
+if [[ "$mode" == heldout ]]; then
+  docker run --rm --pull never --network "container:$serve" --memory 1g --cpus 2 --pids-limit 128 --cap-drop ALL --security-opt no-new-privileges \
+    --mount "type=bind,source=$root/tests,target=/suite/tests,readonly" \
+    --mount "type=bind,source=$root/scripts,target=/suite/scripts,readonly" \
+    --entrypoint python "$engine_id" /suite/tests/test_engine_heldout.py discover
+  exit 0
+fi
 docker run --rm --pull never --network "container:$serve" \
   --memory 1g --cpus 2 --pids-limit 128 --cap-drop ALL --security-opt no-new-privileges \
   --mount "type=bind,source=$root/tests/$harness,target=/tmp/model-acceptance.py,readonly" \
