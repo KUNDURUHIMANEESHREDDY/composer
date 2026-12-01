@@ -73,7 +73,7 @@ def perform_query(db,route,data):
     join=route.get("join")
     if join:
         for col in CONFIG["schema"]["tables"][join["parent"]]["columns"]:
-            sql+=", p."+ident(col)+" AS "+ident("parent_"+col)
+            sql+=", p."+ident(col)+" AS "+ident(join.get("aliases",{}).get(col,"parent_"+col))
     sql+=" FROM "+table+" AS t"
     if join:
         sql+=" JOIN "+ident(join["parent"])+" AS p ON t."+ident(join["column"])+"=p.id"

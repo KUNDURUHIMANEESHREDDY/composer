@@ -15,6 +15,14 @@ pub enum BusinessRule {
         parent_value: String,
         comparison: Comparison,
     },
+    AggregateLimit {
+        child_table: String,
+        foreign_key: String,
+        child_value: Option<String>,
+        parent_table: String,
+        parent_value: String,
+        aggregate: AggregateKind,
+    },
     StateTransition {
         table: String,
         column: String,
@@ -22,6 +30,13 @@ pub enum BusinessRule {
         transitions: Vec<[i64; 2]>,
         allow_delete: bool,
     },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AggregateKind {
+    Sum,
+    Count,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,7 +95,7 @@ pub(super) fn compile(model: &RelationalModel) -> Result<BTreeMap<String, String
          -> Result<(), String> {
             let name = format!("composer_business_{i}_{suffix}");
             let sql = format!(
-                "CREATE TRIGGER \"{name}\" BEFORE {event} ON {} WHEN {condition} BEGIN SELECT RAISE(ABORT, 'business rule rejected'); END",
+                "CREATE TRIGGER \"{name}\" {event} ON {} WHEN {condition} BEGIN SELECT RAISE(ABORT, 'business rule rejected'); END",
                 q(table)?
             );
             triggers.insert(name, sql);
@@ -123,12 +138,78 @@ pub(super) fn compile(model: &RelationalModel) -> Result<BTreeMap<String, String
                 let child_bad = format!(
                     "EXISTS (SELECT 1 FROM {pt} AS p WHERE p.id = NEW.{fk} AND NOT (NEW.{child} {op} p.{parent}))"
                 );
-                trigger("child_insert", "INSERT", child_table, &child_bad)?;
-                trigger("child_update", "UPDATE", child_table, &child_bad)?;
+                trigger("child_insert", "BEFORE INSERT", child_table, &child_bad)?;
+                trigger("child_update", "BEFORE UPDATE", child_table, &child_bad)?;
                 let parent_bad = format!(
                     "EXISTS (SELECT 1 FROM {ct} AS c WHERE c.{fk} = OLD.id AND NOT (c.{child} {op} NEW.{parent}))"
                 );
-                trigger("parent_update", "UPDATE", parent_table, &parent_bad)?;
+                trigger("parent_update", "BEFORE UPDATE", parent_table, &parent_bad)?;
+            }
+            BusinessRule::AggregateLimit {
+                child_table,
+                foreign_key,
+                child_value,
+                parent_table,
+                parent_value,
+                aggregate,
+            } => {
+                if child_table == parent_table
+                    || !model.foreign_keys.iter().any(|fk| {
+                        &fk.table == child_table
+                            && &fk.column == foreign_key
+                            && &fk.references == parent_table
+                    })
+                {
+                    return Err("aggregate limit requires a declared non-self foreign key".into());
+                }
+                let fk = int_field(model, child_table, foreign_key)?;
+                let limit = int_field(model, parent_table, parent_value)?;
+                let ct = q(child_table)?;
+                let pt = q(parent_table)?;
+                let aggregate_sql = match (aggregate, child_value) {
+                    (AggregateKind::Sum, Some(value)) => {
+                        let field = int_field(model, child_table, value)?;
+                        format!("COALESCE(SUM(c.{field}),0)")
+                    }
+                    (AggregateKind::Count, None) => "COUNT(*)".into(),
+                    _ => {
+                        return Err(
+                            "aggregate sum requires an integer field; count accepts no field"
+                                .into(),
+                        );
+                    }
+                };
+                // AFTER triggers inspect the actual new state. Both groups must
+                // be checked on reparenting; removing a negative summand can
+                // increase the old group's total.
+                let violation = |group: &str| {
+                    format!(
+                        "EXISTS (SELECT 1 FROM {pt} AS p WHERE p.id = {group} AND (SELECT {aggregate_sql} FROM {ct} AS c WHERE c.{fk} = p.id) > p.{limit})"
+                    )
+                };
+                let new_group = violation(&format!("NEW.{fk}"));
+                let old_group = violation(&format!("OLD.{fk}"));
+                trigger("aggregate_insert", "AFTER INSERT", child_table, &new_group)?;
+                trigger(
+                    "aggregate_update",
+                    "AFTER UPDATE",
+                    child_table,
+                    &format!("({new_group}) OR ({old_group})"),
+                )?;
+                trigger("aggregate_delete", "AFTER DELETE", child_table, &old_group)?;
+                let parent_group = violation("NEW.id");
+                trigger(
+                    "aggregate_parent_insert",
+                    "AFTER INSERT",
+                    parent_table,
+                    &parent_group,
+                )?;
+                trigger(
+                    "aggregate_parent_update",
+                    "AFTER UPDATE",
+                    parent_table,
+                    &parent_group,
+                )?;
             }
             BusinessRule::StateTransition {
                 table,
@@ -157,7 +238,7 @@ pub(super) fn compile(model: &RelationalModel) -> Result<BTreeMap<String, String
                     .join(",");
                 trigger(
                     "initial",
-                    "INSERT",
+                    "BEFORE INSERT",
                     table,
                     &format!("NEW.{col} NOT IN ({start})"),
                 )?;
@@ -172,12 +253,12 @@ pub(super) fn compile(model: &RelationalModel) -> Result<BTreeMap<String, String
                 };
                 trigger(
                     "transition",
-                    "UPDATE",
+                    "BEFORE UPDATE",
                     table,
                     &format!("OLD.{col} <> NEW.{col} AND NOT ({allowed})"),
                 )?;
                 if !allow_delete {
-                    trigger("delete", "DELETE", table, "1")?;
+                    trigger("delete", "BEFORE DELETE", table, "1")?;
                 }
             }
         }
@@ -209,6 +290,34 @@ mod tests {
         }
         assert!(super::super::draft_postgres_relational_application(&m).is_err());
         assert!(!draft.independently_verified);
+    }
+    #[test]
+    fn aggregate_rules_validate_fields_and_generate_all_mutation_guards() {
+        let mut m = model();
+        m.business_rules = vec![BusinessRule::AggregateLimit {
+            child_table: "children".into(),
+            foreign_key: "parent_id".into(),
+            child_value: Some("quantity".into()),
+            parent_table: "parents".into(),
+            parent_value: "capacity".into(),
+            aggregate: AggregateKind::Sum,
+        }];
+        let triggers = compile(&m).unwrap();
+        assert_eq!(triggers.len(), 5);
+        assert!(
+            triggers
+                .values()
+                .any(|sql| sql.contains("AFTER DELETE") && sql.contains("OLD."))
+        );
+        assert!(triggers.values().any(|sql| sql.contains("AFTER UPDATE")
+            && sql.contains("NEW.")
+            && sql.contains("OLD.")));
+        let draft = super::super::draft_relational_application(&m).unwrap();
+        assert!(draft.files["server.py"].contains("joined_field_0"));
+        if let BusinessRule::AggregateLimit { child_value, .. } = &mut m.business_rules[0] {
+            *child_value = None;
+        }
+        assert!(compile(&m).is_err());
     }
     #[test]
     fn business_rules_reject_missing_fk_and_invalid_state_values() {

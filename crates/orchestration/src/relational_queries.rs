@@ -27,12 +27,20 @@ pub(super) fn append_queries(
                 req.insert("match_value".into(), row[f]);
             }
             let mut out = row.clone();
+            let mut aliases = BTreeMap::new();
             if let Some((_, parent)) = join {
                 for (k, c) in &model.schema.tables[parent].columns {
-                    let key = format!("parent_{k}");
-                    if out.insert(key, super::scalar(c.kind)?).is_some() {
-                        return Err("joined field collision".into());
-                    }
+                    let preferred = format!("parent_{k}");
+                    let key = if preferred.len() <= 48 && !out.contains_key(&preferred) {
+                        preferred
+                    } else {
+                        (0..64)
+                            .map(|i| format!("joined_field_{i}"))
+                            .find(|candidate| !out.contains_key(candidate))
+                            .ok_or("join alias budget exceeded")?
+                    };
+                    out.insert(key.clone(), super::scalar(c.kind)?);
+                    aliases.insert(k.clone(), key);
                 }
             }
             let name = format!("{table}_{suffix}");
@@ -41,7 +49,7 @@ pub(super) fn append_queries(
             routes.insert(
                 path,
                 json!({"table":table,"operation":suffix,"query":true,"filter":filter,
-                "join":join.map(|(column,parent)|json!({"column":column,"parent":parent})),
+                "join":join.map(|(column,parent)|json!({"column":column,"parent":parent,"aliases":aliases})),
                 "request":req,"response":out,"name":name}),
             );
             Ok(())
