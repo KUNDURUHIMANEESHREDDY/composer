@@ -176,19 +176,116 @@ enum RuntimeFamily {
 pub fn compose_verified_polyglot(
     options: &PolyglotOptions,
 ) -> Result<PolyglotResult, PolyglotError> {
-    compose_verified_polyglot_with_dependencies(options, &[])
+    compose_polyglot_inner(options, None, false, &[])
 }
 
-/// Opt-in operator-reviewed dependency closures; the original no-dependency
-/// API remains unchanged. No dependency package is installed on the host.
+/// Execute an explicit reviewed acyclic graph through the same isolated runner.
+/// Every graph case independently checks every node output before publication.
+pub fn compose_verified_polyglot_graph(
+    options: &PolyglotOptions,
+    graph: &[crate::PolyglotGraphNode],
+) -> Result<PolyglotResult, PolyglotError> {
+    compose_polyglot_inner(options, Some(graph), false, &[])
+}
+/// Independently verified process graph; one language family is permitted.
+/// This is not a polyglot acceptance claim. All other gates are identical.
+pub fn compose_verified_process_graph(
+    options: &PolyglotOptions,
+    graph: &[crate::PolyglotGraphNode],
+) -> Result<PolyglotResult, PolyglotError> {
+    compose_polyglot_inner(options, Some(graph), true, &[])
+}
+impl From<String> for PolyglotError {
+    fn from(reason: String) -> Self {
+        Self::ContractFailed {
+            capability_id: "cross-language-graph".into(),
+            case_index: 0,
+            reason,
+        }
+    }
+}
+/// Preflight a caller-approved component without publishing an application.
+pub fn preflight_verified_process_component(
+    component: &PolyglotComponent,
+    work: &Path,
+) -> Result<(), PolyglotError> {
+    if component.contract_cases.is_empty() {
+        return Err(PolyglotError::MissingContract(
+            component.capsule_root.display().to_string(),
+        ));
+    }
+    if component.contract_cases.len() > MAX_CASES_PER_COMPONENT {
+        return Err(PolyglotError::TooManyCases {
+            component: component.capsule_root.display().to_string(),
+        });
+    }
+    for case in &component.contract_cases {
+        if serde_json::to_vec(&case.input)?.len() > MAX_CONTRACT_BYTES
+            || serde_json::to_vec(&case.expected_output)?.len() > MAX_CONTRACT_BYTES
+        {
+            return Err(PolyglotError::ContractFailed {
+                capability_id: "candidate-preflight".into(),
+                case_index: 0,
+                reason: "contract exceeds size budget".into(),
+            });
+        }
+    }
+    let verified = verify_capsule(&component.capsule_root)?;
+    let id = &verified.manifest.capability_id;
+    validate_capability_id(id)?;
+    validate_component(component, &verified)?;
+    validate_image_id(&component.runtime_image_id)?;
+    verify_local_image_id(&component.runtime_image_id)?;
+    fs::create_dir(work)?;
+    let runtime = work.join("runtime");
+    materialize_runtime_tree(&verified, &runtime)?;
+    for (i, case) in component.contract_cases.iter().enumerate() {
+        run_contract_case(id, component, &runtime, work, i + 1, case, None)?;
+    }
+    Ok(())
+}
 pub fn compose_verified_polyglot_with_dependencies(
     options: &PolyglotOptions,
     requests: &[crate::PolyglotDependencyRequest],
 ) -> Result<PolyglotResult, PolyglotError> {
+    compose_polyglot_inner(options, None, false, requests)
+}
+fn compose_polyglot_inner(
+    options: &PolyglotOptions,
+    graph: Option<&[crate::PolyglotGraphNode]>,
+    allow_single_runtime: bool,
+    requests: &[crate::PolyglotDependencyRequest],
+) -> Result<PolyglotResult, PolyglotError> {
     use crate::polyglot_dependencies::{prepare, validate_requests};
     use sha2::{Digest, Sha256};
-    validate_options(options)?;
     validate_requests(options, requests)?;
+    validate_options_with_limit(
+        options,
+        if graph.is_some() {
+            crate::polyglot_graph::MAX_GRAPH_COMPONENTS
+        } else {
+            MAX_COMPONENTS
+        },
+        allow_single_runtime,
+    )?;
+    let family_count = options
+        .components
+        .iter()
+        .map(|c| runtime_family(c.language))
+        .collect::<BTreeSet<_>>()
+        .len();
+    let sorted = if let Some(nodes) = graph {
+        let sorted = crate::polyglot_graph::order(nodes, options.components.len())?;
+        if nodes.len() * options.pipeline_cases.len() > 128 {
+            return Err("graph case execution budget exceeds 128".to_owned().into());
+        }
+        for case in &options.pipeline_cases {
+            crate::polyglot_graph::validate_case(nodes, &case.input, &case.expected_output)?;
+        }
+        Some(sorted)
+    } else {
+        None
+    };
 
     let target = options.target_root.canonicalize()?;
     let parent = options
@@ -318,6 +415,32 @@ pub fn compose_verified_polyglot_with_dependencies(
         }
 
         for (pipeline_index, pipeline_case) in options.pipeline_cases.iter().enumerate() {
+            if let (Some(nodes), Some(order)) = (graph, sorted.as_ref()) {
+                crate::polyglot_graph::execute(
+                    nodes,
+                    order,
+                    &pipeline_case.input,
+                    &pipeline_case.expected_output,
+                    |id, input| {
+                        let (capability_id, runtime_root, staged_component, dependency_root) =
+                            &prepared_components[id];
+                        execute_component_in_mode_with_dependencies(
+                            capability_id,
+                            &options.components[id],
+                            runtime_root,
+                            &staged_component.join(format!(
+                                "graph-{}-node-{}",
+                                pipeline_index + 1,
+                                id
+                            )),
+                            pipeline_index + 1,
+                            input,
+                            (ComponentMode::Stateless, dependency_root.as_deref()),
+                        )
+                    },
+                )?;
+                continue;
+            }
             let mut current = pipeline_case.input.clone();
             for (step_index, (component, prepared)) in options
                 .components
@@ -358,8 +481,12 @@ pub fn compose_verified_polyglot_with_dependencies(
             &evidence_path,
             serde_json::to_vec_pretty(&serde_json::json!({
                 "schema_version": 1,
-                "kind": "verified_polyglot_pipeline_bundle",
-                "status": "verified_cross_language_pipeline_contracts",
+                "kind": if family_count==1 {"verified_single_runtime_process_graph_bundle"}else if graph.is_some(){"verified_polyglot_graph_bundle"}else{"verified_polyglot_pipeline_bundle"},
+                "runtime_family_count":family_count,
+                "polyglot_verified":family_count>=2,
+                                "status": if family_count==1 {"verified_single_runtime_graph_contracts"}else if graph.is_some(){"verified_cross_language_graph_contracts"}else{"verified_cross_language_pipeline_contracts"},
+                "dependency_graph": graph,
+                "all_graph_node_outputs_independently_verified": graph.is_some(),
                 "target_source": target,
                 "target_regression_tests_executed": false,
                 "component_contracts_verified": true,
@@ -390,7 +517,12 @@ pub fn compose_verified_polyglot_with_dependencies(
             pipeline_cases_passed: options.pipeline_cases.len(),
             evidence_path: output.join(".composer/polyglot/evidence.json"),
             target_regression_tests_executed: false,
-            status: "verified_cross_language_pipeline_contracts".into(),
+            status: if graph.is_some() {
+                "verified_cross_language_graph_contracts"
+            } else {
+                "verified_cross_language_pipeline_contracts"
+            }
+            .into(),
         })
     })();
 
@@ -1879,11 +2011,19 @@ with sqlite3.connect('file:/state/state.sqlite?mode=ro&immutable=1', uri=True) a
     result
 }
 
+#[cfg(test)]
 fn validate_options(options: &PolyglotOptions) -> Result<(), PolyglotError> {
+    validate_options_with_limit(options, MAX_COMPONENTS, false)
+}
+fn validate_options_with_limit(
+    options: &PolyglotOptions,
+    max_components: usize,
+    allow_single_runtime: bool,
+) -> Result<(), PolyglotError> {
     if !options.license_reviewed {
         return Err(PolyglotError::ReviewRequired);
     }
-    if !(2..=MAX_COMPONENTS).contains(&options.components.len()) {
+    if !(2..=max_components).contains(&options.components.len()) {
         return Err(PolyglotError::ComponentCount);
     }
     if !options.target_root.is_dir() {
@@ -1902,7 +2042,7 @@ fn validate_options(options: &PolyglotOptions) -> Result<(), PolyglotError> {
         .iter()
         .map(|component| runtime_family(component.language))
         .collect::<BTreeSet<_>>();
-    if families.len() < 2 {
+    if families.len() < 2 && !allow_single_runtime {
         return Err(PolyglotError::DistinctLanguagesRequired);
     }
     if options.pipeline_cases.is_empty() {
@@ -3254,6 +3394,50 @@ print('same-network positive control passed; cross-network TCP blocked; no IPv4 
         assert_eq!(families.len(), 1);
     }
 
+    #[test]
+    fn single_runtime_graph_is_explicit_and_keeps_contract_gate() {
+        let root =
+            std::env::temp_dir().join(format!("composer-graph-mode-{}", Uuid::new_v4().simple()));
+        let target = root.join("target");
+        fs::create_dir_all(&target).unwrap();
+        let mut options = PolyglotOptions {
+            components: vec![
+                component(SourceLanguage::JavaScript, "main.js"),
+                component(SourceLanguage::JavaScript, "index.js"),
+            ],
+            pipeline_cases: vec![PolyglotPipelineCase {
+                input: serde_json::json!({}),
+                expected_output: serde_json::json!({}),
+            }],
+            target_root: target,
+            output_root: root.join("output"),
+            license_reviewed: true,
+        };
+        let strict = validate_options_with_limit(&options, MAX_COMPONENTS, false);
+        let single = validate_options_with_limit(&options, MAX_COMPONENTS, true);
+        options.components[0].contract_cases.clear();
+        let missing = validate_options_with_limit(&options, MAX_COMPONENTS, true);
+        fs::remove_dir_all(root).unwrap();
+        assert!(matches!(
+            strict,
+            Err(PolyglotError::DistinctLanguagesRequired)
+        ));
+        assert!(single.is_ok());
+        assert!(matches!(missing, Err(PolyglotError::MissingContract(_))));
+    }
+
+    #[test]
+    fn candidate_preflight_rejects_missing_independent_contracts() {
+        let mut c = component(SourceLanguage::Python, "main.py");
+        c.contract_cases.clear();
+        let root =
+            std::env::temp_dir().join(format!("composer-preflight-{}", Uuid::new_v4().simple()));
+        assert!(matches!(
+            preflight_verified_process_component(&c, &root),
+            Err(PolyglotError::MissingContract(_))
+        ));
+        assert!(!root.exists());
+    }
     #[test]
     fn rejects_mutable_runtime_tags() {
         assert!(validate_image_id("python:3.11").is_err());

@@ -135,7 +135,9 @@ mod architecture_expansion;
 mod architecture_restructure;
 mod construction_repair;
 mod http_pipeline;
+mod record_pipeline;
 mod unified_construction;
+pub use unified_construction::construct_verified_record_application;
 pub use unified_construction::{
     StageCandidate, UnifiedBuild, UnifiedStage, UpstreamStateInput, construct_verified_auto,
     construct_verified_expand, construct_verified_http, construct_verified_repair,
@@ -155,4 +157,26 @@ mod registry_polyglot;
 pub use registry_polyglot::{
     DiscoveredPolyglotRequest, ReviewedPolyglotPackage, compose_discovered_polyglot,
     discover_polyglot_requirements,
+};
+
+mod native_abi_polyglot;
+pub use native_abi_polyglot::{
+    NativeAbiStage, StructuredNativeAbiStage, compose_native_abi_polyglot,
+    compose_structured_native_abi_polyglot,
+};
+
+mod inferred_polyglot_graph;
+pub use inferred_polyglot_graph::{ReviewedProcessInterface, construct_inferred_polyglot_graph};
+mod discovered_polyglot_graph;
+mod library_process;
+pub use discovered_polyglot_graph::{
+    DiscoveredGraphRequest, DiscoverySlot, ReviewedSourceApproval,
+    construct_discovered_polyglot_graph, discover_graph_component_candidates,
+};
+
+mod inferred_structured_graph;
+pub use inferred_structured_graph::{
+    StructuredGraphCandidate, StructuredGraphCase, StructuredGraphField,
+    StructuredGraphImplementation, StructuredGraphRequest, StructuredGraphSlot,
+    construct_inferred_structured_graph,
 };

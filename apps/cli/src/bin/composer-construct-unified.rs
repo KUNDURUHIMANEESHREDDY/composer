@@ -1,7 +1,7 @@
 use composer_orchestration::{
     HttpCompositionModel, ModelProvider, StageCandidate, UnifiedStage, construct_verified_auto,
-    construct_verified_expand, construct_verified_http, construct_verified_repair,
-    construct_verified_restructure, construct_verified_unified,
+    construct_verified_expand, construct_verified_http, construct_verified_record_application,
+    construct_verified_repair, construct_verified_restructure, construct_verified_unified,
 };
 use serde::Deserialize;
 use std::{
@@ -17,6 +17,7 @@ struct Request {
     stages: Option<Vec<UnifiedStage>>,
     catalog: Option<Vec<StageCandidate>>,
     http_pipeline: Option<serde_json::Value>,
+    record_pipeline: Option<serde_json::Value>,
     #[serde(default)]
     repair_attempts: usize,
     #[serde(default)]
@@ -58,36 +59,50 @@ fn main() -> Result<(), Box<dyn Error>> {
         r.stages,
         r.catalog,
         r.http_pipeline,
+        r.record_pipeline,
         r.repair_attempts,
         r.restructure_architecture,
         r.expand_architecture,
     ) {
-        (Some(stages), None, None, 0, false, false) => {
+        (None, Some(catalog), None, Some(oracle), 0, false, false) => {
+            construct_verified_record_application(
+                &model,
+                &r.requirement,
+                &catalog,
+                &oracle,
+                &r.destination,
+            )
+        }
+        (Some(stages), None, None, None, 0, false, false) => {
             construct_verified_unified(&model, &r.requirement, &stages, &r.destination)
         }
-        (None, Some(catalog), None, 0, false, false) => {
+        (None, Some(catalog), None, None, 0, false, false) => {
             construct_verified_auto(&model, &r.requirement, &catalog, &r.destination)
         }
-        (None, Some(catalog), Some(oracle), 0, false, false) => {
+        (None, Some(catalog), Some(oracle), None, 0, false, false) => {
             construct_verified_http(&model, &r.requirement, &catalog, &oracle, &r.destination)
         }
-        (None, Some(catalog), Some(oracle), limit, false, false) => construct_verified_repair(
-            &model,
-            &r.requirement,
-            &catalog,
-            &oracle,
-            &r.destination,
-            limit,
-        ),
-        (None, Some(catalog), Some(oracle), limit, true, false) => construct_verified_restructure(
-            &model,
-            &r.requirement,
-            &catalog,
-            &oracle,
-            &r.destination,
-            limit,
-        ),
-        (None, Some(catalog), Some(oracle), limit, true, true) => construct_verified_expand(
+        (None, Some(catalog), Some(oracle), None, limit, false, false) => {
+            construct_verified_repair(
+                &model,
+                &r.requirement,
+                &catalog,
+                &oracle,
+                &r.destination,
+                limit,
+            )
+        }
+        (None, Some(catalog), Some(oracle), None, limit, true, false) => {
+            construct_verified_restructure(
+                &model,
+                &r.requirement,
+                &catalog,
+                &oracle,
+                &r.destination,
+                limit,
+            )
+        }
+        (None, Some(catalog), Some(oracle), None, limit, true, true) => construct_verified_expand(
             &model,
             &r.requirement,
             &catalog,

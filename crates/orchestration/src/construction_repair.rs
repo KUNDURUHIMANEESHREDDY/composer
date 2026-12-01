@@ -205,6 +205,7 @@ impl CompositionModel for RepairModel<'_> {
         };
         // Keep original validation feedback and schema; only remove candidates
         // or attach sanitized repair context. Never add executable authority.
+        self.inner.construction_scope(&scope);
         let reply = match replay {
             Some(reply) => reply,
             None => self.inner.complete(system, &request)?,

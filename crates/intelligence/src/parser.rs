@@ -159,6 +159,8 @@ fn symbol_for_node(
         node.child_by_field_name("name")
     } else if language == SourceLanguage::Python && node.kind() == "assignment" {
         node.child_by_field_name("left")
+    } else if language == SourceLanguage::JavaScript && commonjs_default_function(node, source) {
+        node.child_by_field_name("left")
     } else {
         node.child_by_field_name("name")
     }?;
@@ -234,6 +236,12 @@ fn symbol_kind(
         SourceLanguage::JavaScript | SourceLanguage::TypeScript | SourceLanguage::Tsx => match kind
         {
             "function_declaration" | "generator_function_declaration" => Some(SymbolKind::Function),
+            "assignment_expression"
+                if language == SourceLanguage::JavaScript
+                    && commonjs_default_function(node, source) =>
+            {
+                Some(SymbolKind::Function)
+            }
             "class_declaration" => Some(SymbolKind::Class),
             "interface_declaration" => Some(SymbolKind::Interface),
             "type_alias_declaration" => Some(SymbolKind::TypeAlias),
@@ -274,6 +282,23 @@ fn symbol_kind(
             _ => None,
         },
     }
+}
+
+// Recognize the direct top-level CommonJS export as a callable seed.
+// Do not infer runtime compatibility or accept nested/conditional assignments.
+fn commonjs_default_function(node: Node<'_>, source: &[u8]) -> bool {
+    node.kind() == "assignment_expression"
+        && node.parent().is_some_and(|p| {
+            p.kind() == "expression_statement"
+                && p.parent().is_some_and(|root| root.kind() == "program")
+        })
+        && node
+            .child_by_field_name("left")
+            .and_then(|n| source_text(n, source))
+            == Some("module.exports")
+        && node
+            .child_by_field_name("right")
+            .is_some_and(|n| matches!(n.kind(), "function_expression" | "arrow_function"))
 }
 
 fn is_top_level_variable(node: Node<'_>) -> bool {
@@ -585,6 +610,23 @@ mod tests {
                 .iter()
                 .any(|item| item.target_name == "verifyToken")
         );
+    }
+
+    #[test]
+    fn parses_direct_commonjs_callable_without_nested_false_positive() {
+        let result = parse(
+            SourceLanguage::JavaScript,
+            "index.js",
+            "module.exports = function(value) { return value; }; if (false) { module.exports = () => 0; }",
+        );
+        let exports = result
+            .symbols
+            .iter()
+            .filter(|s| s.name == "module.exports")
+            .collect::<Vec<_>>();
+        assert_eq!(exports.len(), 1);
+        assert_eq!(exports[0].kind, SymbolKind::Function);
+        assert!(exports[0].parent_symbol_id.is_none());
     }
 
     #[test]

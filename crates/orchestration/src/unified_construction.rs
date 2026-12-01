@@ -633,6 +633,55 @@ pub fn construct_verified_expand(
         (true, true),
     )
 }
+/// Construct a reviewed upstream-to-business record application in one
+/// native publication transaction. Separate stage and flow oracles are immutable.
+pub fn construct_verified_record_application(
+    provider: &dyn CompositionModel,
+    requirement: &str,
+    catalog: &[StageCandidate],
+    oracle: &Value,
+    destination: &Path,
+) -> Result<Value, String> {
+    validate_catalog(catalog)?;
+    let acceptance = json!({"catalog":catalog.iter().map(|c|json!({"candidate_id":c.id,"acceptance":c.acceptance})).collect::<Vec<_>>(),"record_pipeline":oracle});
+    let digest = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(catalog).map_err(|e| e.to_string())?)
+    );
+    crate::native_construction::construct_native(
+        provider,
+        requirement,
+        &acceptance,
+        destination,
+        "unified-record",
+        "unified-model.json",
+        |root, plan| {
+            let (stages, assignments) = select_construction_stages(provider, plan, catalog)?;
+            crate::record_pipeline::record_edge(plan, &stages)?;
+            let (mut model, mut proof) = execute_stages(provider, root, plan, &stages, false)?;
+            let proofs =
+                serde_json::from_value::<BTreeMap<String, Value>>(proof["stage_proofs"].clone())
+                    .map_err(|e| e.to_string())?;
+            let flow = crate::record_pipeline::verify_record_pipeline(
+                provider,
+                requirement,
+                root,
+                plan,
+                &stages,
+                &proofs,
+                oracle,
+            )?;
+            model["stage_assignments"] = json!(assignments);
+            model["record_pipeline"] = flow["manifest"].clone();
+            proof["stage_assignments"] = json!(assignments);
+            proof["reviewed_catalog_sha256"] = json!(digest);
+            proof["record_pipeline"] = flow;
+            proof["live_interservice_integration_verified"] = json!(true);
+            Ok((model, proof))
+        },
+    )
+}
+
 fn construct_auto(
     provider: &dyn CompositionModel,
     requirement: &str,

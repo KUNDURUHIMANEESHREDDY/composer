@@ -289,6 +289,32 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn publication_never_replaces_existing_directory() {
+        let root = std::env::temp_dir().join(format!(
+            "composer-no-replace-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let source = root.join("source");
+        let destination = root.join("destination");
+        fs::create_dir(&source).unwrap();
+        fs::create_dir(&destination).unwrap();
+        fs::write(source.join("payload"), b"verified").unwrap();
+        assert!(publish_no_replace(&source, &destination).is_err());
+        assert!(source.join("payload").is_file());
+        assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
+        fs::remove_dir(&destination).unwrap();
+        publish_no_replace(&source, &destination).unwrap();
+        assert!(!source.exists());
+        assert_eq!(fs::read(destination.join("payload")).unwrap(), b"verified");
+        fs::remove_dir_all(root).unwrap();
+    }
     struct Mock;
     impl CompositionModel for Mock {
         fn complete(&self, system: &str, input: &Value) -> Result<String, String> {

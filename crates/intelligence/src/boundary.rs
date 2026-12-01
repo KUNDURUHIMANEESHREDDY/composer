@@ -139,6 +139,21 @@ pub fn analyze_feature_boundary(
             continue;
         }
 
+        // Python imports execute package initializers. Include their source
+        // and transitive imports, rather than silently changing package behavior.
+        if file_path.extension().is_some_and(|e| e == "py") {
+            let mut parent = file_path.parent();
+            while let Some(dir) = parent {
+                if dir.as_os_str().is_empty() {
+                    break;
+                }
+                let init = dir.join("__init__.py");
+                if known_files.contains(init.as_path()) && included_files.insert(init.clone()) {
+                    pending_files.push_back(init);
+                }
+                parent = dir.parent();
+            }
+        }
         for &import in imports_by_file
             .get(file_path.as_path())
             .into_iter()

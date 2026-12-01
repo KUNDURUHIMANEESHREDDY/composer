@@ -16,9 +16,17 @@ pub use native_resolution::resolve_native_dependencies;
 pub use polyglot_dependencies::PolyglotDependencyRequest;
 mod external_discovery;
 mod git_discovery;
+mod manifest_runtime;
+pub use manifest_runtime::provision_verified_manifest;
 mod glue;
 mod multifile;
 mod polyglot;
+mod polyglot_graph;
+pub use polyglot::{
+    compose_verified_polyglot_graph, compose_verified_process_graph,
+    preflight_verified_process_component,
+};
+pub use polyglot_graph::{GraphField, PolyglotGraphNode};
 mod registry_provenance;
 mod reviewed;
 mod reviewed_upstream_adapter;
@@ -110,3 +118,16 @@ mod native_abi;
 pub use native_abi::{NativeAbiDraft, NativeAbiSpec, compile_native_abi};
 mod semantic_fields;
 pub use semantic_fields::{SemanticField, derive_semantic_mapping};
+
+mod owned_native_abi;
+pub use owned_native_abi::{NativeValue, OwnedNativeAbiSpec, compile_owned_native_abi};
+
+mod structured_native_abi;
+pub use structured_native_abi::{
+    StructuredNativeAbiSpec, WireField, WireSchema, compile_structured_native_abi,
+};
+
+pub use git_discovery::{
+    ProcessGitCandidate, ProcessGitDiscovery, discover_npm_process_git,
+    discover_public_process_git, discover_pypi_process_git,
+};

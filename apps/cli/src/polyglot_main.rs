@@ -2,7 +2,8 @@ use std::{error::Error, fs, path::PathBuf};
 
 use clap::Parser;
 use composer_integration::{
-    PolyglotDependencyRequest, PolyglotOptions, compose_verified_polyglot_with_dependencies,
+    PolyglotDependencyRequest, PolyglotGraphNode, PolyglotOptions, compose_verified_polyglot_graph,
+    compose_verified_polyglot_with_dependencies,
 };
 
 const MAX_SPEC_BYTES: u64 = 1024 * 1024;
@@ -19,6 +20,9 @@ struct Cli {
     /// Optional operator-reviewed JSON array of native dependency requests.
     #[arg(long)]
     dependency_spec: Option<PathBuf>,
+    /// Optional reviewed graph JSON; nodes refer to zero-based component indices.
+    #[arg(long)]
+    graph: Option<PathBuf>,
 }
 
 fn main() {
@@ -48,7 +52,19 @@ fn run() -> Result<(), Box<dyn Error>> {
     } else {
         Vec::new()
     };
-    let result = compose_verified_polyglot_with_dependencies(&options, &requests)?;
+    let result = if let Some(path) = cli.graph {
+        if !requests.is_empty() {
+            return Err("graph and dependency_spec must not be combined until the dependency-aware graph CLI is verified".into());
+        }
+        let meta = fs::symlink_metadata(&path)?;
+        if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX_SPEC_BYTES {
+            return Err("invalid graph file".into());
+        }
+        let graph: Vec<PolyglotGraphNode> = serde_json::from_slice(&fs::read(path)?)?;
+        compose_verified_polyglot_graph(&options, &graph)?
+    } else {
+        compose_verified_polyglot_with_dependencies(&options, &requests)?
+    };
     println!("{}", serde_json::to_string_pretty(&result)?);
     Ok(())
 }

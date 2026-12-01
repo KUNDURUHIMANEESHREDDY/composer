@@ -98,6 +98,8 @@ fn structured_schema(system: &str) -> Value {
         crate::registry_polyglot::schema()
     } else if system == crate::inferred_interfaces::SYSTEM {
         crate::inferred_interfaces::schema()
+    } else if system == crate::inferred_structured_graph::SYSTEM {
+        crate::inferred_structured_graph::schema()
     } else if system == crate::semantic_inference::SYSTEM {
         crate::semantic_inference::schema()
     } else if system == crate::architecture_expansion::SYSTEM {
@@ -1484,19 +1486,32 @@ pub fn draft_inferred_fullstack(
             if head == "has no arguments" || head == "accepts no arguments" {
                 return Some(vec![]);
             }
-            let fields = head
+            let declarations = head
                 .strip_prefix("accepts ")?
-                .split_whitespace()
+                .split(" and ")
                 .collect::<Vec<_>>();
-            if fields.len() != 2 || !ty(fields[0]) || !crate::contract_draft::identifier(fields[1])
-            {
+            if !(1..=2).contains(&declarations.len()) {
                 return None;
+            }
+            let mut arguments: Vec<Argument> = Vec::new();
+            for declaration in declarations {
+                let fields = declaration.split_whitespace().collect::<Vec<_>>();
+                if fields.len() != 2
+                    || !ty(fields[0])
+                    || !crate::contract_draft::identifier(fields[1])
+                    || arguments.iter().any(|a| a.name == fields[1])
+                {
+                    return None;
+                }
+                arguments.push(Argument {
+                    name: fields[1].into(),
+                    ty: fields[0].into(),
+                });
             }
             let rest = tail
                 .strip_prefix(head)?
                 .trim_start_matches(',')
                 .trim_start();
-            // A second typed declaration after the comma is not a single-argument signature.
             if rest
                 .split_whitespace()
                 .next()
@@ -1504,10 +1519,7 @@ pub fn draft_inferred_fullstack(
             {
                 return None;
             }
-            Some(vec![Argument {
-                name: fields[1].into(),
-                ty: fields[0].into(),
-            }])
+            Some(arguments)
         }
         // A small auditable subset of affirmative user clauses has a precise
         // meaning independent of model output. These are not test oracles:
@@ -1568,6 +1580,31 @@ pub fn draft_inferred_fullstack(
                         result_type: "integer".into(),
                         equivalent: (*verb == "increases")
                             .then(|| format!("add({argument},{field})")),
+                    })
+                }
+                [
+                    "increases",
+                    field,
+                    "by",
+                    "their",
+                    "sum",
+                    "and",
+                    "returns",
+                    "the",
+                    "new",
+                    returned,
+                ] if field == returned
+                    && states.get(field) == Some(&"integer")
+                    && args.len() == 2
+                    && args
+                        .iter()
+                        .all(|a| a.ty == "integer" && !states.contains_key(a.name.as_str())) =>
+                {
+                    Some(ExplicitEffect {
+                        field: Some((*field).into()),
+                        value: format!("add({field},add({},{}))", args[0].name, args[1].name),
+                        result_type: "integer".into(),
+                        equivalent: None,
                     })
                 }
                 ["sets", field, "to", argument, "and", "returns", returned]
@@ -2191,6 +2228,46 @@ mod tests {
                 .contains("Update total to add(units,total).")
         );
         assert!(!draft.draft.independently_verified);
+    }
+
+    #[test]
+    fn explicit_two_argument_sum_rejects_missing_operand() {
+        struct Model(std::cell::Cell<usize>);
+        impl CompositionModel for Model {
+            fn complete(&self, system: &str, input: &Value) -> Result<String, String> {
+                assert_eq!(system, FULLSTACK_TYPED_OPERATION);
+                let data = &input["input"];
+                let body = if data["operation"] == "combine" {
+                    assert_eq!(data["fixed_arguments"].as_array().unwrap().len(), 2);
+                    assert_eq!(
+                        data["required_effect"]["value"],
+                        "add(stock,add(first,second))"
+                    );
+                    self.0.set(self.0.get() + 1);
+                    let expr = if self.0.get() == 1 {
+                        "add(stock,first)"
+                    } else {
+                        assert!(
+                            input["validation_feedback"]
+                                .as_str()
+                                .unwrap()
+                                .contains("explicit user effect mismatch")
+                        );
+                        "add(stock,add(first,second))"
+                    };
+                    json!({"result_type":"integer","updates":[{"field":"stock","value":expr}],"value_returned":expr})
+                } else {
+                    json!({"result_type":"integer","updates":[],"value_returned":"stock"})
+                };
+                Ok(body.to_string())
+            }
+        }
+        let model = Model(std::cell::Cell::new(0));
+        let result = draft_inferred_fullstack(&model,
+            "Operation combine accepts integer first and integer second, increases stock by their sum and returns the new stock. Operation inspect accepts no arguments, does not change stock and returns stock.",
+            &json!({"stock":0})).unwrap();
+        assert_eq!(model.0.get(), 2);
+        assert!(!result.draft.independently_verified);
     }
 
     #[test]

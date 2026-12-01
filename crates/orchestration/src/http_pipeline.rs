@@ -20,10 +20,10 @@ struct Choice {
     candidate_id: Option<String>,
 }
 #[derive(Debug, Clone, Serialize)]
-struct Route {
-    path: String,
+pub(crate) struct Route {
+    pub(crate) path: String,
     operation: String,
-    request: Vec<DescribedField>,
+    pub(crate) request: Vec<DescribedField>,
     response: Vec<DescribedField>,
 }
 #[derive(Debug, Clone, Serialize)]
@@ -87,7 +87,7 @@ fn shape(v: &Value, op: &str) -> Result<Vec<DescribedField>, String> {
         })
         .collect()
 }
-fn routes(root: &Path) -> Result<Vec<Route>, String> {
+pub(crate) fn routes(root: &Path) -> Result<Vec<Route>, String> {
     let p = root.join("openapi.json");
     if fs::metadata(&p).map_err(|e| e.to_string())?.len() > 1024 * 1024 {
         return Err("OpenAPI exceeds bound".into());
@@ -351,7 +351,10 @@ pub(crate) fn verify_http_pipeline(
         let route = eligible[n].clone();
         let (mapping, adapter) = if let Some(source) = previous {
             provider.construction_scope(&format!("mapping:{id}"));
-            let draft = crate::semantic_inference::infer_semantic_projection_covering(
+            let context = json!({"requirement":requirement,"subsystem":id,"purpose":purpose,
+                "target_operation":route.operation,"predecessors":node.dependencies,
+                "source_origins":origins});
+            let draft = crate::semantic_inference::infer_semantic_projection_with_context(
                 provider,
                 source,
                 &route.request,
@@ -359,6 +362,7 @@ pub(crate) fn verify_http_pipeline(
                     .iter()
                     .map(|(alias, (id, _))| (alias.clone(), id.clone()))
                     .collect(),
+                Some(&context),
             )?;
             let covered = draft
                 .fields
