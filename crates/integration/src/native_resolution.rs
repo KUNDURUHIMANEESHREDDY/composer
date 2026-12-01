@@ -1,6 +1,7 @@
 //! Operator-admitted resolution-only bridge to the existing native resolver.
 //! The embedded script cannot be replaced through a model-generated binding.
 use crate::{VerifiedRustError, external_discovery::bounded_command_with_timeout};
+use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, path::Path, process::Command, time::Duration};
 
 fn refused(message: &str) -> VerifiedRustError {
@@ -13,6 +14,32 @@ pub fn resolve_native_dependencies(
     cache: &Path,
     reviewed_local_cache: bool,
 ) -> Result<serde_json::Value, VerifiedRustError> {
+    resolve_native_dependencies_inner(ecosystem, requirements, cache, reviewed_local_cache, None)
+}
+pub(crate) fn resolve_native_cargo_manifest(
+    requirements: &BTreeMap<String, String>,
+    cache: &Path,
+    reviewed_local_cache: bool,
+    manifest: &[u8],
+) -> Result<serde_json::Value, VerifiedRustError> {
+    if manifest.len() > 1024 * 1024 {
+        return Err(refused("root manifest size exceeded"));
+    }
+    resolve_native_dependencies_inner(
+        "cargo",
+        requirements,
+        cache,
+        reviewed_local_cache,
+        Some(manifest),
+    )
+}
+fn resolve_native_dependencies_inner(
+    ecosystem: &str,
+    requirements: &BTreeMap<String, String>,
+    cache: &Path,
+    reviewed_local_cache: bool,
+    manifest: Option<&[u8]>,
+) -> Result<serde_json::Value, VerifiedRustError> {
     if !reviewed_local_cache {
         return Err(refused(
             "native resolution requires explicit operator review",
@@ -20,7 +47,7 @@ pub fn resolve_native_dependencies(
     }
     if !matches!(
         ecosystem,
-        "python" | "npm" | "go" | "cpp" | "conan" | "vcpkg"
+        "cargo" | "python" | "npm" | "go" | "cpp" | "conan" | "vcpkg"
     ) || requirements.is_empty()
         || requirements.len() > 64
         || requirements
@@ -70,6 +97,15 @@ pub fn resolve_native_dependencies(
             .arg("--cache")
             .arg(&cache)
             .arg("--reviewed-local-cache");
+        if let Some(bytes) = manifest {
+            let path = work.join("reviewed-Cargo.toml");
+            fs::write(&path, bytes)?;
+            fs::write(
+                work.join("cargo_root_features.py"),
+                include_str!("../../../scripts/cargo_root_features.py"),
+            )?;
+            command.arg("--cargo-root-manifest").arg(path);
+        }
         let output = bounded_command_with_timeout(
             &mut command,
             "native dependency resolution",
@@ -84,6 +120,14 @@ pub fn resolve_native_dependencies(
             return Err(refused(
                 "native dependency report failed identity and assurance checks",
             ));
+        }
+        if let Some(bytes) = manifest {
+            let expected = format!("{:x}", Sha256::digest(bytes));
+            if report["evidence"]["cargo_root_manifest"]["runtime_manifest_sha256"].as_str()
+                != Some(expected.as_str())
+            {
+                return Err(refused("native Cargo root manifest evidence mismatch"));
+            }
         }
         let count = report
             .get("package_count")

@@ -11,6 +11,20 @@ use std::{
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args.len() == 2 || (args.len() == 3 && args[2] == "--api-aware") {
+        let provider = HttpCompositionModel {
+            provider: ModelProvider::Ollama,
+            model: args[0].clone(),
+        };
+        let result = if args.len() == 3 {
+            composer_orchestration::discover_requirement_sources_with_apis(&provider, &args[1])
+        } else {
+            composer_orchestration::discover_requirement_sources(&provider, &args[1])
+        }
+        .map_err(io::Error::other)?;
+        println!("{}", serde_json::to_string_pretty(&result)?);
+        return Ok(());
+    }
     if !(3..=23).contains(&args.len()) {
         return Err("usage: composer-discover-requirements <ollama-model> <requirement.txt> <registry-cache> [excluded-owner ...]".into());
     }

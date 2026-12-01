@@ -67,7 +67,10 @@ pub use dependencies::{
 pub use external_discovery::{
     ExternalDiscoveryOptions, ExternalDiscoveryResult, discover_external_rust,
 };
-pub use git_discovery::{GitDiscoveryReport, discover_public_git};
+pub use git_discovery::{
+    GitDiscoveryReport, PublicComponentMetadata, discover_public_git,
+    pin_public_component_metadata, search_public_component_metadata,
+};
 pub use polyglot::{
     ApplicationConcurrentCall, ApplicationPostgresContract, ApplicationPostgresTwoPhaseContract,
     ApplicationServiceSession, ApplicationSqliteContract, ApplicationStateTrace,
@@ -131,3 +134,7 @@ pub use git_discovery::{
     ProcessGitCandidate, ProcessGitDiscovery, discover_npm_process_git,
     discover_public_process_git, discover_pypi_process_git,
 };
+
+pub use git_discovery::{PublicUnaryApi, inspect_public_unary_apis, inspect_unary_source};
+
+pub use git_discovery::{RegistryRepositoryHint, registry_repository_hints};

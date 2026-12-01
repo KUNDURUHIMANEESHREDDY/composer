@@ -265,6 +265,7 @@ dependencies = [
  "thiserror",
  "toml",
  "tree-sitter",
+ "tree-sitter-python",
  "tree-sitter-rust",
  "uuid",
 ]
@@ -302,6 +303,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror",
+ "toml",
 ]
 
 [[package]]

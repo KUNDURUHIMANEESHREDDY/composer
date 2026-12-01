@@ -12,10 +12,20 @@ pub use application_layout::{
 };
 mod application_reference;
 mod assisted;
+mod autonomous_sources;
+mod discovered_pipeline;
+mod unary_library_process;
+pub use discovered_pipeline::construct_discovered_pipeline_with_model;
+pub use discovered_pipeline::{
+    DiscoveredPipelineRequest, DiscoveredSourceReview, construct_discovered_pipeline,
+};
+pub use unary_library_process::{LibraryProcessInterface, LibraryScalar};
+mod explicit_languages;
 pub use application_reference::{
     ApplicationContractDraft, ExtractedApplicationModel, derive_application_contract,
     extract_application_model,
 };
+pub use autonomous_sources::discover_requirement_sources;
 mod context;
 mod contract_draft;
 pub use contract_draft::{BehavioralContractDraft, DraftExample, draft_behavioral_contract};
@@ -180,3 +190,5 @@ pub use inferred_structured_graph::{
     StructuredGraphImplementation, StructuredGraphRequest, StructuredGraphSlot,
     construct_inferred_structured_graph,
 };
+
+pub use autonomous_sources::discover_requirement_sources_with_apis;

@@ -113,7 +113,10 @@ fn structured_schema(system: &str) -> Value {
             "properties":{"graph":{"anyOf":[{"type":"array","minItems":2,"maxItems":8,"items":{
                 "type":"object","additionalProperties":false,"required":["subsystem","depends_on"],
                 "properties":{"subsystem":{"type":"string"},"depends_on":{"type":"array","maxItems":7,"items":{"type":"string"}}}}},{"type":"null"}]}}})
+    } else if system == crate::autonomous_sources::LANGUAGE_SYSTEM {
+        json!({"type":"object","additionalProperties":false,"required":["language","query"],"properties":{"language":{"enum":["Rust","Python","TypeScript","Go","C","C++"]},"query":{"type":"string","maxLength":64}}})
     } else if system == CHOOSE_SOURCE
+        || system == crate::autonomous_sources::SELECT_SYSTEM
         || system == crate::unified_construction::SELECT_STAGE
         || system == crate::http_pipeline::SELECT_ROUTE
     {
@@ -290,6 +293,7 @@ impl CompositionModel for HttpCompositionModel {
         }
         if matches!(self.provider, ModelProvider::Ollama)
             && (system == CHOOSE_SOURCE
+                || system == crate::autonomous_sources::SELECT_SYSTEM
                 || system == crate::semantic_inference::SYSTEM
                 || system == crate::unified_construction::SELECT_STAGE
                 || system == crate::http_pipeline::SELECT_ROUTE)
@@ -305,6 +309,13 @@ impl CompositionModel for HttpCompositionModel {
             && system == crate::application_layout::COMPONENT_SYSTEM
         {
             body["format"] = crate::application_layout::component_schema_for(input);
+        }
+        if matches!(self.provider, ModelProvider::Ollama)
+            && system == crate::autonomous_sources::LANGUAGE_SYSTEM
+        {
+            if let Some(language) = input["input"]["required_language"].as_str() {
+                body["format"]["properties"]["language"] = json!({"enum":[language]});
+            }
         }
         if matches!(self.provider, ModelProvider::Ollama) && system == NAMED_CAPABILITY {
             let mut schema = structured_schema(system);
@@ -336,6 +347,8 @@ impl CompositionModel for HttpCompositionModel {
                 || system == FULLSTACK_OPERATION
                 || system == FULLSTACK_TYPED_OPERATION
                 || system == CHOOSE_SOURCE
+                || system == crate::autonomous_sources::LANGUAGE_SYSTEM
+                || system == crate::autonomous_sources::SELECT_SYSTEM
                 || system == REGENERATE
                 || system == crate::contract_draft::SYSTEM
                 || system == crate::spec_extract::SYSTEM
@@ -1148,7 +1161,7 @@ fn infer_named_capabilities(
     Ok(intent)
 }
 
-fn infer_intent_architecture(
+pub(crate) fn infer_intent_architecture(
     model: &dyn CompositionModel,
     requirement: &str,
 ) -> Result<(ArchitecturePlan, IntentProposal, Vec<Vec<String>>), String> {
