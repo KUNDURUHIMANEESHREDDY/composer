@@ -5,6 +5,15 @@ use composer_repository::GitHubRepository;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, process::Command};
 
+const SEARCH_WINDOW: usize = 20;
+
+#[derive(Deserialize)]
+struct SearchPage {
+    total_count: u64,
+    incomplete_results: bool,
+    items: Vec<SearchHit>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SearchHit {
@@ -29,6 +38,11 @@ pub struct GitDiscoveryReport {
     pub query: String,
     pub candidates: Vec<GitDiscoveryCandidate>,
     pub rejected: usize,
+    pub search_total_count: u64,
+    pub search_incomplete: bool,
+    pub search_results_examined: usize,
+    pub inspection_failures: usize,
+    pub registry_unknown: usize,
     pub limitation: &'static str,
 }
 
@@ -190,18 +204,22 @@ pub fn discover_public_git(
         "-f",
         &format!("q={search}"),
         "-f",
-        "per_page=5",
+        &format!("per_page={SEARCH_WINDOW}"),
         "--jq",
-        ".items | map({url:.html_url,isPrivate:.private,isArchived:.archived,language:.language})",
+        "{total_count, incomplete_results, items: (.items | map({url:.html_url,isPrivate:.private,isArchived:.archived,language:.language}))}",
     ])?;
-    let hits: Vec<SearchHit> = serde_json::from_str(&raw)?;
+    let page: SearchPage = serde_json::from_str(&raw)?;
     let mut seen = BTreeSet::new();
     let mut candidates = Vec::new();
     let mut rejected = 0;
-    for hit in hits.into_iter().take(5) {
+    let mut examined = 0;
+    let mut inspection_failures = 0;
+    let mut registry_unknown = 0;
+    for hit in page.items.into_iter().take(SEARCH_WINDOW) {
         if candidates.len() == limit {
             break;
         }
+        examined += 1;
         let Ok(repo) = GitHubRepository::parse(&hit.url) else {
             rejected += 1;
             continue;
@@ -221,21 +239,86 @@ pub fn discover_public_git(
             {
                 candidates.push(candidate)
             }
-            Ok(_) => rejected += 1,
-            Err(_) => rejected += 1,
+            Ok(candidate) => {
+                if candidate.registry_name_status == "unknown" {
+                    registry_unknown += 1;
+                }
+                rejected += 1;
+            }
+            // An explicitly missing repository or required source path is a
+            // candidate rejection. Other request failures are inconclusive.
+            Err(VerifiedRustError::Dependency(message)) => {
+                if !message.contains("HTTP 404") {
+                    inspection_failures += 1;
+                }
+                rejected += 1;
+            }
+            Err(VerifiedRustError::Unsafe(_)) => rejected += 1,
+            Err(_) => {
+                inspection_failures += 1;
+                rejected += 1;
+            }
         }
     }
+    ensure_conclusive_empty(
+        candidates.is_empty(),
+        page.incomplete_results,
+        inspection_failures,
+        registry_unknown,
+    )?;
     Ok(GitDiscoveryReport {
         query: query.into(),
         candidates,
         rejected,
-        limitation: "Public repository search and pinned top-level scalar API suggestions only. Registry-name absence is not proof of unpublished source identity; licenses, raw Git tree correspondence and behavior are not verified; no source is approved or executed.",
+        search_total_count: page.total_count,
+        search_incomplete: page.incomplete_results,
+        search_results_examined: examined,
+        inspection_failures,
+        registry_unknown,
+        limitation: "Bounded first-page public repository search (up to 20 hits) and pinned top-level scalar API suggestions only. Search order is GitHub relevance; omitted results are not evidence of incompatibility. Registry-name absence is not proof of unpublished source identity; licenses, raw Git tree correspondence and behavior are not verified; no source is approved or executed.",
     })
+}
+
+// Empty results drive scheduler query repair. Do not turn an incomplete
+// network/registry observation into an ordinary no-match result.
+fn ensure_conclusive_empty(
+    empty: bool,
+    incomplete: bool,
+    inspection_failures: usize,
+    registry_unknown: usize,
+) -> Result<(), VerifiedRustError> {
+    if empty && (incomplete || inspection_failures > 0 || registry_unknown > 0) {
+        return Err(VerifiedRustError::Dependency(format!(
+            "GitHub discovery inconclusive: incomplete={incomplete}, inspection failures={inspection_failures}, unknown registry status={registry_unknown}"
+        )));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn discovery_never_treats_incomplete_empty_search_as_no_match() {
+        assert!(ensure_conclusive_empty(true, false, 0, 0).is_ok());
+        assert!(ensure_conclusive_empty(true, true, 0, 0).is_err());
+        assert!(ensure_conclusive_empty(true, false, 1, 0).is_err());
+        assert!(ensure_conclusive_empty(true, false, 0, 1).is_err());
+        assert!(ensure_conclusive_empty(false, true, 1, 1).is_ok());
+    }
+
+    #[test]
+    fn search_page_preserves_github_completeness_metadata() {
+        let page: SearchPage = serde_json::from_str(
+            r#"{"total_count":43,"incomplete_results":true,"items":[{"url":"https://github.com/example/lib","isPrivate":false,"isArchived":false,"language":"Rust"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(page.total_count, 43);
+        assert!(page.incomplete_results);
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(SEARCH_WINDOW, 20);
+    }
+
     #[test]
     fn sparse_paths_follow_registry_layout() {
         assert_eq!(sparse_index_path("A"), "1/a");
