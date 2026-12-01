@@ -307,6 +307,13 @@ impl CompositionModel for HttpCompositionModel {
         {
             body["format"] = crate::application_layout::component_schema_for(input);
         }
+        if matches!(self.provider, ModelProvider::Ollama)
+            && system == crate::autonomous_sources::LANGUAGE_SYSTEM
+        {
+            if let Some(language) = input["input"]["required_language"].as_str() {
+                body["format"]["properties"]["language"] = json!({"enum":[language]});
+            }
+        }
         if matches!(self.provider, ModelProvider::Ollama) && system == NAMED_CAPABILITY {
             let mut schema = structured_schema(system);
             if let Some(eligible) = input["input"]["eligible_dependencies"].as_array() {
@@ -337,6 +344,8 @@ impl CompositionModel for HttpCompositionModel {
                 || system == FULLSTACK_OPERATION
                 || system == FULLSTACK_TYPED_OPERATION
                 || system == CHOOSE_SOURCE
+                || system == crate::autonomous_sources::LANGUAGE_SYSTEM
+                || system == crate::autonomous_sources::SELECT_SYSTEM
                 || system == REGENERATE
                 || system == crate::contract_draft::SYSTEM
                 || system == crate::spec_extract::SYSTEM

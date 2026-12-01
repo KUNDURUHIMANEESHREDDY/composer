@@ -13,6 +13,11 @@ pub use application_layout::{
 mod application_reference;
 mod assisted;
 mod autonomous_sources;
+mod discovered_pipeline;
+pub use discovered_pipeline::{
+    DiscoveredPipelineRequest, DiscoveredSourceReview, construct_discovered_pipeline,
+};
+mod explicit_languages;
 pub use application_reference::{
     ApplicationContractDraft, ExtractedApplicationModel, derive_application_contract,
     extract_application_model,
