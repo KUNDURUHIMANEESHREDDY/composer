@@ -172,12 +172,40 @@ fn discover(
         provider.construction_scope(&format!("public-process-search:{i}"));
         // Search inference sees only the capability requirement, not the
         // independent cases, licenses, repository pins or expected values.
-        let inferred =
-            crate::infer_reviewed_component_query(provider, &slot.interface.description)?;
         let mut pool = vec![];
         let mut errors = 0;
         let mut seen = BTreeSet::new();
-        let mut queries = process_search_queries(&inferred);
+        let mut queries = if let Some(language) = slot.required_language.as_deref() {
+            let language = if language == "Python" {
+                "python"
+            } else {
+                "javascript"
+            };
+            let mut exact = crate::registry_polyglot::infer_graph_registry_names(
+                provider,
+                language,
+                &slot.interface.description,
+            )?;
+            // Preserve the existing descriptive discovery route as a fallback.
+            // An architecture inference failure must not discard exact names.
+            if let Ok(inferred) =
+                crate::infer_reviewed_component_query(provider, &slot.interface.description)
+            {
+                for q in process_search_queries(&inferred) {
+                    if !exact
+                        .iter()
+                        .any(|name| name.replace('-', " ").eq_ignore_ascii_case(&q))
+                    {
+                        exact.push(q);
+                    }
+                }
+            }
+            exact
+        } else {
+            let inferred =
+                crate::infer_reviewed_component_query(provider, &slot.interface.description)?;
+            process_search_queries(&inferred)
+        };
         // Predicate phrasing often corresponds to a registry utility name.
         // Derived only from an explicit requirement, never an oracle value.
         if let Some((_, predicate)) = slot
@@ -195,11 +223,11 @@ fn discover(
                 }
             }
         }
-        queries.truncate(3);
+        queries.truncate(7);
         // Registry lookup needs exact project-name hints, unlike repository
         // full-text search. Include bounded literal capability keywords, never
         // approval-list names or expected outputs, when phrase lookup fails.
-        if slot.required_language.as_deref() == Some("Python") {
+        if slot.required_language.is_some() {
             let mut tokens = slot
                 .interface
                 .description
@@ -229,10 +257,10 @@ fn discover(
             tokens.dedup();
             for token in tokens.into_iter().rev() {
                 if !queries.iter().any(|s| s.eq_ignore_ascii_case(&token)) {
-                    queries.insert(0, token);
+                    queries.push(token);
                 }
             }
-            queries.truncate(6);
+            queries.truncate(8);
         }
         let accepts = |language: &str| {
             slot.required_language
@@ -240,6 +268,7 @@ fn discover(
                 .is_none_or(|l| l == language)
         };
         for query in queries {
+            let query = query.replace('-', " ");
             if accepts("Python") {
                 match discover_pypi_process_git(&query, 3, &r.excluded_owners) {
                     Ok(candidates) => {
