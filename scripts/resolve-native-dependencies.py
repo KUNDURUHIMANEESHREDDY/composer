@@ -228,13 +228,20 @@ def go_resolve(req, cache, root, env):
         original = cache.joinpath(*relative.split("/"))
         require(original.is_file() and not original.is_symlink() and original.resolve().is_relative_to(cache),
                 "Go proxy artifact outside reviewed cache")
-        size = path.stat().st_size
+        size = original.stat().st_size
         total += size
         require(0 < size <= 32 * 1024 * 1024 and total <= 64 * 1024 * 1024
                 and len(proxy_files) < 512, "Go proxy artifacts exceed build bounds")
-        sha = digest(path)
-        require(original.stat().st_size == size and digest(original) == sha,
-                "Go downloaded artifact differs from reviewed proxy")
+        sha = digest(original)
+        if path.suffix == ".info":
+            # Go serializes .info metadata to compact JSON when caching it.
+            # Verify semantic version/time and freeze the original proxy bytes.
+            a, b = read_json(original), read_json(path)
+            require(all(a.get(k) == b.get(k) for k in ("Version", "Time")),
+                    "Go downloaded version metadata differs from reviewed proxy")
+        else:
+            require(path.stat().st_size == size and digest(path) == sha,
+                    "Go downloaded artifact differs from reviewed proxy")
         proxy_files[relative] = sha
     require(proxy_files, "Go proxy archive inventory missing")
     return packages, {"graph": graph.splitlines(), "go_sum_sha256": digest(root / "go.sum"),

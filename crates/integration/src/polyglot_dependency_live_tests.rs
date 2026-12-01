@@ -79,3 +79,73 @@ int main(void) {
     assert!(!bad.output_root.exists());
     assert_eq!(fs::read_to_string(target.join("README.md")).unwrap(), "untouched");
 }
+
+#[test]
+#[ignore = "requires reviewed real npm is-odd/is-number archives and Go uuid proxy plus exact Node/Go runtime images"]
+fn live_npm_go_dependency_aware_pipeline() {
+    let scratch = Scratch(std::env::temp_dir().join(format!("composer-live-npm-go-{}", uuid::Uuid::new_v4())));
+    let root = &scratch.0;
+    fs::create_dir_all(root).unwrap();
+    let target = root.join("target");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("README.md"), "untouched").unwrap();
+    let fixture = |id: &str, language, entry: &str, contents: &str, seed: &str, image: &str, input, expected_output| {
+        let src = root.join(format!("{id}-src"));
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("LICENSE-MIT"), "MIT License\n").unwrap();
+        fs::write(src.join(entry), contents).unwrap();
+        let graph = analyze_repository(&src).unwrap();
+        let symbol = graph.symbols.iter().find(|s| s.name == seed).unwrap().id.clone();
+        let capsule = root.join(id);
+        create_feature_capsule(&graph, &CapsuleOptions {
+            capability_id: id.into(), description: "real npm/Go dependency integration".into(),
+            seed_symbol_ids: vec![symbol], output_dir: capsule.clone(),
+        }).unwrap();
+        PolyglotComponent {
+            capsule_root: capsule, language, entrypoint: entry.into(),
+            runtime_image_id: std::env::var(image).unwrap(),
+            contract_cases: vec![PolyglotContractCase { input, expected_output }],
+        }
+    };
+    let node = fixture("npm-is-odd", SourceLanguage::JavaScript, "main.js",
+        "const fs=require('node:fs'); const odd=require('is-odd'); function classify(n){ return odd(n); } const v=JSON.parse(fs.readFileSync(0,'utf8')); console.log(JSON.stringify({value:classify(v.value)}));\n",
+        "classify", "COMPOSER_NODE_IMAGE_ID", json!({"value":5}), json!({"value":true}));
+    let go = fixture("go-uuid", SourceLanguage::Go, "main.go",
+        r#"package main
+import ("encoding/json"; "os"; "github.com/google/uuid")
+func main() {
+ var input struct { Value bool }; if err:=json.NewDecoder(os.Stdin).Decode(&input); err!=nil { panic(err) }
+ value := uuid.Nil
+ if input.Value { value=uuid.MustParse("550e8400-e29b-41d4-a716-446655440000") }
+ if err:=json.NewEncoder(os.Stdout).Encode(map[string]string{"value":value.String()}); err!=nil { panic(err) }
+}
+"#, "main", "COMPOSER_GO_IMAGE_ID", json!({"value":true}), json!({"value":"550e8400-e29b-41d4-a716-446655440000"}));
+    let requests = vec![
+        PolyglotDependencyRequest { component_index: 0, ecosystem: "npm".into(),
+            requirements: BTreeMap::from([("is-odd".into(),"3.0.1".into())]),
+            cache: PathBuf::from(std::env::var_os("COMPOSER_IS_ODD_NPM_CACHE").unwrap()), reviewed_local_cache: true },
+        PolyglotDependencyRequest { component_index: 1, ecosystem: "go".into(),
+            requirements: BTreeMap::from([("github.com/google/uuid".into(),"v1.6.0".into())]),
+            cache: PathBuf::from(std::env::var_os("COMPOSER_UUID_GO_PROXY").unwrap()), reviewed_local_cache: true },
+    ];
+    let options = PolyglotOptions {
+        components: vec![node,go],
+        pipeline_cases: vec![
+            PolyglotPipelineCase { input: json!({"value":5}), expected_output: json!({"value":"550e8400-e29b-41d4-a716-446655440000"}) },
+            PolyglotPipelineCase { input: json!({"value":4}), expected_output: json!({"value":"00000000-0000-0000-0000-000000000000"}) },
+        ],
+        target_root: target.clone(), output_root: root.join("published"), license_reviewed: true,
+    };
+    let result = compose_verified_polyglot_with_dependencies(&options,&requests).unwrap();
+    assert_eq!(result.pipeline_cases_passed,2);
+    let report: serde_json::Value = serde_json::from_slice(&fs::read(result.evidence_path).unwrap()).unwrap();
+    let closures = report["reviewed_dependency_closures"].as_array().unwrap();
+    assert!(closures[0]["resolution"]["packages"].as_array().unwrap().iter().any(|p| p["path"]=="node_modules/is-number"));
+    assert!(closures[1]["resolution"]["packages"].as_array().unwrap().iter().any(|p| p["name"]=="github.com/google/uuid"));
+    let mut bad=options.clone();
+    bad.output_root=root.join("rejected");
+    bad.pipeline_cases[1].expected_output=json!({"value":"wrong"});
+    assert!(compose_verified_polyglot_with_dependencies(&bad,&requests).is_err());
+    assert!(!bad.output_root.exists());
+    assert_eq!(fs::read_to_string(target.join("README.md")).unwrap(),"untouched");
+}

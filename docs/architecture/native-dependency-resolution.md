@@ -87,3 +87,13 @@ project go.mod is silently rewritten. Missing artifacts fail closed, even when
 metadata-only planning succeeds. Package identity depends on operator-reviewed
 caches; Go checksum-database verification is not established. These paths still
 require real immutable-image contract acceptance.
+
+The opt-in test `live_npm_go_dependency_aware_pipeline` exercises public
+is-odd 3.0.1, its is-number dependency, and github.com/google/uuid v1.6.0
+with two end-to-end cases and wrong-oracle rollback. It requires
+COMPOSER_IS_ODD_NPM_CACHE, COMPOSER_UUID_GO_PROXY, COMPOSER_NODE_IMAGE_ID
+and COMPOSER_GO_IMAGE_ID in addition to the operator resolver settings.
+A Linux native smoke confirmed Go 1.23 normalizes whitespace in proxy
+.info JSON; therefore the resolver compares Version and Time and freezes
+the SHA-256 of the original proxy file rather than incorrectly comparing
+raw cache bytes. No live Docker claim is made by this smoke test.

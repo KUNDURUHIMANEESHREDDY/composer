@@ -178,7 +178,11 @@ pub(super) fn validate(plan: &Plan, root: &Path) -> Result<(), PolyglotError> {
         if regular(&root.join(file),1024*1024)? != *expected { return Err(invalid("module lock changed")); }
     }
     let archive_root = root.join("archives");
-    if !fs::symlink_metadata(&archive_root)?.is_dir() { return Err(invalid("unsafe archive root")); }
+    let meta = fs::symlink_metadata(&archive_root)?;
+    #[cfg(windows)]
+    { use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 { return Err(invalid("archive root reparse point refused")); } }
+    if !meta.is_dir() || meta.file_type().is_symlink() { return Err(invalid("unsafe archive root")); }
     // No extra cache file can enter an offline resolver.
     let mut stack = vec![archive_root.clone()];
     let mut found = BTreeSet::new();
