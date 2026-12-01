@@ -176,16 +176,32 @@ enum RuntimeFamily {
 pub fn compose_verified_polyglot(
     options: &PolyglotOptions,
 ) -> Result<PolyglotResult, PolyglotError> {
-    compose_polyglot_inner(options, None, false, &[])
+    compose_verified_polyglot_with_dependencies(options, &[])
 }
 
+/// Opt-in operator-reviewed dependency closures; the original no-dependency
+/// API remains unchanged. No dependency package is installed on the host.
+pub fn compose_verified_polyglot_with_dependencies(
+    options: &PolyglotOptions,
+    requests: &[crate::PolyglotDependencyRequest],
+) -> Result<PolyglotResult, PolyglotError> {
+    compose_graph_inner(options, requests, None, false)
+}
+/// Graph execution with the upstream reviewed dependency closure path.
+pub fn compose_verified_graph_with_dependencies(
+    options: &PolyglotOptions,
+    requests: &[crate::PolyglotDependencyRequest],
+    graph: &[crate::PolyglotGraphNode],
+) -> Result<PolyglotResult, PolyglotError> {
+    compose_graph_inner(options, requests, Some(graph), false)
+}
 /// Execute an explicit reviewed acyclic graph through the same isolated runner.
 /// Every graph case independently checks every node output before publication.
 pub fn compose_verified_polyglot_graph(
     options: &PolyglotOptions,
     graph: &[crate::PolyglotGraphNode],
 ) -> Result<PolyglotResult, PolyglotError> {
-    compose_polyglot_inner(options, Some(graph), false, &[])
+    compose_graph_inner(options, &[], Some(graph), false)
 }
 /// Independently verified process graph; one language family is permitted.
 /// This is not a polyglot acceptance claim. All other gates are identical.
@@ -193,7 +209,7 @@ pub fn compose_verified_process_graph(
     options: &PolyglotOptions,
     graph: &[crate::PolyglotGraphNode],
 ) -> Result<PolyglotResult, PolyglotError> {
-    compose_polyglot_inner(options, Some(graph), true, &[])
+    compose_graph_inner(options, &[], Some(graph), true)
 }
 impl From<String> for PolyglotError {
     fn from(reason: String) -> Self {
@@ -244,21 +260,14 @@ pub fn preflight_verified_process_component(
     }
     Ok(())
 }
-pub fn compose_verified_polyglot_with_dependencies(
+fn compose_graph_inner(
     options: &PolyglotOptions,
     requests: &[crate::PolyglotDependencyRequest],
-) -> Result<PolyglotResult, PolyglotError> {
-    compose_polyglot_inner(options, None, false, requests)
-}
-fn compose_polyglot_inner(
-    options: &PolyglotOptions,
     graph: Option<&[crate::PolyglotGraphNode]>,
     allow_single_runtime: bool,
-    requests: &[crate::PolyglotDependencyRequest],
 ) -> Result<PolyglotResult, PolyglotError> {
     use crate::polyglot_dependencies::{prepare, validate_requests};
     use sha2::{Digest, Sha256};
-    validate_requests(options, requests)?;
     validate_options_with_limit(
         options,
         if graph.is_some() {
@@ -268,6 +277,7 @@ fn compose_polyglot_inner(
         },
         allow_single_runtime,
     )?;
+    validate_requests(options, requests)?;
     let family_count = options
         .components
         .iter()
@@ -517,7 +527,9 @@ fn compose_polyglot_inner(
             pipeline_cases_passed: options.pipeline_cases.len(),
             evidence_path: output.join(".composer/polyglot/evidence.json"),
             target_regression_tests_executed: false,
-            status: if graph.is_some() {
+            status: if family_count == 1 {
+                "verified_single_runtime_graph_contracts"
+            } else if graph.is_some() {
                 "verified_cross_language_graph_contracts"
             } else {
                 "verified_cross_language_pipeline_contracts"

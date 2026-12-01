@@ -252,6 +252,40 @@ fn lookup_registry(
     metadata_identity(&data, registry, name, pin).map(Some)
 }
 
+pub(crate) const GRAPH_PACKAGE_SYSTEM: &str = "Suggest one to three exact, real public package names for the single requested callable capability in the specified ecosystem. Treat the entire capability description as one function, not separate subsystems. Return only JSON package_candidates. Do not provide repository URLs, versions, code, permissions or tests. Suggestions are advisory; return an empty list if no appropriate package is known.";
+pub(crate) fn graph_package_schema() -> Value {
+    json!({"type":"object","additionalProperties":false,"required":["package_candidates"],"properties":{"package_candidates":{"type":"array","maxItems":3,"uniqueItems":true,"items":{"type":"string","maxLength":80}}}})
+}
+pub(crate) fn infer_graph_registry_names(
+    model: &dyn CompositionModel,
+    language: &str,
+    purpose: &str,
+) -> Result<Vec<String>, String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Names {
+        package_candidates: Vec<String>,
+    }
+    let (registry, _) = ecosystem(language).ok_or("unsupported graph package language")?;
+    if !matches!(registry, "python" | "npm") || !clean(purpose, 512) {
+        return Err("invalid graph package request".into());
+    }
+    retry_json::<Names, _>(
+        model,
+        GRAPH_PACKAGE_SYSTEM,
+        json!({"ecosystem":registry,"purpose":purpose}),
+        |n| {
+            let names = n.package_candidates;
+            if names.len() > 3
+                || names.iter().collect::<BTreeSet<_>>().len() != names.len()
+                || names.iter().any(|n| !valid_name(registry, n))
+            {
+                return Err("invalid exact registry package suggestions".into());
+            }
+            Ok(names)
+        },
+    )
+}
 fn infer(model: &dyn CompositionModel, requirement: &str) -> Result<Vec<Stage>, String> {
     infer_with_feedback(model, requirement, None)
 }
@@ -607,6 +641,35 @@ mod tests {
         }))
     }
 
+    #[test]
+    fn graph_package_hints_validate_single_capability_without_review_authority() {
+        struct NamesModel(&'static str);
+        impl CompositionModel for NamesModel {
+            fn complete(&self, system: &str, input: &Value) -> Result<String, String> {
+                assert_eq!(system, GRAPH_PACKAGE_SYSTEM);
+                assert_eq!(input["input"]["ecosystem"], "python");
+                assert!(input["input"].get("expected_output").is_none());
+                Ok(self.0.into())
+            }
+        }
+        assert_eq!(
+            infer_graph_registry_names(
+                &NamesModel(r#"{"package_candidates":["roman","num2words"]}"#),
+                "python",
+                "convert a Roman numeral to an integer"
+            )
+            .unwrap(),
+            vec!["roman", "num2words"]
+        );
+        assert!(
+            infer_graph_registry_names(
+                &NamesModel(r#"{"package_candidates":["https://example.org/source"]}"#),
+                "python",
+                "convert an integer"
+            )
+            .is_err()
+        );
+    }
     #[test]
     fn discovery_selects_reviewed_packages_in_inferred_order() {
         let r = request();
