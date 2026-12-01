@@ -216,6 +216,7 @@ fn walk_source_files(
     summary: &mut AnalysisSummary,
 ) -> Result<(), AnalysisError> {
     if depth > MAX_TRAVERSAL_DEPTH {
+        summary.inventory_truncated = true;
         return Ok(());
     }
 
@@ -690,6 +691,24 @@ fn go_candidates(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reports_depth_limited_inventory_without_hiding_shallow_files() {
+        let root = std::env::temp_dir().join(format!("composer-depth-{}", uuid::Uuid::new_v4()));
+        let mut deep = root.clone();
+        for _ in 0..=MAX_TRAVERSAL_DEPTH {
+            deep.push("nested");
+        }
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(root.join("shallow.rs"), "pub fn shallow() {}").unwrap();
+        fs::write(deep.join("hidden.rs"), "pub fn hidden() {}").unwrap();
+        let result = analyze_repository(&root);
+        fs::remove_dir_all(&root).unwrap();
+        let graph = result.unwrap();
+        assert!(graph.summary.inventory_truncated);
+        assert_eq!(graph.files.len(), 1);
+        assert_eq!(graph.files[0].path, PathBuf::from("shallow.rs"));
+    }
+
     use super::*;
 
     #[test]
