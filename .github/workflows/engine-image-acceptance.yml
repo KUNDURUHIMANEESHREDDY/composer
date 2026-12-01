@@ -7,6 +7,7 @@ on:
       - 'scripts/smoke-composer-engine.sh'
       - 'tests/test_engine_fullstack.py'
       - 'tests/test_engine_real_model.py'
+      - 'tests/test_engine_discovery.py'
       - 'scripts/accept-composer-engine-model.sh'
       - '.github/workflows/engine-image-acceptance.yml'
       - 'apps/**'
@@ -34,3 +35,5 @@ jobs:
             --entrypoint python "$id" /tmp/acceptance.py
       - name: Real-model bounded construction and atomic publication
         run: bash scripts/accept-composer-engine-model.sh composer-engine:acceptance
+      - name: Requirements-driven upstream discovery (metadata only)
+        run: bash scripts/accept-composer-engine-model.sh composer-engine:acceptance discovery

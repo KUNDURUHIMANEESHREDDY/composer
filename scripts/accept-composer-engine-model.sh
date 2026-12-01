@@ -36,9 +36,16 @@ start_server() {
 start_server "$fetch" bridge
 timeout 600 docker exec "$fetch" ollama pull "$model"
 docker rm -f "$fetch" >/dev/null
-# Model and engine share only an isolated loopback network namespace.
-start_server "$serve" none
+# Construction remains offline. The separate read-only registry discovery
+# mode needs outbound metadata access; no source is compiled or executed.
+mode="${2:-construction}"
+case "$mode" in
+  construction) network=none; harness=test_engine_real_model.py ;;
+  discovery) network=bridge; harness=test_engine_discovery.py ;;
+  *) printf 'Invalid acceptance mode\n' >&2; exit 2 ;;
+esac
+start_server "$serve" "$network"
 docker run --rm --pull never --network "container:$serve" \
   --memory 1g --cpus 2 --pids-limit 128 --cap-drop ALL --security-opt no-new-privileges \
-  --mount "type=bind,source=$root/tests/test_engine_real_model.py,target=/tmp/model-acceptance.py,readonly" \
+  --mount "type=bind,source=$root/tests/$harness,target=/tmp/model-acceptance.py,readonly" \
   --entrypoint python "$engine_id" /tmp/model-acceptance.py
