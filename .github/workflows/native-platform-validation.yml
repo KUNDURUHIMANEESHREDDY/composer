@@ -120,7 +120,8 @@ jobs:
           node test/entry.test.js
           node --test --test-reporter=tap test/flock.test.js | tee flock-results.txt
           grep -E '^# fail 0$' flock-results.txt
-          grep -E '^# pass 23
+          grep -E '^# pass 23$' flock-results.txt
+          grep -E '^# skipped 0$' flock-results.txt
       - name: Require Linux Landlock enforcement
         if: matrix.platform == 'linux'
         shell: bash
@@ -130,25 +131,3 @@ jobs:
           NALR_REQUIRE_LANDLOCK=1 node test/launcher.test.js | tee launcher-results.txt
           grep -F 'launcher.test: probe' launcher-results.txt | grep -E 'full$'
 # Trigger native validation from the authorized Git client.
- flock-results.txt
-          grep -E '^# skipped 0
-      - name: Require Linux Landlock enforcement
-        if: matrix.platform == 'linux'
-        shell: bash
-        working-directory: upstream/native/system
-        run: |
-          set -euo pipefail
-          NALR_REQUIRE_LANDLOCK=1 node test/launcher.test.js | tee launcher-results.txt
-          grep -F 'launcher.test: probe' launcher-results.txt | grep -E 'full$'
-# Trigger native validation from the authorized Git client.
- flock-results.txt
-      - name: Require Linux Landlock enforcement
-        if: matrix.platform == 'linux'
-        shell: bash
-        working-directory: upstream/native/system
-        run: |
-          set -euo pipefail
-          NALR_REQUIRE_LANDLOCK=1 node test/launcher.test.js | tee launcher-results.txt
-          grep -F 'launcher.test: probe' launcher-results.txt | grep -E 'full$'
-# Trigger native validation from the authorized Git client.
-# Explicit TAP reporter retry.
