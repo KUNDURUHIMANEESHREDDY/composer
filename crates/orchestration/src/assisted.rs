@@ -293,6 +293,11 @@ impl CompositionModel for HttpCompositionModel {
         {
             body["format"] = crate::relational::relational_link_schema(input);
         }
+        if matches!(self.provider, ModelProvider::Ollama)
+            && system == crate::registry_polyglot::recovery::RANK_SYSTEM
+        {
+            body["format"] = crate::registry_polyglot::recovery::rank_schema_for(input);
+        }
         if matches!(self.provider, ModelProvider::Ollama) && system == FULLSTACK_TYPED_OPERATION {
             body["format"] = typed_operation_schema(input);
         }

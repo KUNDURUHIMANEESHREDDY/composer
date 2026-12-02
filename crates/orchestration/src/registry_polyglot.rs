@@ -74,6 +74,8 @@ struct RegistryPackage {
     name: String,
     version: String,
     ecosystem: String,
+    #[serde(skip)]
+    description: String,
 }
 
 fn package_name(name: &str) -> bool {
@@ -126,6 +128,16 @@ fn ecosystem(language: &str) -> Option<(&'static str, SourceLanguage)> {
     }
 }
 
+fn registry_description(value: &Value) -> String {
+    value
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(320)
+        .collect()
+}
+
 fn metadata_identity(
     data: &Value,
     registry: &str,
@@ -146,6 +158,7 @@ fn metadata_identity(
             name: name.into(),
             version: version.into(),
             ecosystem: registry.into(),
+            description: String::new(),
         });
     }
     if registry == "cargo" {
@@ -168,6 +181,7 @@ fn metadata_identity(
             name: name.into(),
             version: version.into(),
             ecosystem: registry.into(),
+            description: registry_description(&data["crate"]["description"]),
         });
     }
     let info = if registry == "python" {
@@ -189,6 +203,11 @@ fn metadata_identity(
         name: actual,
         version: version.into(),
         ecosystem: registry.into(),
+        description: registry_description(if registry == "python" {
+            &info["summary"]
+        } else {
+            &info["description"]
+        }),
     })
 }
 
@@ -565,6 +584,7 @@ fn match_stages(
                     name: name.clone(),
                     version: entry.version.clone(),
                     ecosystem: "cpp".into(),
+                    description: String::new(),
                 };
                 observed.push(found.clone());
                 choice = Some((entry, found));
@@ -733,6 +753,7 @@ mod tests {
             name: name.into(),
             version: pin.unwrap_or("9.9.9").into(),
             ecosystem: registry.into(),
+            description: String::new(),
         }))
     }
 
