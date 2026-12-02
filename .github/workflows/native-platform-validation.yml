@@ -1,0 +1,121 @@
+name: Pinned upstream native platform validation
+on:
+  push:
+    branches: [validation/native-platform-20261202]
+    paths:
+      - '.github/workflows/native-platform-validation.yml'
+  workflow_dispatch:
+permissions: {}
+jobs:
+  native:
+    name: Native ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04-arm
+            platform: linux
+            arch: arm64
+          - runner: macos-15-intel
+            platform: darwin
+            arch: x64
+          - runner: macos-15
+            platform: darwin
+            arch: arm64
+    steps:
+      - name: Set up Node with headers
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '26.13.1'
+          package-manager-cache: false
+      - name: Fetch immutable public source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init upstream
+          git -C upstream remote add origin https://github.com/deepseek-ai/deepseek-harness.git
+          git -C upstream -c protocol.file.allow=never fetch --depth 1 origin 841f76d3c51966375ebed9b25512ebce4ac02079
+          git -C upstream checkout --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = 841f76d3c51966375ebed9b25512ebce4ac02079
+          node -e 'if(process.platform !== "${{ matrix.platform }}" || process.arch !== "${{ matrix.arch }}") process.exit(1); console.log(process.platform,process.arch,process.version)'
+          uname -a
+      - name: Install Linux native compiler dependencies
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc musl-tools libc6-dev linux-libc-dev
+      - name: Build native binaries and original test oracle
+        shell: bash
+        working-directory: upstream/native/system
+        run: |
+          set -euo pipefail
+          node scripts/build.ts
+          node scripts/build-test-oracle.mjs
+      - name: Build TypeScript entry with verified upstream compiler
+        shell: bash
+        working-directory: upstream/native/system
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64, hashlib, io, pathlib, re, tarfile, urllib.request
+          lock = pathlib.Path('../../pnpm-lock.yaml').read_text()
+          packages = {
+              'typescript': '6.0.3',
+              '@types/node': '26.4.1',
+              'undici-types': '8.3.0',
+          }
+          for name, version in packages.items():
+              key = name + '@' + version
+              match = re.search(r"(?m)^  ['\"]?" + re.escape(key) + r"['\"]?:\s*\n    resolution: \{integrity: (sha512-[A-Za-z0-9+/=]+)\}", lock)
+              if not match:
+                  raise RuntimeError('missing locked integrity: ' + key)
+              url = 'https://registry.npmjs.org/' + name + '/-/' + name.split('/')[-1] + '-' + version + '.tgz'
+              with urllib.request.urlopen(url, timeout=30) as response:
+                  data = response.read(64 * 1024 * 1024 + 1)
+              if len(data) > 64 * 1024 * 1024 or 'sha512-' + base64.b64encode(hashlib.sha512(data).digest()).decode() != match.group(1):
+                  raise RuntimeError('integrity mismatch: ' + key)
+              out = pathlib.Path('node_modules') / name
+              out.mkdir(parents=True)
+              with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as archive:
+                  seen = set()
+                  for member in archive:
+                      parts = pathlib.PurePosixPath(member.name).parts
+                      if not parts or parts[0] != 'package' or '..' in parts or '\\' in member.name:
+                          raise RuntimeError('unsafe archive path')
+                      if member.isdir():
+                          continue
+                      if not member.isfile() or len(parts) < 2:
+                          raise RuntimeError('unsafe archive member')
+                      target = out.joinpath(*parts[1:])
+                      if target in seen:
+                          raise RuntimeError('duplicate archive member')
+                      seen.add(target)
+                      target.parent.mkdir(parents=True, exist_ok=True)
+                      with target.open('xb') as stream:
+                          stream.write(archive.extractfile(member).read())
+              print('verified', key)
+          PY
+          mkdir -p node_modules/@deepseek-ai
+          ln -s ../../packages/entry node_modules/@deepseek-ai/node-addon-system
+          ln -s ../../packages/${{ matrix.platform }}-${{ matrix.arch }} node_modules/@deepseek-ai/node-addon-system-${{ matrix.platform }}-${{ matrix.arch }}
+          node node_modules/typescript/bin/tsc -b packages/entry
+      - name: Run upstream entry and filesystem lock tests
+        shell: bash
+        working-directory: upstream/native/system
+        run: |
+          set -euo pipefail
+          node test/entry.test.js
+          node --test test/flock.test.js | tee flock-results.txt
+          grep -E '^# fail 0$' flock-results.txt
+          grep -E '^# pass [1-9][0-9]*$' flock-results.txt
+      - name: Require Linux Landlock enforcement
+        if: matrix.platform == 'linux'
+        shell: bash
+        working-directory: upstream/native/system
+        run: |
+          set -euo pipefail
+          NALR_REQUIRE_LANDLOCK=1 node test/launcher.test.js | tee launcher-results.txt
+          grep -F 'launcher.test: probe' launcher-results.txt | grep -E 'full$'
