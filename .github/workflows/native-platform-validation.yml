@@ -29,7 +29,6 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '26.13.1'
-          package-manager-cache: false
       - name: Fetch immutable public source
         shell: bash
         run: |
@@ -80,10 +79,17 @@ jobs:
               out = pathlib.Path('node_modules') / name
               out.mkdir(parents=True)
               with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as archive:
+                  members = archive.getmembers()
+                  roots = {pathlib.PurePosixPath(m.name).parts[0] for m in members if pathlib.PurePosixPath(m.name).parts}
+                  if len(roots) != 1:
+                      raise RuntimeError('unexpected archive roots')
+                  prefix = next(iter(roots))
+                  if not any(m.isfile() and pathlib.PurePosixPath(m.name).parts == (prefix, 'package.json') for m in members):
+                      raise RuntimeError('missing package manifest')
                   seen = set()
-                  for member in archive:
+                  for member in members:
                       parts = pathlib.PurePosixPath(member.name).parts
-                      if not parts or parts[0] != 'package' or '..' in parts or '\\' in member.name:
+                      if not parts or parts[0] != prefix or '..' in parts or '\\' in member.name:
                           raise RuntimeError('unsafe archive path')
                       if member.isdir():
                           continue
@@ -96,6 +102,10 @@ jobs:
                       target.parent.mkdir(parents=True, exist_ok=True)
                       with target.open('xb') as stream:
                           stream.write(archive.extractfile(member).read())
+              import json
+              manifest = json.loads((out / 'package.json').read_text())
+              if manifest.get('name') != name or manifest.get('version') != version:
+                  raise RuntimeError('archive identity mismatch')
               print('verified', key)
           PY
           mkdir -p node_modules/@deepseek-ai
