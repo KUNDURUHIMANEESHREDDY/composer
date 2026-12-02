@@ -151,3 +151,4 @@ jobs:
           NALR_REQUIRE_LANDLOCK=1 node test/launcher.test.js | tee launcher-results.txt
           grep -F 'launcher.test: probe' launcher-results.txt | grep -E 'full$'
 # Trigger native validation from the authorized Git client.
+# Explicit TAP reporter retry.
