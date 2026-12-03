@@ -446,6 +446,10 @@ pub struct ExecutionSummary {
     pub awaiting_binding: usize,
     pub blocked: usize,
     pub superseded: usize,
+    #[serde(default)]
+    pub pending: usize,
+    #[serde(default)]
+    pub budget_exhausted: bool,
     pub engine_executions: usize,
     pub cached_evidence_reuses: usize,
     pub dispatch_complete: bool,

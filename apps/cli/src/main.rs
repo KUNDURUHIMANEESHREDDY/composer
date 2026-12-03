@@ -1482,12 +1482,15 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
                 write_new_file(&output, &bytes)?;
                 let final_run = result.replay.as_ref().unwrap_or(&result.initial);
                 println!(
-                    "Regeneration ledger written to {}: failed={} verification_complete={}",
+                    "Regeneration ledger written to {}: failed={} pending={} budget_exhausted={} verification_complete={}",
                     output.display(),
                     final_run.summary.failed,
+                    final_run.summary.pending,
+                    final_run.summary.budget_exhausted,
                     final_run.summary.verification_complete
                 );
                 if final_run.summary.failed > 0
+                    || final_run.summary.budget_exhausted
                     || (result.initial.summary.failed > 0
                         && !final_run.summary.verification_complete)
                 {
@@ -1516,21 +1519,23 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             }
             write_new_file(&output, &bytes)?;
             println!(
-                "Architecture execution ledger written to {}\nexecuted={} verified={} failed={} awaiting_binding={} blocked={} engine_executions={} evidence_reuses={} dispatch_complete={} verification_complete={} auto_repair={}",
+                "Architecture execution ledger written to {}\nexecuted={} verified={} failed={} awaiting_binding={} blocked={} pending={} budget_exhausted={} engine_executions={} evidence_reuses={} dispatch_complete={} verification_complete={} auto_repair={}",
                 output.display(),
                 outcome.summary.executed,
                 outcome.summary.verified,
                 outcome.summary.failed,
                 outcome.summary.awaiting_binding,
                 outcome.summary.blocked,
+                outcome.summary.pending,
+                outcome.summary.budget_exhausted,
                 outcome.summary.engine_executions,
                 outcome.summary.cached_evidence_reuses,
                 outcome.summary.dispatch_complete,
                 outcome.summary.verification_complete,
                 outcome.repair.is_some()
             );
-            if outcome.summary.failed > 0 {
-                return Err("architecture execution failed; inspect execution ledger".into());
+            if outcome.summary.failed > 0 || outcome.summary.budget_exhausted {
+                return Err("architecture execution failed or exhausted its budget; inspect execution ledger".into());
             }
         }
         Command::ExecuteAtomicArchitecture {

@@ -236,6 +236,7 @@ fn execute_architecture_internal(
     let mut engine_executions = 0usize;
     let mut cached_evidence_reuses = 0usize;
     let mut failures = Vec::<FailureObservation>::new();
+    let mut budget_exhausted = false;
     let mut repair_attempts = Vec::new();
 
     loop {
@@ -295,7 +296,9 @@ fn execute_architecture_internal(
             }
 
             if engine_executions >= options.max_engine_executions {
-                return Err(OrchestrationError::ExecutionLimitExceeded);
+                budget_exhausted = true;
+                records[index].status = DecisionExecutionStatus::Pending;
+                continue;
             }
             engine_executions += 1;
 
@@ -424,7 +427,12 @@ fn execute_architecture_internal(
         None
     };
 
-    let summary = summarize(&records, engine_executions, cached_evidence_reuses);
+    let summary = summarize(
+        &records,
+        engine_executions,
+        cached_evidence_reuses,
+        budget_exhausted,
+    );
     Ok(ExecutionOutcome {
         schema_version: EXECUTION_SCHEMA_VERSION,
         source_plan_revision: plan.revision,
@@ -509,6 +517,10 @@ pub fn execute_architecture_with_regeneration(
         initial, advisory: None, replay: None,
         limitation: "One revision, up to four reviewed verifier replacements; publication is per engine, not application-wide atomic.".into(),
     };
+    if outcome.initial.summary.budget_exhausted {
+        outcome.limitation = "Replay refused: initial execution budget exhausted.".into();
+        return Ok(outcome);
+    }
     if outcome.initial.summary.failed == 0 {
         return Ok(outcome);
     }
@@ -860,6 +872,9 @@ pub fn execute_atomic_architecture_with_pipeline(
         let mut budget = options.clone();
         budget.auto_repair = false;
         let execution = execute_architecture(plan, &remapped, &budget)?;
+        if execution.summary.budget_exhausted {
+            return Err(OrchestrationError::ExecutionLimitExceeded);
+        }
         let mut result = AtomicArchitectureResult {
             published: false,
             output_root: final_root.clone(),
@@ -4805,6 +4820,7 @@ fn summarize(
     records: &[DecisionExecutionRecord],
     engine_executions: usize,
     cached_evidence_reuses: usize,
+    budget_exhausted: bool,
 ) -> ExecutionSummary {
     let count = |status| {
         records
@@ -4838,6 +4854,8 @@ fn summarize(
         awaiting_binding,
         blocked,
         superseded,
+        pending,
+        budget_exhausted,
         engine_executions,
         cached_evidence_reuses,
         dispatch_complete,
@@ -5191,6 +5209,45 @@ mod tests {
         assert_eq!(second_record.status, DecisionExecutionStatus::Executed);
         assert!(second_record.reused_evidence);
 
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn budget_exhaustion_retains_real_evidence_and_pending_decisions() {
+        let root = std::env::temp_dir().join(format!(
+            "composer-orchestration-budget-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let first_root = root.join("first");
+        let second_root = root.join("second");
+        fs::create_dir_all(&first_root).unwrap();
+        fs::create_dir_all(&second_root).unwrap();
+        fs::write(first_root.join("main.py"), "def value():\n    return 1\n").unwrap();
+        fs::write(second_root.join("main.py"), "def value():\n    return 2\n").unwrap();
+        let plan = compile_architecture("build a local task app").unwrap();
+        let rules = vec![
+            analyze_rule("product-contract-boundary", first_root),
+            analyze_rule("architecture-boundaries-boundary", second_root),
+        ];
+        let outcome = execute_architecture(
+            &plan,
+            &manifest(rules),
+            &SchedulerOptions {
+                max_engine_executions: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(outcome.summary.engine_executions, 1);
+        assert_eq!(outcome.summary.executed, 1);
+        assert_eq!(outcome.evidence.len(), 1);
+        assert!(outcome.summary.budget_exhausted);
+        assert!(outcome.summary.pending > 0);
+        assert!(!outcome.summary.dispatch_complete);
+        assert!(!outcome.summary.verification_complete);
+        assert_eq!(outcome.summary.failed, 0);
+        assert!(outcome.repair.is_none());
         let _ = fs::remove_dir_all(root);
     }
 
