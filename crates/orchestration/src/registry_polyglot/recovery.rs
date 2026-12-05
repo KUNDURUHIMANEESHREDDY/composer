@@ -481,6 +481,95 @@ fn public_candidates(stage: &PlanStage) -> Result<Vec<Candidate>, String> {
 
 pub(super) type RetainedPublicCandidates = BTreeMap<String, Vec<Candidate>>;
 
+// Recognize a deliberately bounded declaration grammar, not arbitrary
+// natural language: an explicit order marker followed by language-led
+// clauses separated by sentences or semicolons in a plain-text requirement. Preserve the
+// actual requirement text (including qualifications) rather than a model
+// paraphrase. Unsupported prose continues through advisory model planning.
+fn explicit_ordered_stages(requirement: &str) -> Result<Option<Vec<PlanStage>>, String> {
+    let lower = requirement.to_ascii_lowercase();
+    let Some(start) = ["in this order:", "in order:"]
+        .iter()
+        .filter_map(|marker| lower.find(marker).map(|i| i + marker.len()))
+        .min()
+    else {
+        return Ok(None);
+    };
+    let text = requirement[start..].trim();
+    let split_language = |clause: &str| {
+        ["Python", "JavaScript", "Go", "Rust", "C++", "C"]
+            .into_iter()
+            .find(|language| {
+                clause
+                    .strip_prefix(language)
+                    .is_some_and(|rest| rest.starts_with(char::is_whitespace))
+            })
+            .map(|language| match language {
+                "Python" => "python",
+                "JavaScript" => "javascript",
+                "Go" => "go",
+                "Rust" => "rust",
+                "C++" => "cpp",
+                _ => "c",
+            })
+    };
+    if split_language(text).is_none() {
+        return Ok(None);
+    }
+    let mut starts = vec![0];
+    for (index, ch) in text.char_indices() {
+        if !matches!(ch, '.' | ';') {
+            continue;
+        }
+        let tail = &text[index + ch.len_utf8()..];
+        if ch == '.' && !tail.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let next = tail.trim_start();
+        if split_language(next).is_some() {
+            let offset = text.len() - next.len();
+            if starts.last() != Some(&offset) {
+                starts.push(offset);
+            }
+        }
+    }
+    if starts.len() < 2 {
+        return Ok(None);
+    }
+    if starts.len() > 5 {
+        return Err("explicit ordered pipeline exceeds five supported stages".into());
+    }
+    let mut stages = Vec::new();
+    let mut families = BTreeSet::new();
+    for (index, start) in starts.iter().copied().enumerate() {
+        let end = starts.get(index + 1).copied().unwrap_or(text.len());
+        let clause = text[start..end].trim().trim_end_matches(['.', ';']).trim();
+        let language = split_language(clause).ok_or("invalid language-led stage")?;
+        let purpose = clause
+            .split_once(char::is_whitespace)
+            .map(|(_, rest)| rest.trim())
+            .ok_or("missing explicit stage operation")?;
+        if !clean(purpose, 512) {
+            return Err("explicit stage operation must be nonempty and at most 512 bytes".into());
+        }
+        families.insert(
+            ecosystem(language)
+                .ok_or("unsupported explicit language")?
+                .0,
+        );
+        stages.push(PlanStage {
+            name: format!("s{}", index + 1),
+            language: language.into(),
+            purpose: purpose.into(),
+            search_terms: Vec::new(),
+        });
+    }
+    if families.len() < 2 {
+        return Err("explicit ordered pipeline requires distinct runtime families".into());
+    }
+    Ok(Some(stages))
+}
+
 fn recover_with(
     model: &dyn CompositionModel,
     requirement: &str,
@@ -500,21 +589,29 @@ fn recover_with(
     let completed =
         std::cell::RefCell::new(Vec::<(usize, PlanStage, Vec<Candidate>, Vec<String>)>::new());
 
-    let plan = retry_json::<Plan, _>(
-        model,
-        PLAN_SYSTEM,
-        json!({"requirement":requirement,"failure_class":if previous.starts_with("model proposal rejected"){"invalid open proposal"}else{"open registry candidate exhaustion"}}),
-        |raw| {
-            let stages = validate_plan(raw)?;
-            discovery_attempts.set(discovery_attempts.get() + 1);
-            stages
+    let grounded = explicit_ordered_stages(requirement)?;
+    let grounded_mode = grounded.is_some();
+    let queries = std::cell::RefCell::new(BTreeMap::<String, Vec<Vec<String>>>::new());
+    let discover = |stages: Vec<PlanStage>| {
+        discovery_attempts.set(discovery_attempts.get() + 1);
+        stages
                 .into_iter()
                 .enumerate()
-                .map(|(index, stage)| {
+                .map(|(index, mut stage)| {
                     if let Some((_, previous, names, selected)) = completed.borrow().iter().find(|(i, p, _, _)| {
                         *i == index && p.name == stage.name && p.language == stage.language && p.purpose == stage.purpose
                     }) {
                         return Ok((previous.clone(), names.clone(), selected.clone()));
+                    }
+                    if grounded_mode {
+                        let mut history = queries.borrow_mut();
+                        let previous = history.entry(stage.name.clone()).or_default();
+                        let terms = stage_search_terms(model, &stage.language, &stage.purpose, &[], previous)?;
+                        if previous.contains(&terms) {
+                            return Err(format!("Repeated grounded search terms for {}", stage.name));
+                        }
+                        previous.push(terms.clone());
+                        stage.search_terms = terms;
                     }
                     let names = search(&stage).map_err(|_| {
                         format!("Public search failed for stage {}; use different precise package keywords and preserve the required languages and order", stage.name)
@@ -532,13 +629,31 @@ fn recover_with(
                     Ok((stage, names, selected))
                 })
                 .collect::<Result<Vec<_>, String>>()
-        },
-    )?;
+    };
+    let plan = if let Some(stages) = grounded {
+        // The original ordered clauses are authoritative. Retry only the
+        // stage-local search, without regenerating already successful stages.
+        let mut result = Err("grounded discovery exhausted".into());
+        for _ in 0..3 {
+            result = discover(stages.clone());
+            if result.is_ok() {
+                break;
+            }
+        }
+        result?
+    } else {
+        retry_json::<Plan, _>(
+            model,
+            PLAN_SYSTEM,
+            json!({"requirement":requirement,"failure_class":if previous.starts_with("model proposal rejected"){"invalid open proposal"}else{"open registry candidate exhaustion"}}),
+            |raw| discover(validate_plan(raw)?),
+        )?
+    };
     let mut stages = Vec::new();
     let mut evidence = Vec::new();
     let mut retained = RetainedPublicCandidates::new();
     for (p, names, selected) in plan {
-        evidence.push(json!({"stage":p.name,"language":p.language,"search_terms":p.search_terms,"public_candidates":names.iter().map(|c| &c.name).collect::<Vec<_>>(),"ranked_names":selected,"review_inventory_exposed":false,"discovery_attempts":discovery_attempts.get()}));
+        evidence.push(json!({"stage":p.name,"language":p.language,"search_terms":p.search_terms,"public_candidates":names.iter().map(|c| &c.name).collect::<Vec<_>>(),"ranked_names":selected,"review_inventory_exposed":false,"requirement_clause_grounded":grounded_mode,"discovery_attempts":discovery_attempts.get()}));
         retained.insert(p.name.clone(), names);
         stages.push(Stage {
             name: p.name,
@@ -560,6 +675,35 @@ pub(crate) fn stage_search_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["search_terms"],"properties":{"search_terms":{"type":"array","minItems":1,"maxItems":3,"uniqueItems":true,"items":{"type":"string","maxLength":80}}}})
 }
 
+fn stage_search_terms(
+    model: &dyn CompositionModel,
+    language: &str,
+    purpose: &str,
+    attempted: &[String],
+    previous_queries: &[Vec<String>],
+) -> Result<Vec<String>, String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Terms {
+        search_terms: Vec<String>,
+    }
+    retry_json::<Terms, _>(
+        model,
+        STAGE_SEARCH_SYSTEM,
+        json!({"language":language,"purpose":purpose,"exhausted_public_names":attempted,"previous_search_terms":previous_queries}),
+        |terms| {
+            if !(1..=3).contains(&terms.search_terms.len())
+                || terms.search_terms.iter().collect::<BTreeSet<_>>().len()
+                    != terms.search_terms.len()
+                || terms.search_terms.iter().any(|term| !package_name(term))
+            {
+                return Err("invalid bounded stage search keywords".into());
+            }
+            Ok(terms.search_terms)
+        },
+    )
+}
+
 pub(super) fn recover_admission_stage(
     model: &dyn CompositionModel,
     stage: &Stage,
@@ -576,11 +720,6 @@ fn recover_admission_stage_with(
     retained_public: &[Candidate],
     search: impl Fn(&PlanStage) -> Result<Vec<Candidate>, String>,
 ) -> Result<Option<Vec<String>>, String> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Terms {
-        search_terms: Vec<String>,
-    }
     // Reconsider observed candidates from the same stage before spending
     // another public search. Neither the pool nor ranking conveys approval.
     let remaining = retained_public
@@ -598,20 +737,12 @@ fn recover_admission_stage_with(
     // ranking abstention or metadata error still fails closed.
     let mut previous_queries = Vec::<Vec<String>>::new();
     for _ in 0..3 {
-        let terms = retry_json::<Terms, _>(
+        let terms = stage_search_terms(
             model,
-            STAGE_SEARCH_SYSTEM,
-            json!({"language":stage.language,"purpose":stage.purpose,"exhausted_public_names":attempted,"previous_search_terms":previous_queries}),
-            |terms| {
-                if !(1..=3).contains(&terms.search_terms.len())
-                    || terms.search_terms.iter().collect::<BTreeSet<_>>().len()
-                        != terms.search_terms.len()
-                    || terms.search_terms.iter().any(|term| !package_name(term))
-                {
-                    return Err("invalid bounded stage search keywords".into());
-                }
-                Ok(terms.search_terms)
-            },
+            &stage.language,
+            &stage.purpose,
+            attempted,
+            &previous_queries,
         )?;
         if previous_queries.contains(&terms) {
             continue;
@@ -679,6 +810,115 @@ mod tests {
             Ok(json!({"candidate_ids":ids}).to_string())
         }
     }
+    #[test]
+    fn explicit_ordered_stage_planning_uses_source_clause_not_another_stages_operation() {
+        struct MisgroundedPlan;
+        impl CompositionModel for MisgroundedPlan {
+            fn complete(&self, system: &str, input: &Value) -> Result<String, String> {
+                let input = &input["input"];
+                assert!(input.get("inventory").is_none());
+                assert!(input.get("pipeline_cases").is_none());
+                if system == PLAN_SYSTEM {
+                    return Ok(json!({"stages":[
+                        {"name":"compress","language":"python","purpose":"compress records","search_terms":["compression"]},
+                        {"name":"compress_again","language":"javascript","purpose":"compress records","search_terms":["compression"]}
+                    ],"uncertainties":[]}).to_string());
+                }
+                if system == STAGE_SEARCH_SYSTEM {
+                    let keyword = match input["purpose"].as_str().unwrap_or_default() {
+                        "compresses the record" => "compression",
+                        "validates its checksum" => "checksum",
+                        _ => {
+                            return Err(
+                                "stage search did not receive the original operation".into()
+                            );
+                        }
+                    };
+                    return Ok(json!({"search_terms":[keyword]}).to_string());
+                }
+                assert_eq!(system, RANK_SYSTEM);
+                let table = input["public_candidates"].as_array().unwrap();
+                assert_eq!(table.len(), 1);
+                Ok(json!({"candidate_ids":["p0"]}).to_string())
+            }
+        }
+        let (stages, _, _) = recover_with(
+            &MisgroundedPlan,
+            "Build a record pipeline in this order: Python compresses the record. JavaScript validates its checksum.",
+            "model proposal rejected",
+            |stage| match (stage.language.as_str(), stage.purpose.as_str(), stage.search_terms.as_slice()) {
+                ("python", "compresses the record", [keyword]) if keyword == "compression" =>
+                    Ok(vec!["record-compressor".into()]),
+                ("javascript", "validates its checksum", [keyword]) if keyword == "checksum" =>
+                    Ok(vec!["checksum-validator".into()]),
+                _ => Err("search stage is not grounded in its source clause".into()),
+            },
+        ).unwrap();
+        assert_eq!(stages[0].package_candidates, ["record-compressor"]);
+        assert_eq!(stages[1].package_candidates, ["checksum-validator"]);
+        assert_eq!(stages[1].purpose, "validates its checksum");
+    }
+
+    #[test]
+    fn grounded_five_language_discovery_preserves_order_and_literal_qualifiers() {
+        struct StageLocal;
+        impl CompositionModel for StageLocal {
+            fn complete(&self, system: &str, input: &Value) -> Result<String, String> {
+                let input = &input["input"];
+                assert!(input.get("inventory").is_none());
+                assert!(input.get("pipeline_cases").is_none());
+                match system {
+                    STAGE_SEARCH_SYSTEM => {
+                        let keyword = match input["language"].as_str().unwrap() {
+                            "python" => "decimal",
+                            "javascript" => "validator",
+                            "go" => "timestamp",
+                            "rust" => "digest",
+                            "cpp" => "checksum",
+                            _ => panic!("unexpected stage language"),
+                        };
+                        Ok(json!({"search_terms":[keyword]}).to_string())
+                    }
+                    RANK_SYSTEM => Ok(json!({"candidate_ids":["p0"]}).to_string()),
+                    _ => Err("explicit ordered clauses must not use a global model plan".into()),
+                }
+            }
+        }
+        let (stages, evidence, _) = recover_with(
+            &StageLocal,
+            "Build a record pipeline in order: Python normalizes decimals such as 1.25; JavaScript validates records. Go formats timestamps; Rust computes a digest. C++ checks the checksum.",
+            "model proposal rejected",
+            |stage| {
+                let name = match (stage.language.as_str(), stage.purpose.as_str()) {
+                    ("python", "normalizes decimals such as 1.25") => "decimal-tool",
+                    ("javascript", "validates records") => "record-validator",
+                    ("go", "formats timestamps") => "github.com/example/timestamp",
+                    ("rust", "computes a digest") => "digest-tool",
+                    ("cpp", "checks the checksum") => "checksum-tool",
+                    _ => return Err("source clause changed or order was lost".into()),
+                };
+                Ok(vec![name.into()])
+            },
+        ).unwrap();
+        assert_eq!(
+            stages
+                .iter()
+                .map(|s| s.language.as_str())
+                .collect::<Vec<_>>(),
+            ["python", "javascript", "go", "rust", "cpp"]
+        );
+        assert_eq!(stages[0].purpose, "normalizes decimals such as 1.25");
+        assert_eq!(stages[4].purpose, "checks the checksum");
+        assert!(
+            evidence
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["requirement_clause_grounded"] == true
+                    && row["review_inventory_exposed"] == false)
+        );
+    }
+
     #[test]
     fn admission_reconsiders_retained_public_candidates_before_new_search() {
         struct Rank;
