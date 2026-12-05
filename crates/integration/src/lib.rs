@@ -118,8 +118,11 @@ mod manifest_runtime;
 pub use manifest_runtime::provision_verified_manifest;
 mod polyglot_graph;
 pub use git_discovery::{
-    ProcessGitCandidate, ProcessGitDiscovery, discover_npm_process_git,
-    discover_public_process_git, discover_pypi_process_git,
+    DiscoveryRejections, NpmReleaseTagHint, ProcessGitCandidate, ProcessGitDiscovery,
+    discover_npm_process_git, discover_npm_process_git_with_rejections,
+    discover_npm_process_git_with_reviewed_tags, discover_public_process_git,
+    discover_public_process_git_with_rejections, discover_pypi_process_git,
+    discover_pypi_process_git_with_rejections,
 };
 pub use polyglot::{
     compose_verified_graph_with_dependencies, compose_verified_polyglot_graph,

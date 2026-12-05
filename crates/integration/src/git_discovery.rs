@@ -362,6 +362,7 @@ pub struct ProcessProtocolHint {
     pub json_marker: bool,
     pub library_export_marker: bool,
     pub direct_json_process_hint: bool,
+    pub unary_apis: Vec<PublicUnaryApi>,
 }
 fn protocol_hint(language: &str, source: &str) -> ProcessProtocolHint {
     let (stdin, stdout, json, exports) = match language {
@@ -389,6 +390,7 @@ fn protocol_hint(language: &str, source: &str) -> ProcessProtocolHint {
         json_marker: json,
         library_export_marker: exports,
         direct_json_process_hint: stdin && stdout && json,
+        unary_apis: vec![],
     }
 }
 #[cfg(test)]
@@ -437,7 +439,11 @@ impl ProcessGitCandidate {
                 "process source exceeds inspection bound".into(),
             ));
         }
-        Ok(protocol_hint(&self.language, &source))
+        let mut hint = protocol_hint(&self.language, &source);
+        if hint.library_export_marker && !hint.direct_json_process_hint {
+            hint.unary_apis = inspect_unary_source(&self.language, &self.entrypoint, &source);
+        }
+        Ok(hint)
     }
 }
 #[derive(Debug, Serialize)]
@@ -478,24 +484,55 @@ struct RootEntry {
 
 fn valid_process_entry(language: &str, entry: &str) -> bool {
     if language == "Python" {
-        let parts = entry.split('/').collect::<Vec<_>>();
-        return (1..=2).contains(&parts.len())
-            && parts
-                .last()
-                .and_then(|p| p.strip_suffix(".py"))
-                .is_some_and(python_module_name)
-            && parts[..parts.len() - 1]
-                .iter()
-                .all(|p| python_module_name(p));
+        return valid_python_entry(entry);
     }
     process_entrypoints(language).is_ok_and(|names| names.contains(&entry))
 }
-fn python_module_name(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 64
-        && s.as_bytes()[0].is_ascii_alphabetic()
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+#[path = "python_discovery_paths.rs"]
+mod python_discovery_paths;
+use python_discovery_paths::{
+    TreeEntry, candidate_paths_with_rejections, python_module_name, valid_python_entry,
+};
+
+pub type DiscoveryRejections = std::collections::BTreeMap<&'static str, usize>;
+fn reject(counts: &mut DiscoveryRejections, reason: &'static str) {
+    *counts.entry(reason).or_insert(0) += 1;
 }
+
+fn python_tree_paths(
+    base: &str,
+    pin: &str,
+    query: &str,
+    module: Option<&str>,
+    counts: &mut DiscoveryRejections,
+) -> Result<Vec<String>, VerifiedRustError> {
+    #[derive(Deserialize)]
+    struct Inventory {
+        truncated: bool,
+        entries: Vec<TreeEntry>,
+    }
+    // Reuse the pinned tree API; return at most 257 rows so an oversized
+    // inventory is detectable without increasing the transport byte limit.
+    let raw = gh(&[
+        "api",
+        "--hostname",
+        "github.com",
+        &format!("{base}/git/trees/{pin}?recursive=1"),
+        "--jq",
+        "{truncated:.truncated,entries:(.tree[:257]|map([.path,.type,.mode,(.size//0)]))}",
+    ])?;
+    let inventory: Inventory = serde_json::from_str(&raw)?;
+    let (paths, rejections) =
+        candidate_paths_with_rejections(inventory.truncated, &inventory.entries, query, module);
+    for (reason, count) in rejections {
+        *counts.entry(reason).or_insert(0) += count;
+    }
+    if paths.is_empty() {
+        reject(counts, "no_eligible_tree_path");
+    }
+    Ok(paths)
+}
+
 fn process_entrypoints(language: &str) -> Result<&'static [&'static str], VerifiedRustError> {
     match language {
         "Python" => Ok(&["main.py", "cli.py", "app.py"]),
@@ -510,6 +547,22 @@ pub fn discover_public_process_git(
     language: &str,
     limit: usize,
     excluded: &[String],
+) -> Result<ProcessGitDiscovery, VerifiedRustError> {
+    discover_public_process_git_with_rejections(
+        query,
+        language,
+        limit,
+        excluded,
+        &mut DiscoveryRejections::new(),
+    )
+}
+
+pub fn discover_public_process_git_with_rejections(
+    query: &str,
+    language: &str,
+    limit: usize,
+    excluded: &[String],
+    counts: &mut DiscoveryRejections,
 ) -> Result<ProcessGitDiscovery, VerifiedRustError> {
     let names = process_entrypoints(language)?;
     if !valid_query(query) || !(1..=5).contains(&limit) {
@@ -547,15 +600,23 @@ pub fn discover_public_process_git(
         }
         examined += 1;
         let Ok(repo) = GitHubRepository::parse(&hit.html_url) else {
+            reject(counts, "invalid_repository");
             continue;
         };
-        if hit.private
-            || hit.archived
-            || hit.language.as_deref() != Some(language)
-            || hit.size > 1024
-            || excluded.iter().any(|o| o.eq_ignore_ascii_case(&repo.owner))
-            || !seen.insert(repo.clone_url.to_ascii_lowercase())
-        {
+        if hit.private || hit.archived || hit.language.as_deref() != Some(language) {
+            reject(counts, "repository_policy");
+            continue;
+        }
+        if hit.size > 1024 {
+            reject(counts, "repository_size");
+            continue;
+        }
+        if excluded.iter().any(|o| o.eq_ignore_ascii_case(&repo.owner)) {
+            reject(counts, "excluded_owner");
+            continue;
+        }
+        if !seen.insert(repo.clone_url.to_ascii_lowercase()) {
+            reject(counts, "duplicate_repository");
             continue;
         }
         let Some(license) = hit.license.map(|l| l.spdx_id).filter(|s| {
@@ -564,6 +625,7 @@ pub fn discover_public_process_git(
                 "MIT" | "Apache-2.0" | "BSD-2-Clause" | "BSD-3-Clause" | "ISC"
             )
         }) else {
+            reject(counts, "license_not_allowed_or_missing");
             continue;
         };
         let base = format!("repos/{}/{}", repo.owner, repo.name);
@@ -598,6 +660,7 @@ pub fn discover_public_process_git(
                         "license" | "license.md" | "license.txt" | "license-mit" | "copying"
                     )
             }) {
+                reject(counts, "license_file_missing");
                 return Ok(vec![]);
             }
             let description = hit
@@ -608,30 +671,69 @@ pub fn discover_public_process_git(
                 .filter(|c| !c.is_control())
                 .take(240)
                 .collect::<String>();
-            Ok(names
-                .iter()
-                .filter(|name| {
-                    entries.iter().any(|e| {
-                        e.name == **name && e.kind == "file" && e.size > 0 && e.size <= 128 * 1024
+            let paths = if language == "Python" {
+                python_tree_paths(&base, pin, query, None, counts)?
+            } else {
+                names
+                    .iter()
+                    .filter(|name| {
+                        entries.iter().any(|e| {
+                            e.name == **name
+                                && e.kind == "file"
+                                && e.size > 0
+                                && e.size <= 128 * 1024
+                        })
                     })
-                })
-                .map(|name| ProcessGitCandidate {
+                    .map(|name| (*name).to_owned())
+                    .collect()
+            };
+            if paths.is_empty() {
+                reject(counts, "no_candidate_path");
+            }
+            let mut found = Vec::new();
+            for path in paths {
+                let candidate = ProcessGitCandidate {
                     repository: repo.clone_url.clone(),
                     commit: pin.into(),
                     language: language.into(),
-                    entrypoint: (*name).into(),
+                    entrypoint: path,
                     description: description.clone(),
                     declared_license: license.clone(),
-                })
-                .collect())
+                };
+                // In Python, do not spend the result budget on a file with
+                // no callable/protocol marker. This is only advisory.
+                if language != "Python"
+                    || candidate.inspect_protocol().is_ok_and(|h| {
+                        h.direct_json_process_hint
+                            || (h.library_export_marker && !h.stdin_marker && !h.stdout_marker)
+                    })
+                {
+                    found.push(candidate);
+                    if found.len() >= limit {
+                        break;
+                    }
+                } else {
+                    reject(counts, "protocol_not_eligible_or_unavailable");
+                }
+            }
+            Ok(found)
         })();
         match result {
             Ok(mut found) => {
                 candidates.append(&mut found);
                 candidates.truncate(limit);
             }
-            Err(_) => failures += 1,
+            Err(_) => {
+                failures += 1;
+                reject(counts, "repository_inspection_failed");
+            }
         }
+    }
+    if page.incomplete_results {
+        reject(counts, "search_incomplete");
+    }
+    if examined == 0 {
+        reject(counts, "no_repository_results");
     }
     ensure_conclusive_empty(candidates.is_empty(), page.incomplete_results, failures, 0)?;
     Ok(ProcessGitDiscovery {
@@ -694,10 +796,58 @@ fn registry_repo(s: &str) -> Option<GitHubRepository> {
     };
     GitHubRepository::parse(s).ok()
 }
+#[path = "npm_release_identity.rs"]
+mod npm_release_identity;
+
 pub fn discover_npm_process_git(
     query: &str,
     limit: usize,
     excluded: &[String],
+) -> Result<Vec<ProcessGitCandidate>, VerifiedRustError> {
+    discover_npm_process_git_with_rejections(
+        query,
+        limit,
+        excluded,
+        &mut DiscoveryRejections::new(),
+    )
+}
+
+pub fn discover_npm_process_git_with_rejections(
+    query: &str,
+    limit: usize,
+    excluded: &[String],
+    counts: &mut DiscoveryRejections,
+) -> Result<Vec<ProcessGitCandidate>, VerifiedRustError> {
+    discover_npm_process_git_with_reviewed_tags(
+        query,
+        limit,
+        excluded,
+        counts,
+        &|_, _| false,
+        &mut Vec::new(),
+    )
+}
+
+/// A matching tag is review evidence only, not registry artifact provenance.
+#[derive(Debug, Clone, Serialize)]
+pub struct NpmReleaseTagHint {
+    pub repository: String,
+    pub package: String,
+    pub version: String,
+    pub registry_commit: String,
+    pub tag_commit: String,
+    pub entrypoint: String,
+    pub declared_license: String,
+    pub execution_authorized: bool,
+}
+
+pub fn discover_npm_process_git_with_reviewed_tags(
+    query: &str,
+    limit: usize,
+    excluded: &[String],
+    counts: &mut DiscoveryRejections,
+    independently_reviewed: &dyn Fn(&str, &str) -> bool,
+    tag_hints: &mut Vec<NpmReleaseTagHint>,
 ) -> Result<Vec<ProcessGitCandidate>, VerifiedRustError> {
     if !valid_query(query) || !(1..=5).contains(&limit) {
         return Err(VerifiedRustError::Unsafe(
@@ -794,6 +944,117 @@ pub fn discover_npm_process_git(
         if license_info["license"]["spdx_id"] != license {
             continue;
         }
+        // Registry gitHead is a hint; do not present a mismatched source manifest
+        // as the exact published release. This does not prove tarball equivalence.
+        let Some(manifest) = gh(&[
+            "api",
+            "--hostname",
+            "github.com",
+            "-H",
+            "Accept: application/vnd.github.raw+json",
+            &format!("{base}/contents/package.json?ref={pin}"),
+        ])
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok()) else {
+            reject(counts, "pinned_manifest_unavailable");
+            continue;
+        };
+        let manifest_matches = |manifest: &serde_json::Value| {
+            !manifest.get("main").is_some_and(|v| !v.is_string())
+                && npm_release_identity::matches_release(
+                    name,
+                    version,
+                    entry,
+                    manifest["name"].as_str(),
+                    manifest["version"].as_str(),
+                    manifest["main"].as_str(),
+                )
+        };
+        let mut chosen_pin = pin.to_owned();
+        let mut recovered = false;
+        if !manifest_matches(&manifest) {
+            reject(counts, "pinned_manifest_identity_mismatch");
+            // Bound recovery to the two conventional exact release tags.
+            // Never substitute HEAD or infer a revision from a description.
+            let pins = [format!("v{version}"), version.to_owned()]
+                .iter()
+                .filter_map(|tag| {
+                    gh(&[
+                        "api",
+                        "--hostname",
+                        "github.com",
+                        &format!("{base}/commits/{tag}"),
+                        "--jq",
+                        ".sha",
+                    ])
+                    .ok()
+                })
+                .map(|raw| raw.trim().to_owned())
+                .collect::<Vec<_>>();
+            let Some(tag_pin) = npm_release_identity::unique_release_tag(&pins)
+                .filter(|p| !p.eq_ignore_ascii_case(pin))
+            else {
+                reject(counts, "release_tag_missing_or_ambiguous");
+                continue;
+            };
+            let Some(tag_manifest) = gh(&[
+                "api",
+                "--hostname",
+                "github.com",
+                "-H",
+                "Accept: application/vnd.github.raw+json",
+                &format!("{base}/contents/package.json?ref={tag_pin}"),
+            ])
+            .ok()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok()) else {
+                reject(counts, "release_tag_manifest_unavailable");
+                continue;
+            };
+            if !manifest_matches(&tag_manifest) {
+                reject(counts, "release_tag_manifest_mismatch");
+                continue;
+            }
+            let tag_license = gh(&[
+                "api",
+                "--hostname",
+                "github.com",
+                &format!("{base}/license?ref={tag_pin}"),
+                "--jq",
+                ".license.spdx_id",
+            ])
+            .ok();
+            if tag_license.as_deref().map(str::trim) != Some(license) {
+                reject(counts, "release_tag_license_mismatch");
+                continue;
+            }
+            // Review evidence is explicitly non-authorizing, even for a matching tag.
+            // Keep at most 16 distinct hints per caller's discovery slot.
+            if tag_hints.len() < 16
+                && !tag_hints.iter().any(|h| {
+                    h.repository.eq_ignore_ascii_case(&canonical.clone_url)
+                        && h.tag_commit == tag_pin
+                        && h.package == name
+                        && h.version == version
+                })
+            {
+                tag_hints.push(NpmReleaseTagHint {
+                    repository: canonical.clone_url.clone(),
+                    package: name.into(),
+                    version: version.into(),
+                    registry_commit: pin.into(),
+                    tag_commit: tag_pin.clone(),
+                    entrypoint: entry.into(),
+                    declared_license: license.into(),
+                    execution_authorized: false,
+                });
+            }
+            if !independently_reviewed(&canonical.clone_url, &tag_pin) {
+                reject(counts, "release_tag_requires_independent_review");
+                continue;
+            }
+            chosen_pin = tag_pin;
+            recovered = true;
+        }
         let description = meta["description"]
             .as_str()
             .unwrap_or("")
@@ -803,10 +1064,16 @@ pub fn discover_npm_process_git(
             .collect::<String>();
         let candidate = ProcessGitCandidate {
             repository: canonical.clone_url,
-            commit: pin.into(),
+            commit: chosen_pin,
             language: "JavaScript".into(),
             entrypoint: entry.into(),
-            description: format!("npm {name}@{version}: {description}"),
+            description: if recovered {
+                format!(
+                    "npm {name}@{version} (independently reviewed release-tag source; artifact equivalence unverified): {description}"
+                )
+            } else {
+                format!("npm {name}@{version}: {description}")
+            },
             declared_license: license.into(),
         };
         if candidate
@@ -841,6 +1108,20 @@ pub fn discover_pypi_process_git(
     limit: usize,
     excluded: &[String],
 ) -> Result<Vec<ProcessGitCandidate>, VerifiedRustError> {
+    discover_pypi_process_git_with_rejections(
+        query,
+        limit,
+        excluded,
+        &mut DiscoveryRejections::new(),
+    )
+}
+
+pub fn discover_pypi_process_git_with_rejections(
+    query: &str,
+    limit: usize,
+    excluded: &[String],
+    counts: &mut DiscoveryRejections,
+) -> Result<Vec<ProcessGitCandidate>, VerifiedRustError> {
     if !valid_query(query) || !(1..=5).contains(&limit) {
         return Err(VerifiedRustError::Unsafe("invalid PyPI query".into()));
     }
@@ -852,6 +1133,7 @@ pub fn discover_pypi_process_git(
     let mut out = vec![];
     for name in names {
         if !npm_name(&name) || name.contains('/') {
+            reject(counts, "invalid_package_name");
             continue;
         }
         let exe = if cfg!(windows) { "curl.exe" } else { "curl" };
@@ -868,22 +1150,28 @@ pub fn discover_pypi_process_git(
             &format!("https://pypi.org/pypi/{name}/json"),
         ]);
         let Ok(raw) = bounded_command(&mut cmd, "public PyPI metadata") else {
+            reject(counts, "registry_metadata_unavailable");
             continue;
         };
         let Ok(meta) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            reject(counts, "registry_metadata_invalid");
             continue;
         };
         let info = &meta["info"];
         let Some(version) = info["version"].as_str().filter(|v| npm_version(v)) else {
+            reject(counts, "release_version_invalid");
             continue;
         };
         let Some(project) = info["name"].as_str() else {
+            reject(counts, "package_identity_missing");
             continue;
         };
         if project.to_ascii_lowercase().replace('_', "-") != name {
+            reject(counts, "package_identity_mismatch");
             continue;
         }
         let Some(urls) = info["project_urls"].as_object() else {
+            reject(counts, "repository_link_missing");
             continue;
         };
         let repo = urls
@@ -896,8 +1184,12 @@ pub fn discover_pypi_process_git(
             })
             .filter_map(|(_, v)| v.as_str().and_then(registry_repo))
             .next();
-        let Some(repo) = repo else { continue };
+        let Some(repo) = repo else {
+            reject(counts, "repository_link_missing");
+            continue;
+        };
         if excluded.iter().any(|o| o.eq_ignore_ascii_case(&repo.owner)) {
+            reject(counts, "excluded_owner");
             continue;
         }
         let base = format!("repos/{}/{}", repo.owner, repo.name);
@@ -905,12 +1197,15 @@ pub fn discover_pypi_process_git(
             .ok()
             .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         else {
+            reject(counts, "repository_metadata_unavailable");
             continue;
         };
-        if repo_info["private"] != false
-            || repo_info["archived"] != false
-            || repo_info["size"].as_u64().is_none_or(|s| s > 1024)
-        {
+        if repo_info["private"] != false || repo_info["archived"] != false {
+            reject(counts, "repository_policy");
+            continue;
+        }
+        if repo_info["size"].as_u64().is_none_or(|s| s > 1024) {
+            reject(counts, "repository_size");
             continue;
         }
         let Some(pin) = [format!("v{version}"), version.to_string()]
@@ -929,6 +1224,7 @@ pub fn discover_pypi_process_git(
                 .filter(|p| p.len() == 40 && p.bytes().all(|b| b.is_ascii_hexdigit()))
             })
         else {
+            reject(counts, "release_pin_unavailable");
             continue;
         };
         let Some(license) = gh(&[
@@ -947,14 +1243,15 @@ pub fn discover_pypi_process_git(
                 "MIT" | "Apache-2.0" | "BSD-2-Clause" | "BSD-3-Clause" | "ISC"
             )
         }) else {
+            reject(counts, "license_not_allowed_or_missing");
             continue;
         };
         let module = name.trim_start_matches("python-").replace('-', "_");
         if !python_module_name(&module) {
+            reject(counts, "invalid_module_name");
             continue;
         }
-        let mut paths = vec![format!("{module}.py"), format!("{module}/{module}.py")];
-        paths.extend(process_entrypoints("Python")?.iter().map(|s| s.to_string()));
+        let paths = python_tree_paths(&base, &pin, query, Some(&module), counts)?;
         for entry in paths {
             let description = info["summary"]
                 .as_str()
@@ -976,6 +1273,8 @@ pub fn discover_pypi_process_git(
                 .is_ok_and(|h| h.direct_json_process_hint || h.library_export_marker)
             {
                 out.push(candidate);
+            } else {
+                reject(counts, "protocol_not_eligible_or_unavailable");
             }
             if out.len() >= limit {
                 return Ok(out);
@@ -1332,7 +1631,18 @@ fn rust_unary_apis(source: &str) -> Vec<PublicUnaryApi> {
 /// Recheck the exact selected source bytes after acquisition, without executing them.
 pub fn inspect_unary_source(language: &str, path: &str, source: &str) -> Vec<PublicUnaryApi> {
     match language {
-        "Python" => python_unary_apis(path, source),
+        "Python" if source.len() <= 128 * 1024 => python_unary_apis(path, source),
+        "JavaScript" => composer_intelligence::inspect_js_unary_callables(source)
+            .into_iter()
+            .map(|api| PublicUnaryApi {
+                path: path.into(),
+                symbol: api.symbol,
+                input: "unknown".into(),
+                output: api.output.unwrap_or_else(|| "unknown".into()),
+                implementation_terms: vec![api.parameter],
+                documentation: String::new(),
+            })
+            .collect(),
         "Rust" if path == "src/lib.rs" => rust_unary_apis(source),
         _ => vec![],
     }

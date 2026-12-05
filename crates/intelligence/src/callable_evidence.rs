@@ -1,0 +1,234 @@
+//! Read-only evidence for simple exported JavaScript unary callables.
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JsUnaryCallable {
+    pub symbol: String,
+    pub parameter: String,
+    pub output: Option<String>,
+}
+
+pub fn inspect_js_unary_callables(source: &str) -> Vec<JsUnaryCallable> {
+    use tree_sitter::{Node, Parser};
+    if source.len() > 128 * 1024 {
+        return vec![];
+    }
+    let mut parser = Parser::new();
+    if parser
+        .set_language(&crate::SourceLanguage::JavaScript.grammar())
+        .is_err()
+    {
+        return vec![];
+    }
+    let Some(tree) = parser.parse(source, None) else {
+        return vec![];
+    };
+    let root = tree.root_node();
+    if root.has_error() {
+        return vec![];
+    }
+    fn text<'a>(node: Node<'_>, source: &'a str) -> Option<&'a str> {
+        node.utf8_text(source.as_bytes()).ok()
+    }
+    fn ident(s: &str) -> bool {
+        !s.is_empty()
+            && s.len() <= 64
+            && s.as_bytes()[0].is_ascii_alphabetic()
+            && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && !matches!(s, "constructor" | "prototype" | "main")
+    }
+    fn observe(node: Node<'_>, symbol: &str, source: &str) -> Option<JsUnaryCallable> {
+        if !ident(symbol)
+            || !matches!(
+                node.kind(),
+                "function_declaration" | "function_expression" | "arrow_function"
+            )
+        {
+            return None;
+        }
+        let param = if let Some(params) = node.child_by_field_name("parameters") {
+            let mut walk = params.walk();
+            let children = params
+                .named_children(&mut walk)
+                .filter(|n| n.kind() != "comment")
+                .collect::<Vec<_>>();
+            if children.len() != 1 || children[0].kind() != "identifier" {
+                return None;
+            }
+            children[0]
+        } else {
+            let p = node.child_by_field_name("parameter")?;
+            if p.kind() != "identifier" {
+                return None;
+            }
+            p
+        };
+        let parameter = text(param, source)?;
+        if !ident(parameter) {
+            return None;
+        }
+        let body = node.child_by_field_name("body")?;
+        let result = if body.kind() == "statement_block" {
+            let mut walk = body.walk();
+            let stmts = body
+                .named_children(&mut walk)
+                .filter(|n| n.kind() != "comment")
+                .collect::<Vec<_>>();
+            if stmts.len() == 1 && stmts[0].kind() == "return_statement" {
+                stmts[0].named_child(0)
+            } else {
+                None
+            }
+        } else {
+            Some(body)
+        };
+        let output = result
+            .and_then(|n| match n.kind() {
+                "string" => Some("text"),
+                "true" | "false" => Some("boolean"),
+                "unary_expression"
+                    if text(n, source).is_some_and(|s| s.trim_start().starts_with('!')) =>
+                {
+                    Some("boolean")
+                }
+                "number"
+                    if text(n, source).is_some_and(|s| {
+                        s.parse::<i64>()
+                            .is_ok_and(|n| (-9007199254740991..=9007199254740991).contains(&n))
+                    }) =>
+                {
+                    Some("integer")
+                }
+                _ => None,
+            })
+            .map(str::to_owned);
+        Some(JsUnaryCallable {
+            symbol: symbol.into(),
+            parameter: parameter.into(),
+            output,
+        })
+    }
+    let mut cursor = root.walk();
+    let top = root.named_children(&mut cursor).collect::<Vec<_>>();
+    if top.len() > 512 {
+        return vec![];
+    }
+    let mut result = vec![];
+    let mut default_assignments = 0;
+    for node in &top {
+        if node.kind() == "export_statement" {
+            if let Some(declaration) = node.child_by_field_name("declaration") {
+                let name = declaration
+                    .child_by_field_name("name")
+                    .and_then(|n| text(n, source));
+                let symbol = if text(*node, source)
+                    .is_some_and(|s| s.trim_start().starts_with("export default "))
+                {
+                    Some("default")
+                } else {
+                    name
+                };
+                if let Some(api) = symbol.and_then(|s| observe(declaration, s, source)) {
+                    result.push(api);
+                }
+            }
+            continue;
+        }
+        if node.kind() != "expression_statement" {
+            continue;
+        }
+        let Some(assign) = node
+            .named_child(0)
+            .filter(|n| n.kind() == "assignment_expression")
+        else {
+            continue;
+        };
+        let Some(left) = assign
+            .child_by_field_name("left")
+            .and_then(|n| text(n, source))
+        else {
+            continue;
+        };
+        let symbol = if left == "module.exports" {
+            default_assignments += 1;
+            "default"
+        } else if let Some(name) = left
+            .strip_prefix("module.exports.")
+            .or_else(|| left.strip_prefix("exports."))
+        {
+            name
+        } else {
+            continue;
+        };
+        let Some(mut right) = assign.child_by_field_name("right") else {
+            continue;
+        };
+        if right.kind() == "identifier" {
+            let Some(name) = text(right, source) else {
+                continue;
+            };
+            let mut declarations = top.iter().copied().filter(|n| {
+                n.kind() == "function_declaration"
+                    && n.child_by_field_name("name").and_then(|n| text(n, source)) == Some(name)
+            });
+            let Some(declaration) = declarations.next() else {
+                continue;
+            };
+            if declarations.next().is_some() {
+                continue;
+            }
+            right = declaration;
+        }
+        if let Some(api) = observe(right, symbol, source) {
+            result.push(api);
+        }
+    }
+    let mut counts = std::collections::BTreeMap::new();
+    for api in &result {
+        *counts.entry(api.symbol.clone()).or_insert(0usize) += 1;
+    }
+    result.retain(|api| {
+        counts[&api.symbol] == 1 && (api.symbol != "default" || default_assignments <= 1)
+    });
+    if result.len() > 16 {
+        return vec![];
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn observes_exported_unary_functions_not_comments_or_private_helpers() {
+        let src = r#"
+            // module.exports = function(fake) { return true; };
+            function helper(a) { return a; }
+            function normalize(text) { return "ok"; }
+            module.exports = normalize;
+        "#;
+        assert_eq!(
+            inspect_js_unary_callables(src),
+            vec![JsUnaryCallable {
+                symbol: "default".into(),
+                parameter: "text".into(),
+                output: Some("text".into())
+            }]
+        );
+        assert!(
+            inspect_js_unary_callables("module.exports = function(a,b) { return a; };").is_empty()
+        );
+        assert_eq!(
+            inspect_js_unary_callables("module.exports = function(n) { return !n; };")[0].output,
+            Some("boolean".into())
+        );
+        assert_eq!(
+            inspect_js_unary_callables(
+                "export function transform(value) { return helper(value); }"
+            )[0]
+            .output,
+            None
+        );
+        assert!(inspect_js_unary_callables("export function malformed( {").is_empty());
+    }
+}

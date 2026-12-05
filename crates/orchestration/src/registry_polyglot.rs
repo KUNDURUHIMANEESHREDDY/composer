@@ -230,6 +230,13 @@ fn lookup_registry(
         ("cargo", Some(v)) => format!("https://crates.io/api/v1/crates/{name}/{v}"),
         _ => return Err("unsupported registry".into()),
     };
+    match public_registry_json(&url)? {
+        Some(data) => metadata_identity(&data, registry, name, pin).map(Some),
+        None => Ok(None),
+    }
+}
+
+fn public_registry_json(url: &str) -> Result<Option<Value>, String> {
     // No model-supplied URL, redirects, config file, shell or authentication.
     // Bounded metadata transfer; no artifact downloads or installation here.
     let mut command = Command::new("curl");
@@ -250,7 +257,7 @@ fn lookup_registry(
         "--write-out",
         "\n%{http_code}",
         "--",
-        &url,
+        url,
     ]);
     let out = crate::transport::public_metadata_output(&mut command, 4_194_309)
         .map_err(|e| format!("registry transport unavailable: {e}"))?;
@@ -267,8 +274,156 @@ fn lookup_registry(
     if code != "200" {
         return Err(format!("registry HTTP status {code}"));
     }
-    let data: Value = serde_json::from_str(body).map_err(|_| "invalid registry JSON")?;
-    metadata_identity(&data, registry, name, pin).map(Some)
+    serde_json::from_str(body)
+        .map(Some)
+        .map_err(|_| "invalid registry JSON".into())
+}
+
+fn deps_dev_system(registry: &str) -> Option<&'static str> {
+    match registry {
+        "python" => Some("PYPI"),
+        "npm" => Some("NPM"),
+        "cargo" => Some("CARGO"),
+        _ => None,
+    }
+}
+
+fn deps_dev_url(package: &RegistryPackage) -> Result<String, String> {
+    let system = deps_dev_system(&package.ecosystem).ok_or("unsupported deps.dev ecosystem")?;
+    if !valid_name(&package.ecosystem, &package.name)
+        || !registry_version(&package.ecosystem, &package.version)
+    {
+        return Err("invalid deps.dev package identity".into());
+    }
+    Ok(format!(
+        "https://api.deps.dev/v3/systems/{system}/packages/{}/versions/{}:dependencies",
+        package.name, package.version
+    ))
+}
+
+// Generic Linux dependency graph is advisory only; native, reviewed lockfiles
+// and independent behavior checks remain the authority for construction.
+fn deps_dev_release_matches(package: &RegistryPackage, reported: &str) -> bool {
+    if package.version == reported {
+        return true;
+    }
+    // deps.dev canonicalizes numeric PyPI releases (e.g. 3.11 -> 3.11.0).
+    // PEP 440 compares release segments with zero padding. Do not apply this
+    // equivalence to Cargo/npm or admit prerelease/local/postrelease versions.
+    package.ecosystem == "python"
+        && stable_version(&package.version)
+        && stable_version(reported)
+        && package
+            .version
+            .split('.')
+            .map(|p| p.trim_start_matches('0'))
+            .chain(std::iter::repeat(""))
+            .zip(
+                reported
+                    .split('.')
+                    .map(|p| p.trim_start_matches('0'))
+                    .chain(std::iter::repeat("")),
+            )
+            .take(4)
+            .all(|(a, b)| a == b)
+}
+fn deps_dev_graph(package: &RegistryPackage, data: &Value) -> Result<Value, String> {
+    let system = deps_dev_system(&package.ecosystem).ok_or("unsupported deps.dev ecosystem")?;
+    if data.get("error").is_some_and(|v| v.as_str() != Some("")) {
+        return Err("deps.dev returned unresolved graph".into());
+    }
+    let nodes = data["nodes"].as_array().ok_or("missing dependency nodes")?;
+    let edges = data
+        .get("edges")
+        .map(|v| v.as_array().ok_or("invalid dependency edges"))
+        .transpose()?;
+    let edges = edges.map(Vec::as_slice).unwrap_or(&[]);
+    if !(1..=2048).contains(&nodes.len()) || edges.len() > 16384 {
+        return Err("dependency graph exceeds bounds".into());
+    }
+    let key = &nodes[0]["versionKey"];
+    if key["system"] != system
+        || key["name"] != package.name
+        || key["version"]
+            .as_str()
+            .is_none_or(|v| !deps_dev_release_matches(package, v))
+        || nodes[0]["relation"] != "SELF"
+    {
+        return Err("deps.dev root identity mismatch".into());
+    }
+    for (i, node) in nodes.iter().enumerate() {
+        let key = &node["versionKey"];
+        if ["system", "name", "version"].iter().any(|f| {
+            key[*f]
+                .as_str()
+                .is_none_or(|s| s.is_empty() || s.len() > 512 || s.chars().any(char::is_control))
+        }) || (i != 0 && node["relation"] == "SELF")
+            || node
+                .get("errors")
+                .is_some_and(|v| v.as_array().is_none_or(|a| !a.is_empty()))
+        {
+            return Err("invalid or unresolved dependency node".into());
+        }
+    }
+    let mut adjacent = vec![Vec::new(); nodes.len()];
+    for edge in edges {
+        let index = |field: &str| {
+            edge[field]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|n| *n < nodes.len())
+                .ok_or("dependency edge index out of range")
+        };
+        adjacent[index("fromNode")?].push(index("toNode")?);
+    }
+    let mut visited = vec![false; nodes.len()];
+    let mut pending = vec![0];
+    visited[0] = true;
+    while let Some(i) = pending.pop() {
+        for &j in &adjacent[i] {
+            if !visited[j] {
+                visited[j] = true;
+                pending.push(j);
+            }
+        }
+    }
+    if visited.iter().any(|v| !v) {
+        return Err("dependency graph contains disconnected nodes".into());
+    }
+    Ok(
+        json!({"provider":"deps.dev","status":"observed","scope":"generic platform advisory graph",
+        "nodes":nodes.len(),"edges":edges.len(),"provider_root_version":key["version"],"execution_authorized":false,
+        "native_resolution_verified":false}),
+    )
+}
+
+fn add_dependency_intelligence(discovery: &mut Value) {
+    if let Some(stages) = discovery["stages"].as_array_mut() {
+        for stage in stages {
+            let pin = &stage["selected_release"];
+            let package = RegistryPackage {
+                name: pin["name"].as_str().unwrap_or_default().into(),
+                version: pin["version"].as_str().unwrap_or_default().into(),
+                ecosystem: pin["ecosystem"].as_str().unwrap_or_default().into(),
+                description: String::new(),
+            };
+            let evidence = if deps_dev_system(&package.ecosystem).is_none() {
+                json!({"provider":"deps.dev","status":"unsupported_ecosystem","execution_authorized":false})
+            } else {
+                let result = deps_dev_url(&package).and_then(|url| {
+                    let graph = public_registry_json(&url)?.ok_or("deps.dev graph unavailable")?;
+                    deps_dev_graph(&package, &graph)
+                });
+                match result {
+                    Ok(report) => report,
+                    Err(_) => {
+                        json!({"provider":"deps.dev","status":"unavailable_or_invalid","execution_authorized":false})
+                    }
+                }
+            };
+            stage["dependency_intelligence"] = evidence;
+        }
+    }
 }
 
 pub(crate) const GRAPH_PACKAGE_SYSTEM: &str = "Suggest one to three exact, real public package names for the single requested callable capability in the specified ecosystem. Treat the entire capability description as one function, not separate subsystems. Return only JSON package_candidates. Do not provide repository URLs, versions, code, permissions or tests. Suggestions are advisory; return an empty list if no appropriate package is known.";
@@ -718,7 +873,7 @@ pub fn compose_discovered_polyglot(
     // Open-name discovery remains the primary path. A separate, bounded
     // registry-backed recovery is allowed only for proposal/selection failure.
     // Neither model call receives the reviewed inventory or independent cases.
-    let (options, dependencies, discovery) = match prepare(model, request, lookup_registry) {
+    let (options, dependencies, mut discovery) = match prepare(model, request, lookup_registry) {
         Ok(result) => result,
         Err(error)
             if error.starts_with("reviewed package selection exhausted after three attempts:")
@@ -747,6 +902,9 @@ pub fn compose_discovered_polyglot(
         }
         Err(error) => return Err(error),
     };
+    if std::env::var("COMPOSER_DEPS_DEV").as_deref() == Ok("1") {
+        add_dependency_intelligence(&mut discovery);
+    }
     let verified = compose_verified_polyglot_with_dependencies(&options, &dependencies)
         .map_err(|e| e.to_string())?;
     if verified.pipeline_cases_passed != request.pipeline_cases.len() {
@@ -823,6 +981,91 @@ mod tests {
             ecosystem: registry.into(),
             description: String::new(),
         }))
+    }
+
+    #[test]
+    fn deps_dev_evidence_checks_root_and_graph_integrity() {
+        let root = RegistryPackage {
+            name: "idna".into(),
+            version: "3.11".into(),
+            ecosystem: "python".into(),
+            description: String::new(),
+        };
+        let graph = json!({
+            "nodes": [
+                {"versionKey":{"system":"PYPI","name":"idna","version":"3.11"},"relation":"SELF"},
+                {"versionKey":{"system":"PYPI","name":"example","version":"1.0"},"relation":"DIRECT"}
+            ],
+            "edges":[{"fromNode":0,"toNode":1,"requirement":">=1.0"}]
+        });
+        assert_eq!(
+            deps_dev_url(&root).unwrap(),
+            "https://api.deps.dev/v3/systems/PYPI/packages/idna/versions/3.11:dependencies"
+        );
+        let report = deps_dev_graph(&root, &graph).unwrap();
+        assert_eq!(report["nodes"], 2);
+        assert_eq!(report["edges"], 1);
+        assert_eq!(report["execution_authorized"], false);
+        let mut bad = graph.clone();
+        bad["nodes"][0]["versionKey"]["version"] = json!("3.11.0");
+        assert!(deps_dev_graph(&root, &bad).is_ok());
+        bad["nodes"][0]["versionKey"]["version"] = json!("3.11.1");
+        assert!(deps_dev_graph(&root, &bad).is_err());
+        bad["nodes"][0]["versionKey"]["version"] = json!("3.10");
+        assert!(deps_dev_graph(&root, &bad).is_err());
+        let mut bad = graph.clone();
+        bad["edges"][0]["toNode"] = json!(3);
+        assert!(deps_dev_graph(&root, &bad).is_err());
+        let mut bad = graph.clone();
+        bad["nodes"][1]["errors"] = json!(["unresolved"]);
+        assert!(deps_dev_graph(&root, &bad).is_err());
+        let mut bad = graph.clone();
+        bad["edges"] = json!([]);
+        assert!(deps_dev_graph(&root, &bad).is_err());
+        let mut bad = graph.clone();
+        bad["error"] = json!("partial resolution");
+        assert!(deps_dev_graph(&root, &bad).is_err());
+        let unsafe_name = RegistryPackage {
+            name: "../bad".into(),
+            ..root.clone()
+        };
+        assert!(deps_dev_url(&unsafe_name).is_err());
+        let unsupported = RegistryPackage {
+            ecosystem: "go".into(),
+            ..root
+        };
+        assert!(deps_dev_url(&unsupported).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires public deps.dev HTTPS access"]
+    fn live_deps_dev_stage_evidence() {
+        let mut report = json!({"stages":[
+            {"selected_release":{"name":"is-odd","version":"3.0.1","ecosystem":"npm"}},
+            {"selected_release":{"name":"idna","version":"3.11","ecosystem":"python"}},
+            {"selected_release":{"name":"itoa","version":"1.0.15","ecosystem":"cargo"}},
+            {"selected_release":{"name":"github.com/google/uuid","version":"v1.6.0","ecosystem":"go"}}
+        ],"execution_authorized":false});
+        add_dependency_intelligence(&mut report);
+        let rows = report["stages"].as_array().unwrap();
+        assert_eq!(rows[0]["dependency_intelligence"]["status"], "observed");
+        assert_eq!(rows[0]["dependency_intelligence"]["nodes"], 2);
+        assert_eq!(rows[0]["dependency_intelligence"]["edges"], 1);
+        for row in &rows[1..3] {
+            assert_eq!(row["dependency_intelligence"]["status"], "observed");
+        }
+        assert_eq!(
+            rows[3]["dependency_intelligence"]["status"],
+            "unsupported_ecosystem"
+        );
+        assert_eq!(report["execution_authorized"], false);
+        for row in rows {
+            assert_eq!(
+                row["dependency_intelligence"]["execution_authorized"],
+                false
+            );
+        }
+        println!("{}", serde_json::to_string_pretty(&report).unwrap());
     }
 
     #[test]

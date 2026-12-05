@@ -55,7 +55,7 @@ fn validate_fields(fields: &[DescribedField]) -> Result<(), String> {
     )?;
     Ok(())
 }
-fn shape(value: &Value, fields: &[DescribedField]) -> Result<(), String> {
+pub(crate) fn shape(value: &Value, fields: &[DescribedField]) -> Result<(), String> {
     let obj = value
         .as_object()
         .ok_or("reviewed interface requires JSON object")?;
@@ -77,7 +77,7 @@ fn shape(value: &Value, fields: &[DescribedField]) -> Result<(), String> {
     }
     Ok(())
 }
-fn validate_interfaces(interfaces: &[ReviewedProcessInterface]) -> Result<(), String> {
+pub(crate) fn validate_interfaces(interfaces: &[ReviewedProcessInterface]) -> Result<(), String> {
     if !(2..=16).contains(&interfaces.len()) {
         return Err("requires 2-16 reviewed process interfaces".into());
     }
@@ -96,7 +96,7 @@ fn validate_interfaces(interfaces: &[ReviewedProcessInterface]) -> Result<(), St
     }
     Ok(())
 }
-fn bind_graph(
+pub(crate) fn bind_graph(
     provider: &dyn CompositionModel,
     plan: &ArchitecturePlan,
     interfaces: &[ReviewedProcessInterface],
@@ -233,8 +233,8 @@ fn bind_graph(
     Ok((graph, assignments))
 }
 
-fn validate_oracles(
-    options: &PolyglotOptions,
+pub(crate) fn validate_oracles(
+    cases: &[composer_integration::PolyglotPipelineCase],
     interfaces: &[ReviewedProcessInterface],
     graph: &[PolyglotGraphNode],
 ) -> Result<(), String> {
@@ -246,10 +246,10 @@ fn validate_oracles(
     let all = (0..interfaces.len())
         .map(|i| i.to_string())
         .collect::<BTreeSet<_>>();
-    if options.pipeline_cases.is_empty() {
+    if cases.is_empty() {
         return Err("independent graph oracle required".into());
     }
-    for c in &options.pipeline_cases {
+    for c in cases {
         let inputs = c.input.as_object().ok_or("invalid graph input oracle")?;
         let outputs = c
             .expected_output
@@ -342,36 +342,55 @@ pub(crate) fn construct_inferred_polyglot_graph_with_discovery(
         "polyglot-graph-model.json",
         |root, plan| {
             let (graph, assignments) = bind_graph(provider, plan, interfaces)?;
-            validate_oracles(options, interfaces, &graph)?;
-            let mut staged = options.clone();
-            staged.output_root = root.join("application");
-            let result = if allow_single_runtime {
-                compose_verified_process_graph(&staged, &graph)
-            } else {
-                compose_verified_polyglot_graph(&staged, &graph)
-            }
-            .map_err(|e| e.to_string())?;
-            let evidence: Value = serde_json::from_slice(
-                &fs::read(&result.evidence_path).map_err(|e| e.to_string())?,
+            stage_bound_graph(
+                root,
+                options,
+                interfaces,
+                &graph,
+                &assignments,
+                discovery,
+                allow_single_runtime,
             )
-            .map_err(|e| e.to_string())?;
-            if evidence["all_graph_node_outputs_independently_verified"] != true
-                || result.pipeline_cases_passed != options.pipeline_cases.len()
-                || result.components.len() != interfaces.len()
-            {
-                return Err("incomplete verified graph evidence".into());
-            }
-            Ok((
-                json!({"assignments":assignments,"graph":graph,"reviewed_interfaces":interfaces,"upstream_discovery":discovery}),
-                json!({"scope":"reviewed scalar JSON interfaces and inferred acyclic process graph",
-                "all_graph_node_outputs_independently_verified":true,"graph_cases_passed":result.pipeline_cases_passed,
-                "languages":result.languages,"component_count":result.components.len(),
-                "runtime_family_count":evidence["runtime_family_count"],"polyglot_verified":evidence["polyglot_verified"],
-                "evidence_path":"application/.composer/polyglot/evidence.json","graph_evidence":evidence}),
-            ))
         },
     )
 }
+pub(crate) fn stage_bound_graph(
+    root: &std::path::Path,
+    options: &PolyglotOptions,
+    interfaces: &[ReviewedProcessInterface],
+    graph: &[PolyglotGraphNode],
+    assignments: &BTreeMap<String, usize>,
+    discovery: Option<&Value>,
+    allow_single_runtime: bool,
+) -> Result<(Value, Value), String> {
+    validate_oracles(&options.pipeline_cases, interfaces, graph)?;
+    let mut staged = options.clone();
+    staged.output_root = root.join("application");
+    let result = if allow_single_runtime {
+        compose_verified_process_graph(&staged, graph)
+    } else {
+        compose_verified_polyglot_graph(&staged, graph)
+    }
+    .map_err(|e| e.to_string())?;
+    let evidence: Value =
+        serde_json::from_slice(&fs::read(&result.evidence_path).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    if evidence["all_graph_node_outputs_independently_verified"] != true
+        || result.pipeline_cases_passed != options.pipeline_cases.len()
+        || result.components.len() != interfaces.len()
+    {
+        return Err("incomplete verified graph evidence".into());
+    }
+    Ok((
+        json!({"assignments":assignments,"graph":graph,"reviewed_interfaces":interfaces,"upstream_discovery":discovery}),
+        json!({"scope":"reviewed scalar JSON interfaces and inferred acyclic process graph",
+            "all_graph_node_outputs_independently_verified":true,"graph_cases_passed":result.pipeline_cases_passed,
+            "languages":result.languages,"component_count":result.components.len(),
+            "runtime_family_count":evidence["runtime_family_count"],"polyglot_verified":evidence["polyglot_verified"],
+            "evidence_path":"application/.composer/polyglot/evidence.json","graph_evidence":evidence}),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -24,3 +24,6 @@ pub use model::{
     AnalysisSummary, AnalyzedFile, ImportDependency, ImportResolution, RepositoryGraph, Symbol,
     SymbolKind, SymbolReference, SymbolResolution,
 };
+
+mod callable_evidence;
+pub use callable_evidence::{JsUnaryCallable, inspect_js_unary_callables};

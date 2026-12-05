@@ -3,9 +3,10 @@
 //! contracts are required before isolated execution.
 use crate::{CompositionModel, ReviewedProcessInterface};
 use composer_integration::{
-    PolyglotComponent, PolyglotContractCase, PolyglotOptions, PolyglotPipelineCase,
-    ProcessGitCandidate, discover_npm_process_git, discover_public_process_git,
-    discover_pypi_process_git, verify_capsule,
+    DiscoveryRejections, PolyglotComponent, PolyglotContractCase, PolyglotOptions,
+    PolyglotPipelineCase, ProcessGitCandidate, discover_npm_process_git_with_reviewed_tags,
+    discover_public_process_git_with_rejections, discover_pypi_process_git_with_rejections,
+    verify_capsule,
 };
 use composer_intelligence::{
     CapsuleOptions, SourceLanguage, SymbolKind, analyze_repository, create_feature_capsule,
@@ -17,7 +18,6 @@ use std::{
     collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -162,18 +162,136 @@ fn process_search_queries(inferred: &crate::InferredComponentQuery) -> Vec<Strin
     }
     queries
 }
+fn bound_search_purposes(
+    plan: &composer_core::ArchitecturePlan,
+    assignments: &std::collections::BTreeMap<String, usize>,
+    slot_count: usize,
+) -> Result<Vec<String>, String> {
+    plan.validate().map_err(|e| e.to_string())?;
+    let mut purposes = vec![None; slot_count];
+    let mut count = 0;
+    for node in plan
+        .subsystems
+        .iter()
+        .filter(|n| n.id.starts_with("inferred-"))
+    {
+        count += 1;
+        let i = assignments
+            .get(&node.id)
+            .ok_or("unbound inferred discovery capability")?;
+        let target = purposes
+            .get_mut(*i)
+            .ok_or("discovery slot outside bounds")?;
+        if target.is_some() || node.purpose.trim().is_empty() || node.purpose.len() > 512 {
+            return Err("duplicate or invalid inferred discovery purpose".into());
+        }
+        *target = Some(node.purpose.clone());
+    }
+    if assignments.len() != count || count != slot_count {
+        return Err("incomplete inferred discovery coverage".into());
+    }
+    purposes
+        .into_iter()
+        .map(|p| p.ok_or("missing discovery purpose".into()))
+        .collect()
+}
+
+#[path = "discovery_diversity.rs"]
+mod discovery_diversity;
+
+#[path = "discovery_relevance.rs"]
+mod discovery_relevance;
+
+fn rank_review_candidates(purpose: &str, pool: &mut Vec<ProcessGitCandidate>) {
+    let metadata = pool
+        .iter()
+        .map(|c| {
+            (
+                c.repository.as_str(),
+                c.entrypoint.as_str(),
+                c.description.as_str(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let indices = discovery_relevance::ranked_indices(purpose, &metadata);
+    *pool = indices.into_iter().map(|i| pool[i].clone()).collect();
+}
+
+fn callable_observations(
+    interface: &ReviewedProcessInterface,
+    purpose: &str,
+    apis: &[composer_integration::PublicUnaryApi],
+) -> Vec<Value> {
+    if interface.input.len() != 1 || interface.output.len() != 1 {
+        return vec![];
+    }
+    let kind = |k| match k {
+        composer_integration::ApiScalar::Text => "text",
+        composer_integration::ApiScalar::Integer => "integer",
+        composer_integration::ApiScalar::Boolean => "boolean",
+    };
+    apis.iter().take(16).map(|api| json!({
+        "symbol":api.symbol, "observed_input":api.input, "observed_output":api.output,
+        "type_evidence": discovery_relevance::unary_type_evidence(
+            kind(interface.input[0].kind), kind(interface.output[0].kind), &api.input, &api.output),
+        "callable_name_match_score":discovery_relevance::match_score(purpose,("", &api.symbol, "")),
+        "behavior_verified":false
+    })).collect()
+}
+fn callable_rank(rows: &[Value]) -> u8 {
+    if rows.iter().any(|r| {
+        r["type_evidence"] == "declared_compatible"
+            && r["callable_name_match_score"].as_u64().unwrap_or(0) > 0
+    }) {
+        3
+    } else if rows
+        .iter()
+        .any(|r| r["type_evidence"] == "declared_compatible")
+    {
+        2
+    } else if rows.iter().any(|r| r["type_evidence"] == "unknown_type") {
+        1
+    } else {
+        0
+    }
+}
+fn candidate_identity(c: &ProcessGitCandidate) -> (String, String, String) {
+    (
+        c.repository.to_ascii_lowercase(),
+        c.commit.to_ascii_lowercase(),
+        c.entrypoint.clone(),
+    )
+}
+
 fn discover(
     provider: &dyn CompositionModel,
     r: &DiscoveredGraphRequest,
-) -> Result<Vec<Vec<ProcessGitCandidate>>, String> {
+    purposes: Option<&[String]>,
+) -> Result<(Vec<Vec<ProcessGitCandidate>>, Vec<Value>), String> {
     validate_request(r)?;
     let mut pools = vec![];
+    let mut diagnostics = vec![];
     for (i, slot) in r.slots.iter().enumerate() {
+        let purpose = purposes
+            .and_then(|p| p.get(i))
+            .map(String::as_str)
+            .unwrap_or(&slot.interface.description);
         provider.construction_scope(&format!("public-process-search:{i}"));
         // Search inference sees only the capability requirement, not the
         // independent cases, licenses, repository pins or expected values.
         let mut pool = vec![];
         let mut errors = 0;
+        let mut pypi_counts = DiscoveryRejections::new();
+        let mut github_counts = DiscoveryRejections::new();
+        let mut npm_counts = DiscoveryRejections::new();
+        let mut tag_hints = Vec::new();
+        let mut protocol_rejected = 0usize;
+        let mut callable_evidence = std::collections::BTreeMap::new();
+        let advisory_unary = r.approved_sources.is_empty()
+            && slot.interface.input.len() == 1
+            && slot.interface.output.len() == 1;
+
+        let mut query_count = 0usize;
         let mut seen = BTreeSet::new();
         let mut queries = if let Some(language) = slot.required_language.as_deref() {
             let language = if language == "Python" {
@@ -181,16 +299,11 @@ fn discover(
             } else {
                 "javascript"
             };
-            let mut exact = crate::registry_polyglot::infer_graph_registry_names(
-                provider,
-                language,
-                &slot.interface.description,
-            )?;
+            let mut exact =
+                crate::registry_polyglot::infer_graph_registry_names(provider, language, purpose)?;
             // Preserve the existing descriptive discovery route as a fallback.
             // An architecture inference failure must not discard exact names.
-            if let Ok(inferred) =
-                crate::infer_reviewed_component_query(provider, &slot.interface.description)
-            {
+            if let Ok(inferred) = crate::infer_reviewed_component_query(provider, purpose) {
                 for q in process_search_queries(&inferred) {
                     if !exact
                         .iter()
@@ -202,17 +315,12 @@ fn discover(
             }
             exact
         } else {
-            let inferred =
-                crate::infer_reviewed_component_query(provider, &slot.interface.description)?;
+            let inferred = crate::infer_reviewed_component_query(provider, purpose)?;
             process_search_queries(&inferred)
         };
         // Predicate phrasing often corresponds to a registry utility name.
         // Derived only from an explicit requirement, never an oracle value.
-        if let Some((_, predicate)) = slot
-            .interface
-            .description
-            .to_ascii_lowercase()
-            .rsplit_once(" is ")
+        if let Some((_, predicate)) = purpose.to_ascii_lowercase().rsplit_once(" is ")
             && (2..=24).contains(&predicate.len())
             && predicate.bytes().all(|b| b.is_ascii_alphabetic())
         {
@@ -226,9 +334,7 @@ fn discover(
         // full-text search. Include bounded literal capability keywords, never
         // approval-list names or expected outputs, when phrase lookup fails.
         if slot.required_language.is_some() {
-            let mut tokens = slot
-                .interface
-                .description
+            let mut tokens = purpose
                 .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
                 .map(|s| s.to_ascii_lowercase())
                 .filter(|s| {
@@ -266,9 +372,15 @@ fn discover(
                 .is_none_or(|l| l == language)
         };
         for query in queries {
+            query_count += 1;
             let query = query.replace('-', " ");
             if accepts("Python") {
-                match discover_pypi_process_git(&query, 3, &r.excluded_owners) {
+                match discover_pypi_process_git_with_rejections(
+                    &query,
+                    3,
+                    &r.excluded_owners,
+                    &mut pypi_counts,
+                ) {
                     Ok(candidates) => {
                         for c in candidates {
                             if seen.insert((
@@ -284,7 +396,24 @@ fn discover(
                 }
             }
             if accepts("JavaScript") {
-                match discover_npm_process_git(&query, 3, &r.excluded_owners) {
+                match discover_npm_process_git_with_reviewed_tags(
+                    &query,
+                    3,
+                    &r.excluded_owners,
+                    &mut npm_counts,
+                    &|repo, pin| {
+                        r.approved_sources.iter().any(|a| {
+                            a.license_reviewed
+                                && valid_pin(&a.commit)
+                                && a.commit.eq_ignore_ascii_case(pin)
+                                && normalize_repo(&a.repository)
+                                    .ok()
+                                    .zip(normalize_repo(repo).ok())
+                                    .is_some_and(|(a, b)| a == b)
+                        })
+                    },
+                    &mut tag_hints,
+                ) {
                     Ok(candidates) => {
                         for c in candidates {
                             if seen.insert((
@@ -303,7 +432,13 @@ fn discover(
                 if !accepts(lang) {
                     continue;
                 }
-                match discover_public_process_git(&query, lang, 3, &r.excluded_owners) {
+                match discover_public_process_git_with_rejections(
+                    &query,
+                    lang,
+                    3,
+                    &r.excluded_owners,
+                    &mut github_counts,
+                ) {
                     Ok(report) => {
                         for candidate in report.candidates {
                             if seen.insert((
@@ -319,17 +454,41 @@ fn discover(
                 }
             }
             // Filter before deciding whether search has enough candidates.
+            let before = pool.len();
             pool.retain(|c| {
                 c.inspect_protocol().is_ok_and(|h| {
+                    if advisory_unary {
+                        callable_evidence.insert(
+                            candidate_identity(c),
+                            callable_observations(&slot.interface, purpose, &h.unary_apis),
+                        );
+                    }
                     h.direct_json_process_hint
                         || (h.library_export_marker && !h.stdin_marker && !h.stdout_marker)
                 })
             });
+            protocol_rejected += before - pool.len();
             // A single hit is not enough to establish a meaningful choice.
             // In the construction phase, search until an approved candidate
             // reappears or the original bounded query inventory is exhausted.
             let sufficient = if r.approved_sources.is_empty() {
-                pool.len() >= 3
+                let repositories = pool
+                    .iter()
+                    .filter(|c| {
+                        discovery_relevance::match_score(
+                            purpose,
+                            (&c.repository, &c.entrypoint, &c.description),
+                        ) > 0
+                            && (!advisory_unary
+                                || callable_evidence
+                                    .get(&candidate_identity(c))
+                                    .is_some_and(|rows| callable_rank(rows) >= 2))
+                    })
+                    .filter_map(|c| normalize_repo(&c.repository).ok())
+                    .collect::<Vec<_>>();
+                discovery_diversity::enough_distinct_repositories(
+                    repositories.iter().map(String::as_str),
+                )
             } else {
                 pool.iter().any(|c| approved(c, &r.approved_sources))
             };
@@ -339,29 +498,69 @@ fn discover(
         }
         // Reject obvious script/plugin-shaped candidates unless direct JSON
         // protocol or plausible callable evidence exists. Metadata is advisory.
+        let before = pool.len();
         pool.retain(|c| {
             c.inspect_protocol().is_ok_and(|h| {
+                if advisory_unary {
+                    callable_evidence.insert(
+                        candidate_identity(c),
+                        callable_observations(&slot.interface, purpose, &h.unary_apis),
+                    );
+                }
                 h.direct_json_process_hint
                     || (h.library_export_marker && !h.stdin_marker && !h.stdout_marker)
             })
         });
+        protocol_rejected += before - pool.len();
+        if r.approved_sources.is_empty() {
+            rank_review_candidates(purpose, &mut pool);
+            if advisory_unary {
+                pool.sort_by_key(|c| {
+                    std::cmp::Reverse(
+                        callable_evidence
+                            .get(&candidate_identity(c))
+                            .map_or(0, |rows| callable_rank(rows)),
+                    )
+                });
+            }
+        }
+        let relevance_evidence = pool
+            .iter()
+            .map(|c| {
+                json!({
+                    "repository":c.repository, "commit":c.commit,"entrypoint":c.entrypoint,
+                    "metadata_match_score":discovery_relevance::match_score(purpose,
+                        (&c.repository, &c.entrypoint, &c.description)),
+                    "callable_observations":callable_evidence.get(&candidate_identity(c)),
+                    "declared_type_shortlist":advisory_unary && callable_evidence.get(&candidate_identity(c))
+                        .is_some_and(|rows|callable_rank(rows)>=2),
+                    "behavior_verified":false
+                })
+            })
+            .collect::<Vec<_>>();
+        diagnostics.push(
+            json!({"slot":i,"queries_attempted":query_count,"search_failures":errors,
+            "pypi_rejections":pypi_counts,"github_rejections":github_counts,"npm_rejections":npm_counts,"npm_release_tag_review_hints":tag_hints,"semantic_rejections":0,"ranking_method":if advisory_unary {"ast_unary_type_evidence_then_metadata_overlap"} else {"bounded_metadata_term_overlap"},"ranking_evidence":relevance_evidence,
+            "graph_protocol_rejections":protocol_rejected,"eligible_candidates":pool.len(),"distinct_repositories":pool.iter().filter_map(|c| normalize_repo(&c.repository).ok()).collect::<BTreeSet<_>>().len()}),
+        );
         if pool.is_empty() {
             return Err(format!(
-                "no eligible public process metadata for slot {i}; search failures={errors}"
+                "no eligible public process metadata for slot {i}; search failures={errors}; discovery_diagnostics={}",
+                json!(diagnostics)
             ));
         }
         pools.push(pool);
     }
-    Ok(pools)
+    Ok((pools, diagnostics))
 }
 pub fn discover_graph_component_candidates(
     provider: &dyn CompositionModel,
     r: &DiscoveredGraphRequest,
 ) -> Result<Value, String> {
-    let pools = discover(provider, r)?;
+    let (pools, diagnostics) = discover(provider, r, None)?;
     Ok(
         json!({"discovery_only":true,"execution_authorized":false,"behavior_verified":false,
-        "source_license_review_required":true,"slots":pools.iter().enumerate().map(|(i,p)|json!({
+        "source_license_review_required":true,"discovery_diagnostics":diagnostics,"slots":pools.iter().enumerate().map(|(i,p)|json!({
             "slot":i,"description":r.slots[i].interface.description,"candidates":p,
             "protocol_preflight":p.iter().map(|c|json!({
                 "repository":c.repository,"commit":c.commit,"entrypoint":c.entrypoint,
@@ -541,32 +740,62 @@ pub fn construct_discovered_polyglot_graph(
     if !r.output_root.is_absolute() || !r.target_root.is_dir() || r.output_root.exists() {
         return Err("invalid construction destination".into());
     }
-    let pools = discover(provider, r)?;
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "composer-discovered-graph-{}-{nonce}",
-        std::process::id()
-    ));
-    fs::create_dir(&root).map_err(|e| e.to_string())?;
-    let scratch = Scratch(root);
-    let mut used = BTreeSet::new();
-    let mut components = vec![];
-    let mut selected = vec![];
-    let mut dependency_evidence = vec![];
-    let mut recovery_evidence = vec![];
-    for (i, pool) in pools.iter().enumerate() {
-        let mut rejected = BTreeSet::new();
-        let mut accepted = false;
-        for attempt in 0..3 {
-            let eligible = eligible_candidates(pool, &r.approved_sources, &used, &rejected);
-            if eligible.is_empty() {
-                break;
-            }
-            provider.construction_scope(&format!("public-process-selection:{i}"));
-            let candidates = eligible
+    let parent = r
+        .output_root
+        .parent()
+        .ok_or("missing output parent")?
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let destination = parent.join(r.output_root.file_name().ok_or("missing output name")?);
+    let target = r.target_root.canonicalize().map_err(|e| e.to_string())?;
+    if destination.starts_with(&target) || target.starts_with(&destination) {
+        return Err("construction output overlaps reviewed target".into());
+    }
+    let interfaces = r
+        .slots
+        .iter()
+        .map(|s| s.interface.clone())
+        .collect::<Vec<_>>();
+    crate::inferred_polyglot_graph::validate_interfaces(&interfaces)?;
+    for slot in &r.slots {
+        for case in &slot.contract_cases {
+            crate::inferred_polyglot_graph::shape(&case.input, &slot.interface.input)?;
+            crate::inferred_polyglot_graph::shape(&case.expected_output, &slot.interface.output)?;
+        }
+    }
+    let acceptance = json!({"component_cases":r.slots.iter().map(|s| &s.contract_cases).collect::<Vec<_>>(),
+        "graph_cases":r.graph_cases});
+    crate::native_construction::construct_native(
+        provider,
+        &r.requirement,
+        &acceptance,
+        &destination,
+        "inferred-polyglot-graph",
+        "polyglot-graph-model.json",
+        |stage, plan| {
+            let (graph, assignments) =
+                crate::inferred_polyglot_graph::bind_graph(provider, plan, &interfaces)?;
+            crate::inferred_polyglot_graph::validate_oracles(&r.graph_cases, &interfaces, &graph)?;
+            let purposes = bound_search_purposes(plan, &assignments, r.slots.len())?;
+            let (pools, diagnostics) = discover(provider, r, Some(&purposes))?;
+            let root = stage.join("discovery-work");
+            fs::create_dir(&root).map_err(|e| e.to_string())?;
+            let scratch = Scratch(root);
+            let mut used = BTreeSet::new();
+            let mut components = vec![];
+            let mut selected = vec![];
+            let mut dependency_evidence = vec![];
+            let mut recovery_evidence = vec![];
+            for (i, pool) in pools.iter().enumerate() {
+                let mut rejected = BTreeSet::new();
+                let mut accepted = false;
+                for attempt in 0..3 {
+                    let eligible = eligible_candidates(pool, &r.approved_sources, &used, &rejected);
+                    if eligible.is_empty() {
+                        break;
+                    }
+                    provider.construction_scope(&format!("public-process-selection:{i}"));
+                    let candidates = eligible
             .iter()
             .map(|(j, c)| {
                 json!({"candidate_id":format!("candidate-{j}"),
@@ -575,84 +804,179 @@ pub fn construct_discovered_polyglot_graph(
             "builder":"reviewed JSON process; static markers are advisory, independent contracts mandatory"})
             })
             .collect::<Vec<_>>();
-            let chosen = crate::assisted::retry_json::<Choice, _>(
-                provider,
-                crate::unified_construction::SELECT_STAGE,
-                json!({"purpose":r.slots[i].interface.description,"candidates":candidates}),
-                |c| match c.candidate_id {
-                    None => Ok(None),
-                    Some(id) => eligible
-                        .iter()
-                        .find(|(j, _)| id == format!("candidate-{j}"))
-                        .map(|(j, c)| Some((*j, *c)))
-                        .ok_or("invalid discovered candidate".into()),
-                },
-            )?
-            .ok_or("model declined discovered candidate")?;
-            let (candidate_index, chosen) = chosen;
-            let attempt_root = scratch.0.join(format!("slot-{i}-attempt-{attempt}"));
-            fs::create_dir(&attempt_root).map_err(|e| e.to_string())?;
-            let (component, provisioning) = match materialize(provider, chosen, i, &attempt_root, r)
-            {
-                Ok(value) => value,
-                Err(_) => {
-                    rejected.insert(candidate_index);
-                    recovery_evidence.push(json!({"slot":i,"attempt":attempt+1,"candidate":chosen,"stage":"materialization","outcome":"rejected"}));
-                    continue;
+                    let chosen = crate::assisted::retry_json::<Choice, _>(
+                        provider,
+                        crate::unified_construction::SELECT_STAGE,
+                        json!({"purpose":r.slots[i].interface.description,"candidates":candidates}),
+                        |c| match c.candidate_id {
+                            None => Ok(None),
+                            Some(id) => eligible
+                                .iter()
+                                .find(|(j, _)| id == format!("candidate-{j}"))
+                                .map(|(j, c)| Some((*j, *c)))
+                                .ok_or("invalid discovered candidate".into()),
+                        },
+                    )?
+                    .ok_or("model declined discovered candidate")?;
+                    let (candidate_index, chosen) = chosen;
+                    let attempt_root = scratch.0.join(format!("slot-{i}-attempt-{attempt}"));
+                    fs::create_dir(&attempt_root).map_err(|e| e.to_string())?;
+                    let (component, provisioning) = match materialize(
+                        provider,
+                        chosen,
+                        i,
+                        &attempt_root,
+                        r,
+                    ) {
+                        Ok(value) => value,
+                        Err(_) => {
+                            rejected.insert(candidate_index);
+                            recovery_evidence.push(json!({"slot":i,"attempt":attempt+1,"candidate":chosen,"stage":"materialization","outcome":"rejected"}));
+                            continue;
+                        }
+                    };
+                    if composer_integration::preflight_verified_process_component(
+                        &component,
+                        &attempt_root.join("preflight"),
+                    )
+                    .is_err()
+                    {
+                        rejected.insert(candidate_index);
+                        recovery_evidence.push(json!({"slot":i,"attempt":attempt+1,"candidate":chosen,"stage":"independent_component_preflight","outcome":"rejected"}));
+                        continue;
+                    }
+                    recovery_evidence.push(json!({"slot":i,"attempt":attempt+1,"candidate":chosen,"stage":"independent_component_preflight","outcome":"passed"}));
+                    dependency_evidence.push(provisioning);
+                    used.insert(normalize_repo(&chosen.repository)?);
+                    selected.push(chosen.clone());
+                    components.push(component);
+                    accepted = true;
+                    break;
                 }
-            };
-            if composer_integration::preflight_verified_process_component(
-                &component,
-                &attempt_root.join("preflight"),
-            )
-            .is_err()
-            {
-                rejected.insert(candidate_index);
-                recovery_evidence.push(json!({"slot":i,"attempt":attempt+1,"candidate":chosen,"stage":"independent_component_preflight","outcome":"rejected"}));
-                continue;
+                if !accepted {
+                    return Err(format!(
+                        "slot {i}: approved candidate recovery exhausted; rejected={}",
+                        rejected.len()
+                    ));
+                }
             }
-            recovery_evidence.push(json!({"slot":i,"attempt":attempt+1,"candidate":chosen,"stage":"independent_component_preflight","outcome":"passed"}));
-            dependency_evidence.push(provisioning);
-            used.insert(normalize_repo(&chosen.repository)?);
-            selected.push(chosen.clone());
-            components.push(component);
-            accepted = true;
-            break;
-        }
-        if !accepted {
-            return Err(format!(
-                "slot {i}: approved candidate recovery exhausted; rejected={}",
-                rejected.len()
-            ));
-        }
-    }
-    let options = PolyglotOptions {
-        components,
-        pipeline_cases: r.graph_cases.clone(),
-        target_root: r.target_root.clone(),
-        output_root: r.output_root.clone(),
-        license_reviewed: true,
-    };
-    let interfaces = r
-        .slots
-        .iter()
-        .map(|s| s.interface.clone())
-        .collect::<Vec<_>>();
-    let discovery = json!({"selected":selected,"discovered_pools":pools,"exact_source_approvals":r.approved_sources,
+            let options = PolyglotOptions {
+                components,
+                pipeline_cases: r.graph_cases.clone(),
+                target_root: r.target_root.clone(),
+                output_root: r.output_root.clone(),
+                license_reviewed: true,
+            };
+            let discovery = json!({"selected":selected,"discovered_pools":pools,"exact_source_approvals":r.approved_sources,
         "manual_component_catalog_supplied":false,"automatic_license_clearance":false,
-        "manifest_provisioning":dependency_evidence,"candidate_recovery":recovery_evidence});
-    crate::inferred_polyglot_graph::construct_inferred_polyglot_graph_with_discovery(
-        provider,
-        &r.requirement,
-        &options,
-        &interfaces,
-        Some(&discovery),
-        r.allow_single_runtime,
+        "manifest_provisioning":dependency_evidence,"candidate_recovery":recovery_evidence,
+        "architecture_bound_before_discovery":true,"discovery_purposes":purposes,"discovery_diagnostics":diagnostics});
+            let proof = crate::inferred_polyglot_graph::stage_bound_graph(
+                stage,
+                &options,
+                &interfaces,
+                &graph,
+                &assignments,
+                Some(&discovery),
+                r.allow_single_runtime,
+            )?;
+            // The publication bundle must never include acquired source/cache workspaces.
+            fs::remove_dir_all(&scratch.0).map_err(|e| e.to_string())?;
+            Ok(proof)
+        },
     )
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn callable_preflight_separates_real_ast_type_evidence_from_unknowns() {
+        let interface: ReviewedProcessInterface = serde_json::from_value(json!({
+            "description":"Parse quantity",
+            "input":[{"name":"raw","kind":"text","description":"quantity text"}],
+            "output":[{"name":"quantity","kind":"integer","description":"integer quantity"}]
+        }))
+        .unwrap();
+        let apis = composer_integration::inspect_unary_source(
+            "Python",
+            "quantity.py",
+            "def parse_quantity(raw: str) -> int:\n    return int(raw)\n\ndef format_quantity(raw: str) -> str:\n    return raw\n\ndef unrelated(raw):\n    return raw\n",
+        );
+        let rows = callable_observations(&interface, "Parse quantity", &apis);
+        let find = |symbol: &str| rows.iter().find(|r| r["symbol"] == symbol).unwrap();
+        assert_eq!(
+            find("parse_quantity")["type_evidence"],
+            "declared_compatible"
+        );
+        assert_eq!(
+            find("format_quantity")["type_evidence"],
+            "contradictory_type"
+        );
+        assert_eq!(find("unrelated")["type_evidence"], "unknown_type");
+        assert_eq!(callable_rank(&rows), 3);
+        assert!(rows.iter().all(|r| r["behavior_verified"] == false));
+        let js = composer_integration::inspect_unary_source(
+            "JavaScript",
+            "index.js",
+            "module.exports = function(raw) { return true; };",
+        );
+        let js_rows = callable_observations(&interface, "Parse quantity", &js);
+        assert_eq!(js_rows.len(), 1);
+        assert_eq!(js_rows[0]["type_evidence"], "contradictory_type");
+        assert_eq!(callable_rank(&js_rows), 0);
+        let js = composer_integration::inspect_unary_source(
+            "JavaScript",
+            "index.js",
+            "module.exports = function(raw) { return parseInt(raw, 10); };",
+        );
+        let rows = callable_observations(&interface, "Parse quantity", &js);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["type_evidence"], "unknown_type");
+        assert_eq!(callable_rank(&rows), 1);
+    }
+    #[test]
+    fn search_purposes_are_bound_to_inferred_architecture_not_slot_order() {
+        let node =
+            |id: &str, purpose: &str, depends_on: Vec<String>| composer_core::SubsystemPlan {
+                id: id.into(),
+                title: id.into(),
+                purpose: purpose.into(),
+                depends_on,
+                risk: composer_core::DecisionRisk::High,
+            };
+        let plan = composer_core::compile_inferred_architecture(
+            "Build a text analysis application",
+            &[
+                node("inferred-normalize", "Normalize Unicode labels", vec![]),
+                node(
+                    "inferred-count",
+                    "Count tokens in normalized labels",
+                    vec!["inferred-normalize".into()],
+                ),
+            ],
+        )
+        .unwrap();
+        let assignments = std::collections::BTreeMap::from([
+            ("inferred-normalize".to_string(), 1usize),
+            ("inferred-count".to_string(), 0usize),
+        ]);
+        let purposes = bound_search_purposes(&plan, &assignments, 2).unwrap();
+        assert_eq!(
+            purposes,
+            vec![
+                "Count tokens in normalized labels",
+                "Normalize Unicode labels"
+            ]
+        );
+        let duplicate = std::collections::BTreeMap::from([
+            ("inferred-normalize".to_string(), 0usize),
+            ("inferred-count".to_string(), 0usize),
+        ]);
+        assert!(bound_search_purposes(&plan, &duplicate, 2).is_err());
+        assert!(bound_search_purposes(&plan, &assignments, 3).is_err());
+    }
+
     #[test]
     fn recovery_never_reuses_rejected_or_unapproved_candidates() {
         let candidate = |name: &str| ProcessGitCandidate {
