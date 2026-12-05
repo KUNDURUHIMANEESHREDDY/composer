@@ -232,27 +232,27 @@ fn lookup_registry(
     };
     // No model-supplied URL, redirects, config file, shell or authentication.
     // Bounded metadata transfer; no artifact downloads or installation here.
-    let out = Command::new("curl")
-        .args([
-            "--disable",
-            "--silent",
-            "--show-error",
-            "--proto",
-            "=https",
-            "--user-agent",
-            "Composer-Registry-Discovery/0.1",
-            "--connect-timeout",
-            "5",
-            "--max-time",
-            "20",
-            "--max-filesize",
-            "4194304",
-            "--write-out",
-            "\n%{http_code}",
-            "--",
-            &url,
-        ])
-        .output()
+    let mut command = Command::new("curl");
+    command.args([
+        "--disable",
+        "--silent",
+        "--show-error",
+        "--proto",
+        "=https",
+        "--user-agent",
+        "Composer-Registry-Discovery/0.1",
+        "--connect-timeout",
+        "5",
+        "--max-time",
+        "20",
+        "--max-filesize",
+        "4194304",
+        "--write-out",
+        "\n%{http_code}",
+        "--",
+        &url,
+    ]);
+    let out = crate::transport::public_metadata_output(&mut command, 4_194_309)
         .map_err(|e| format!("registry transport unavailable: {e}"))?;
     if !out.status.success() || out.stdout.len() > 4_194_309 {
         return Err("registry metadata transport failed or exceeded bound".into());

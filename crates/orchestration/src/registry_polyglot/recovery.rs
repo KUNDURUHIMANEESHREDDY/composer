@@ -141,7 +141,8 @@ fn validate_plan(mut plan: Plan) -> Result<Vec<PlanStage>, String> {
 // Query parameters are encoded by curl, URLs fixed by the ecosystem. No
 // credentials, redirects, arbitrary hosts, downloads or repository execution.
 fn search_json(url: &str, params: &[String]) -> Result<Value, String> {
-    let output = Command::new("curl")
+    let mut command = Command::new("curl");
+    command
         .args([
             "--disable",
             "--silent",
@@ -161,8 +162,8 @@ fn search_json(url: &str, params: &[String]) -> Result<Value, String> {
             "--get",
         ])
         .args(params)
-        .args(["--", url])
-        .output()
+        .args(["--", url]);
+    let output = crate::transport::public_metadata_output(&mut command, 2_097_165)
         .map_err(|e| format!("public registry search transport unavailable: {e}"))?;
     if !output.status.success() || output.stdout.len() > 2_097_165 {
         return Err("public registry search exceeded bound or transport failed".into());

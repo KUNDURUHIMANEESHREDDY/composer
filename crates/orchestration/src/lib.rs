@@ -14,6 +14,7 @@ mod application_reference;
 mod assisted;
 mod autonomous_sources;
 mod discovered_pipeline;
+mod transport;
 mod unary_library_process;
 pub use discovered_pipeline::construct_discovered_pipeline_with_model;
 pub use discovered_pipeline::{

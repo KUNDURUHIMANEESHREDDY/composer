@@ -243,6 +243,19 @@ fn typed_operation_schema(input: &Value) -> Value {
 
 impl CompositionModel for HttpCompositionModel {
     fn complete(&self, system: &str, input: &Value) -> Result<String, String> {
+        if matches!(self.provider, ModelProvider::Ollama)
+            && (system == crate::registry_polyglot::recovery::RANK_SYSTEM
+                || system == crate::registry_polyglot::recovery::PLAN_SYSTEM)
+        {
+            crate::transport::local_inference(|| self.complete_once(system, input))
+        } else {
+            self.complete_once(system, input)
+        }
+    }
+}
+
+impl HttpCompositionModel {
+    fn complete_once(&self, system: &str, input: &Value) -> Result<String, String> {
         if self.model.is_empty()
             || self.model.len() > 128
             || !self.model.bytes().all(|b| {
@@ -297,6 +310,8 @@ impl CompositionModel for HttpCompositionModel {
             && system == crate::registry_polyglot::recovery::RANK_SYSTEM
         {
             body["format"] = crate::registry_polyglot::recovery::rank_schema_for(input);
+            body["options"]["num_predict"] = json!(128);
+            body["options"]["temperature"] = json!(0);
         }
         if matches!(self.provider, ModelProvider::Ollama) && system == FULLSTACK_TYPED_OPERATION {
             body["format"] = typed_operation_schema(input);
@@ -440,6 +455,11 @@ impl CompositionModel for HttpCompositionModel {
             .wait()
             .map_err(|_| "provider transport failed".to_string())?;
         if !status.success() {
+            if matches!(self.provider, ModelProvider::Ollama)
+                && crate::transport::transient_curl_exit(status.code())
+            {
+                return Err(crate::transport::LOCAL_TRANSIENT.into());
+            }
             return Err("provider request failed".into());
         }
         let v: Value =
