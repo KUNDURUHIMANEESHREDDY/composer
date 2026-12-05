@@ -590,6 +590,30 @@ fn match_stages(
                 choice = Some((entry, found));
                 break;
             }
+            if registry == "go" {
+                // A repository search hit is not necessarily a published stable
+                // Go module. Only exact reviewed module releases are eligible
+                // for admission; do not let an unrelated @latest (including
+                // pseudo-versions) abort a valid pinned alternative.
+                let Some(entry) = request
+                    .inventory
+                    .iter()
+                    .find(|e| e.package == *name && e.component.language == language)
+                else {
+                    continue;
+                };
+                if used.contains(&(stage.language.clone(), name.clone())) {
+                    continue;
+                }
+                let pin = lookup(registry, name, Some(&entry.version))?
+                    .ok_or("reviewed release missing from registry")?;
+                if pin.name != *name || pin.version != entry.version || pin.ecosystem != registry {
+                    return Err("reviewed release metadata mismatch".into());
+                }
+                observed.push(pin.clone());
+                choice = Some((entry, pin));
+                break;
+            }
             let Some(found) = lookup(registry, name, None)? else {
                 continue;
             };
@@ -946,7 +970,7 @@ mod tests {
             fn complete(&self, _: &str, _: &Value) -> Result<String, String> {
                 Ok(json!({"stages":[
                     {"name":"classify","language":"javascript","purpose":"classify parity","package_candidates":["is-odd"]},
-                    {"name":"identifier","language":"go","purpose":"produce identifier","package_candidates":["github.com/google/uuid"]}
+                    {"name":"identifier","language":"go", "purpose":"produce identifier","package_candidates":["github.com/example/unreviewed","github.com/google/uuid"]}
                 ],"uncertainties":[]}).to_string())
             }
         }
@@ -955,7 +979,14 @@ mod tests {
         r.inventory[1].version = "v1.6.0".into();
         r.inventory[1].component.language = SourceLanguage::Go;
         r.inventory[1].component.entrypoint = "main.go".into();
-        let (options, deps, report) = prepare(&GoModel, &r, fixture).unwrap();
+        let (options, deps, report) = prepare(&GoModel, &r, |registry, name, pin| {
+            if registry == "go" {
+                assert_eq!(name, "github.com/google/uuid");
+                assert_eq!(pin, Some("v1.6.0"));
+            }
+            fixture(registry, name, pin)
+        })
+        .unwrap();
         assert_eq!(options.components[1].language, SourceLanguage::Go);
         assert_eq!(deps[1].ecosystem, "go");
         assert_eq!(deps[1].requirements["github.com/google/uuid"], "v1.6.0");
