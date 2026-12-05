@@ -202,6 +202,9 @@ mod discovery_diversity;
 #[path = "discovery_relevance.rs"]
 mod discovery_relevance;
 
+#[path = "discovery_query_recovery.rs"]
+mod discovery_query_recovery;
+
 fn rank_review_candidates(purpose: &str, pool: &mut Vec<ProcessGitCandidate>) {
     let metadata = pool
         .iter()
@@ -329,42 +332,10 @@ fn discover(
                 queries.insert(0, q);
             }
         }
-        queries.truncate(7);
-        // Registry lookup needs exact project-name hints, unlike repository
-        // full-text search. Include bounded literal capability keywords, never
-        // approval-list names or expected outputs, when phrase lookup fails.
         if slot.required_language.is_some() {
-            let mut tokens = purpose
-                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .map(|s| s.to_ascii_lowercase())
-                .filter(|s| {
-                    (4..=40).contains(&s.len())
-                        && !matches!(
-                            s.as_str(),
-                            "into"
-                                | "with"
-                                | "from"
-                                | "text"
-                                | "using"
-                                | "python"
-                                | "return"
-                                | "convert"
-                                | "build"
-                                | "create"
-                                | "check"
-                                | "compute"
-                                | "calculate"
-                        )
-                })
-                .take(4)
-                .collect::<Vec<_>>();
-            tokens.dedup();
-            for token in tokens.into_iter().rev() {
-                if !queries.iter().any(|s| s.eq_ignore_ascii_case(&token)) {
-                    queries.push(token);
-                }
-            }
-            queries.truncate(8);
+            queries = discovery_query_recovery::recovery_queries(purpose, queries);
+        } else {
+            queries.truncate(7);
         }
         let accepts = |language: &str| {
             slot.required_language
@@ -516,11 +487,17 @@ fn discover(
             rank_review_candidates(purpose, &mut pool);
             if advisory_unary {
                 pool.sort_by_key(|c| {
-                    std::cmp::Reverse(
-                        callable_evidence
-                            .get(&candidate_identity(c))
-                            .map_or(0, |rows| callable_rank(rows)),
-                    )
+                    std::cmp::Reverse(callable_evidence.get(&candidate_identity(c)).map_or(
+                        (0, 0),
+                        |rows| {
+                            discovery_relevance::callable_review_priority(rows.iter().map(|r| {
+                                (
+                                    r["type_evidence"].as_str().unwrap_or(""),
+                                    r["callable_name_match_score"].as_u64().unwrap_or(0),
+                                )
+                            }))
+                        },
+                    ))
                 });
             }
         }
@@ -724,6 +701,72 @@ fn materialize(
         provisioning,
     ))
 }
+// Project only caller-authored graph oracles into component contracts. Never
+// infer expected values from the model or from the candidate's own outputs.
+fn candidate_preflight_cases(
+    slot: &DiscoverySlot,
+    node: &composer_integration::PolyglotGraphNode,
+    graph_cases: &[PolyglotPipelineCase],
+) -> Result<Vec<PolyglotContractCase>, String> {
+    // Match the isolated component runner's contract budget; refuse overflow.
+    const MAX_CASES: usize = 32;
+    if slot.contract_cases.len() > MAX_CASES || graph_cases.len() > MAX_CASES {
+        return Err("candidate preflight contract budget exceeded".into());
+    }
+    let mut cases: Vec<PolyglotContractCase> = Vec::new();
+    let mut add = |case: PolyglotContractCase| -> Result<(), String> {
+        crate::inferred_polyglot_graph::shape(&case.input, &slot.interface.input)?;
+        crate::inferred_polyglot_graph::shape(&case.expected_output, &slot.interface.output)?;
+        if let Some(existing) = cases.iter().find(|c| c.input == case.input) {
+            if existing.expected_output != case.expected_output {
+                return Err("conflicting independent candidate contracts".into());
+            }
+            return Ok(());
+        }
+        if cases.len() >= MAX_CASES {
+            return Err("candidate preflight contract budget exceeded".into());
+        }
+        cases.push(case);
+        Ok(())
+    };
+    for case in &slot.contract_cases {
+        add(case.clone())?;
+    }
+    let key = node.component.to_string();
+    for case in graph_cases {
+        let expected_output = case
+            .expected_output
+            .get(&key)
+            .ok_or("missing independent node output")?
+            .clone();
+        let input = if node.depends_on.is_empty() {
+            case.input
+                .get(&key)
+                .ok_or("missing independent root input")?
+                .clone()
+        } else {
+            let mut fields = serde_json::Map::new();
+            for field in &node.fields {
+                let value = case
+                    .expected_output
+                    .get(field.predecessor.to_string())
+                    .and_then(|v| v.get(&field.field))
+                    .ok_or("missing independent predecessor field")?
+                    .clone();
+                if fields.insert(field.target.clone(), value).is_some() {
+                    return Err("duplicate independent input binding".into());
+                }
+            }
+            Value::Object(fields)
+        };
+        add(PolyglotContractCase {
+            input,
+            expected_output,
+        })?;
+    }
+    Ok(cases)
+}
+
 pub fn construct_discovered_polyglot_graph(
     provider: &dyn CompositionModel,
     r: &DiscoveredGraphRequest,
@@ -776,6 +819,19 @@ pub fn construct_discovered_polyglot_graph(
             let (graph, assignments) =
                 crate::inferred_polyglot_graph::bind_graph(provider, plan, &interfaces)?;
             crate::inferred_polyglot_graph::validate_oracles(&r.graph_cases, &interfaces, &graph)?;
+            // Reject conflicting/missing oracles before discovery or source acquisition.
+            let preflight_cases = r
+                .slots
+                .iter()
+                .enumerate()
+                .map(|(i, slot)| {
+                    let node = graph
+                        .iter()
+                        .find(|node| node.component == i)
+                        .ok_or("missing graph node")?;
+                    candidate_preflight_cases(slot, node, &r.graph_cases)
+                })
+                .collect::<Result<Vec<_>, String>>()?;
             let purposes = bound_search_purposes(plan, &assignments, r.slots.len())?;
             let (pools, diagnostics) = discover(provider, r, Some(&purposes))?;
             let root = stage.join("discovery-work");
@@ -835,17 +891,19 @@ pub fn construct_discovered_polyglot_graph(
                             continue;
                         }
                     };
+                    let mut preflight_component = component.clone();
+                    preflight_component.contract_cases = preflight_cases[i].clone();
                     if composer_integration::preflight_verified_process_component(
-                        &component,
+                        &preflight_component,
                         &attempt_root.join("preflight"),
                     )
                     .is_err()
                     {
                         rejected.insert(candidate_index);
-                        recovery_evidence.push(json!({"slot":i,"attempt":attempt+1,"candidate":chosen,"stage":"independent_component_preflight","outcome":"rejected"}));
+                        recovery_evidence.push(json!({"slot":i,"attempt":attempt+1,"candidate":chosen,"stage":"independent_component_preflight","contract_cases_required":preflight_cases[i].len(),"outcome":"rejected"}));
                         continue;
                     }
-                    recovery_evidence.push(json!({"slot":i,"attempt":attempt+1,"candidate":chosen,"stage":"independent_component_preflight","outcome":"passed"}));
+                    recovery_evidence.push(json!({"slot":i,"attempt":attempt+1,"candidate":chosen,"stage":"independent_component_preflight","contract_cases_required":preflight_cases[i].len(),"outcome":"passed"}));
                     dependency_evidence.push(provisioning);
                     used.insert(normalize_repo(&chosen.repository)?);
                     selected.push(chosen.clone());
@@ -889,6 +947,142 @@ pub fn construct_discovered_polyglot_graph(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn candidate_preflight_covers_independent_graph_edge_cases() {
+        let slot: DiscoverySlot = serde_json::from_value(json!({
+            "interface":{"description":"Classify an integer",
+                "input":[{"name":"number","kind":"integer","description":"input integer"}],
+                "output":[{"name":"even","kind":"boolean","description":"even parity"}]},
+            "contract_cases":[{"input":{"number":4},"expected_output":{"even":true}}]
+        }))
+        .unwrap();
+        let node = composer_integration::PolyglotGraphNode {
+            component: 1,
+            depends_on: vec![0],
+            fields: vec![composer_integration::GraphField {
+                predecessor: 0,
+                field: "count".into(),
+                target: "number".into(),
+            }],
+        };
+        let graph_cases = vec![
+            PolyglotPipelineCase {
+                input: json!({"0":{"text":"four"}}),
+                expected_output: json!({"0":{"count":4},"1":{"even":true}}),
+            },
+            PolyglotPipelineCase {
+                input: json!({"0":{"text":""}}),
+                expected_output: json!({"0":{"count":0},"1":{"even":true}}),
+            },
+            PolyglotPipelineCase {
+                input: json!({"0":{"text":"negative"}}),
+                expected_output: json!({"0":{"count":-3},"1":{"even":false}}),
+            },
+        ];
+        let cases = candidate_preflight_cases(&slot, &node, &graph_cases).unwrap();
+        assert_eq!(cases.len(), 3);
+        assert_eq!(cases[1].input, json!({"number":0}));
+        assert_eq!(cases[1].expected_output, json!({"even":true}));
+        assert_eq!(cases[2].input, json!({"number":-3}));
+        let mut inconsistent = graph_cases;
+        inconsistent[0].expected_output["1"]["even"] = json!(false);
+        assert!(candidate_preflight_cases(&slot, &node, &inconsistent).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires Docker and an exact local COMPOSER_PYTHON_IMAGE_ID"]
+    fn live_candidate_preflight_rejects_zero_edge_mismatch() {
+        let image = std::env::var("COMPOSER_PYTHON_IMAGE_ID").unwrap();
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "composer-edge-preflight-{}-{stamp}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
+        let _cleanup = Scratch(root.clone());
+        let slot: DiscoverySlot = serde_json::from_value(json!({
+            "interface":{"description":"Classify an integer",
+                "input":[{"name":"number","kind":"integer","description":"input integer"}],
+                "output":[{"name":"even","kind":"boolean","description":"even parity"}]},
+            "contract_cases":[{"input":{"number":4},"expected_output":{"even":true}}]
+        }))
+        .unwrap();
+        let node = composer_integration::PolyglotGraphNode {
+            component: 0,
+            depends_on: vec![],
+            fields: vec![],
+        };
+        let graph_cases = vec![
+            PolyglotPipelineCase {
+                input: json!({"0":{"number":0}}),
+                expected_output: json!({"0":{"even":true}}),
+            },
+            PolyglotPipelineCase {
+                input: json!({"0":{"number":-3}}),
+                expected_output: json!({"0":{"even":false}}),
+            },
+        ];
+        let expanded = candidate_preflight_cases(&slot, &node, &graph_cases).unwrap();
+        assert_eq!(expanded.len(), 3);
+        let fixture = |name: &str, expression: &str| {
+            let source = root.join(name);
+            fs::create_dir(&source).unwrap();
+            fs::write(source.join("LICENSE-MIT"), "MIT License\n").unwrap();
+            fs::write(source.join("main.py"), format!(
+                "import json\nimport sys\ndef classify(number):\n    return {expression}\nif __name__ == '__main__':\n    request = json.load(sys.stdin)\n    print(json.dumps({{'even': classify(request['number'])}}))\n"
+            )).unwrap();
+            let graph = analyze_repository(&source).unwrap();
+            let seed = graph.symbols.iter().find(|s| s.name == "classify").unwrap();
+            let capsule = root.join(format!("{name}-capsule"));
+            create_feature_capsule(
+                &graph,
+                &CapsuleOptions {
+                    capability_id: name.into(),
+                    description: "Local authored parity control".into(),
+                    seed_symbol_ids: vec![seed.id.clone()],
+                    output_dir: capsule.clone(),
+                },
+            )
+            .unwrap();
+            PolyglotComponent {
+                capsule_root: capsule,
+                language: SourceLanguage::Python,
+                entrypoint: PathBuf::from("main.py"),
+                runtime_image_id: image.clone(),
+                contract_cases: slot.contract_cases.clone(),
+            }
+        };
+        let mut defective = fixture("defective-parity", "number != 0 and number % 2 == 0");
+        composer_integration::preflight_verified_process_component(
+            &defective,
+            &root.join("baseline"),
+        )
+        .unwrap();
+        defective.contract_cases = expanded.clone();
+        let rejected = composer_integration::preflight_verified_process_component(
+            &defective,
+            &root.join("expanded-bad"),
+        );
+        assert!(
+            matches!(
+                rejected,
+                Err(composer_integration::PolyglotError::OutputMismatch { case_index: 2, .. })
+            ),
+            "{rejected:?}"
+        );
+        let mut correct = fixture("correct-parity", "number % 2 == 0");
+        correct.contract_cases = expanded;
+        composer_integration::preflight_verified_process_component(
+            &correct,
+            &root.join("expanded-good"),
+        )
+        .unwrap();
+        assert!(!root.join("published").exists());
+    }
 
     #[test]
     fn callable_preflight_separates_real_ast_type_evidence_from_unknowns() {

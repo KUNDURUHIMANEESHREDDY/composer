@@ -131,6 +131,56 @@ fn analyzes_multilanguage_repository_and_builds_transitive_capsule() {
 }
 
 #[test]
+fn python_capsule_retains_relative_sibling_imports_and_initializers() {
+    let workspace = temporary_workspace();
+    let repository = workspace.join("source");
+    fs::create_dir_all(repository.join("pkg")).unwrap();
+    for (path, source) in [
+        ("pkg/__init__.py", "from . import defaults\n"),
+        (
+            "pkg/entry.py",
+            "from . import helper as h, other\ndef convert(value):\n    return h.clean(value) + other.suffix\n",
+        ),
+        (
+            "pkg/helper.py",
+            "def clean(value):\n    return value.strip()\n",
+        ),
+        ("pkg/other.py", "suffix = '!'\n"),
+        ("pkg/defaults.py", "DEFAULT = 'x'\n"),
+        ("pkg/unrelated.py", "unused = 1\n"),
+    ] {
+        fs::write(repository.join(path), source).unwrap();
+    }
+    let graph = analyze_repository(&repository).unwrap();
+    let seed = graph.symbols.iter().find(|s| s.name == "convert").unwrap();
+    let capsule = create_feature_capsule(
+        &graph,
+        &CapsuleOptions {
+            capability_id: "relative-import".into(),
+            description: "Convert a value".into(),
+            seed_symbol_ids: vec![seed.id.clone()],
+            output_dir: workspace.join("capsule"),
+        },
+    )
+    .unwrap();
+    let files = &capsule.manifest.included_source_files;
+    for path in [
+        "pkg/entry.py",
+        "pkg/__init__.py",
+        "pkg/helper.py",
+        "pkg/other.py",
+        "pkg/defaults.py",
+    ] {
+        assert!(
+            files.contains(&PathBuf::from(path)),
+            "missing {path}: {files:?}"
+        );
+    }
+    assert!(!files.contains(&PathBuf::from("pkg/unrelated.py")));
+    let _ = fs::remove_dir_all(workspace);
+}
+
+#[test]
 fn resolves_rust_modules_using_nested_cargo_package_roots() {
     let workspace = temporary_workspace();
     let package = workspace.join("serde_core");

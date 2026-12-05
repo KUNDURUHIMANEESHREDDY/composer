@@ -23,6 +23,13 @@ pub fn provision_verified_manifest(
         .manifest
         .files
         .iter()
+        .any(|f| f.capsule_path.replace('\\', "/") == "context/manifests/setup.cfg")
+    {
+        "setup.cfg"
+    } else if verified
+        .manifest
+        .files
+        .iter()
         .any(|f| f.capsule_path.replace('\\', "/") == "context/manifests/pyproject.toml")
     {
         "pyproject.toml"

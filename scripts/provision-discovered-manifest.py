@@ -5,6 +5,7 @@ build hooks, npm lifecycle scripts, or a model-generated command. Acquisition
 of an independently reviewed local cache is deliberately a separate gate.
 """
 import argparse
+import configparser
 import hashlib
 import importlib.util
 import json
@@ -17,6 +18,77 @@ spec=importlib.util.spec_from_file_location("provisioner",Path(__file__).with_na
 p=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(p)
 
+def poetry_constraint(value):
+    # Deliberately narrow numeric constraints; no OR ranges, markers, extras,
+    # path/VCS/URL dependencies or source overrides.
+    p.require(isinstance(value,str) and len(value)<=128,"unsupported Poetry constraint")
+    value=value.strip()
+    numeric=r"(?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){0,2}"
+    if value=="*":
+        return ""
+    if value.startswith("^") and re.fullmatch(numeric,value[1:]):
+        raw=value[1:]
+        parts=[int(v) for v in raw.split(".")]
+        upper=parts+[0]*(3-len(parts))
+        index=next((i for i,v in enumerate(upper) if v),len(parts)-1)
+        upper[index]+=1
+        upper[index+1:]=[0]*(2-index)
+        return ">="+raw+",<"+".".join(map(str,upper))
+    if re.fullmatch(numeric,value):
+        return "=="+value
+    p.require(re.fullmatch(r"(?:==|!=|>=|<=|>|<)\s*"+numeric+r"(?:\s*,\s*(?:==|!=|>=|<=|>|<)\s*"+numeric+r")*",value),
+              "unsupported Poetry constraint")
+    return re.sub(r"\s+","",value)
+
+
+def poetry_requirements(document,root):
+    tool=document.get("tool",{})
+    poetry=tool.get("poetry") if isinstance(tool,dict) else None
+    p.require(isinstance(poetry,dict),"static Poetry dependencies required")
+    build=document.get("build-system",{})
+    p.require(isinstance(build,dict) and build.get("build-backend")=="poetry.core.masonry.api"
+              and not build.get("backend-path"),"unsupported Poetry build backend")
+    p.require("project" not in document and "dependency-groups" not in document
+              and "setuptools" not in tool and not (root/"requirements.txt").exists(),
+              "conflicting Poetry dependency declarations")
+    p.require(not any(k in poetry for k in ("source","extras","plugins","requires-plugins","build")),
+              "unsupported Poetry dependency semantics")
+    groups=poetry.get("group",{})
+    p.require(isinstance(groups,dict) and set(groups)<= {"dev"},"unsupported Poetry dependency group")
+    dependencies=poetry.get("dependencies")
+    p.require(isinstance(dependencies,dict) and "python" in dependencies,"explicit Poetry Python constraint required")
+    python_requires=poetry_constraint(dependencies["python"])
+    lines=[]
+    for name,value in dependencies.items():
+        if name=="python":
+            continue
+        p.require(re.fullmatch(p.resolver.NAME,name) and re.sub(r"[-_.]+","-",name).lower()!="python",
+                  "unsupported Poetry dependency name")
+        lines.append(name+poetry_constraint(value))
+    return lines,python_requires
+
+
+def verify_python_runtime(base,requires):
+    p.require(p.IMAGE.fullmatch(base) and p.docker("image","inspect",base,"--format","{{.Id}}")==base,
+              "immutable Python base required")
+    actual=p.docker("run","--rm","--pull=never","--network=none","--ipc=none",
+                    "--read-only","--cap-drop=ALL","--security-opt=no-new-privileges",
+                    "--pids-limit=32","--memory=128m","--cpus=1","--user","65534:65534",
+                    "--entrypoint","python3",base,"-I","-S","-c",
+                    "import sys; print('.'.join(map(str,sys.version_info[:3])) if sys.version_info.releaselevel == 'final' else 'unsupported')",
+                    timeout=30)
+    p.require(re.fullmatch(r"\d{1,6}\.\d{1,6}\.\d{1,6}",actual),"unsupported Python runtime version")
+    version=tuple(map(int,actual.split(".")))
+    for part in requires.split(",") if requires else []:
+        op,raw=re.fullmatch(r"(==|!=|>=|<=|>|<)([0-9.]+)",part).groups()
+        target=tuple(map(int,raw.split(".")))
+        target=target+(0,)*(3-len(target))
+        valid={"==":version==target,"!=":version!=target,">=":version>=target,
+               "<=":version<=target,">":version>target,"<":version<target}[op]
+        p.require(valid,"Python runtime violates Poetry constraint")
+    return actual
+
+
 def static_requirements(ecosystem,root):
     def read(name):
         path=root/name
@@ -25,30 +97,61 @@ def static_requirements(ecosystem,root):
         return data,{"path":name,"sha256":hashlib.sha256(data).hexdigest()}
     if ecosystem=="npm":
         raw,evidence=read("package.json")
-        m=json.loads(raw)
+        def unique_object(pairs):
+            result={}
+            for key,value in pairs:
+                p.require(key not in result,"duplicate JSON manifest key")
+                result[key]=value
+            return result
+        m=json.loads(raw,object_pairs_hook=unique_object)
         p.require(isinstance(m,dict),"invalid package manifest")
         p.require(not any(m.get(k) for k in ("peerDependencies","optionalDependencies","bundledDependencies","bundleDependencies","workspaces","overrides")),
                   "unsupported nonstandard runtime dependency semantics")
         req=m.get("dependencies",{})
     elif ecosystem=="python":
-        if (root/"pyproject.toml").exists():
+        if (root/"setup.cfg").exists():
+            p.require(not any((root/name).exists() for name in ("pyproject.toml","requirements.txt","setup.py")),
+                      "conflicting setuptools configuration refused")
+            raw,evidence=read("setup.cfg")
+            cfg=configparser.ConfigParser(interpolation=None,strict=True)
+            try:
+                cfg.read_string(raw.decode("utf-8"))
+            except configparser.Error as exc:
+                raise ValueError("invalid static setuptools configuration") from exc
+            p.require(not cfg.defaults() and set(cfg.sections()) <= {"metadata","options","options.packages.find"}
+                      and cfg.has_section("options"),"unsupported setuptools sections")
+            options=cfg["options"]
+            p.require(set(options) <= {"install_requires","python_requires","packages","py_modules",
+                      "package_dir","zip_safe","include_package_data"}
+                      and "install_requires" in options,"explicit static setuptools runtime requirements required")
+            lines=[line.strip() for line in options["install_requires"].splitlines() if line.strip()]
+            if "python_requires" in options:
+                value=options["python_requires"].strip()
+                p.require(value.startswith(("==","!=",">=","<=",">","<")),"unsupported Python version constraint")
+                evidence["python_requires"]=poetry_constraint(value)
+        elif (root/"pyproject.toml").exists():
             raw,evidence=read("pyproject.toml")
             document=tomllib.loads(raw.decode("utf-8"))
             project=document.get("project")
-            p.require(isinstance(project,dict),"static PEP 621 dependencies required")
-            dynamic=project.get("dynamic",[])
-            p.require(isinstance(dynamic,list) and "dependencies" not in dynamic,
-                      "dynamic project dependencies refused")
             tool=document.get("tool",{})
             p.require(isinstance(tool,dict),"invalid build-tool metadata")
-            setuptools=tool.get("setuptools",{})
-            p.require(isinstance(setuptools,dict),"invalid setuptools metadata")
-            backend_dynamic=setuptools.get("dynamic",{})
-            # A backend can reference a dependency file even when project.dependencies
-            # looks empty. Such conflicting declarations are not a static closure.
-            p.require(isinstance(backend_dynamic,dict) and "dependencies" not in backend_dynamic,
-                      "dynamic setuptools dependencies refused")
-            lines=project.get("dependencies",[])
+            if "poetry" in tool:
+                lines,evidence["python_requires"]=poetry_requirements(document,root)
+            else:
+                p.require(isinstance(project,dict),"static PEP 621 dependencies required")
+                dynamic=project.get("dynamic",[])
+                p.require(isinstance(dynamic,list) and "dependencies" not in dynamic,
+                          "dynamic project dependencies refused")
+                tool=document.get("tool",{})
+                p.require(isinstance(tool,dict),"invalid build-tool metadata")
+                setuptools=tool.get("setuptools",{})
+                p.require(isinstance(setuptools,dict),"invalid setuptools metadata")
+                backend_dynamic=setuptools.get("dynamic",{})
+                # A backend can reference a dependency file even when project.dependencies
+                # looks empty. Such conflicting declarations are not a static closure.
+                p.require(isinstance(backend_dynamic,dict) and "dependencies" not in backend_dynamic,
+                          "dynamic setuptools dependencies refused")
+                lines=project.get("dependencies",[])
         else:
             raw,evidence=read("requirements.txt")
             lines=[line.strip() for line in raw.decode("utf-8").splitlines() if line.strip() and not line.lstrip().startswith("#")]
@@ -70,6 +173,8 @@ def static_requirements(ecosystem,root):
 
 def provision_from_manifest(ecosystem,root,cache,base):
     req,evidence=static_requirements(ecosystem,root)
+    if "python_requires" in evidence:
+        evidence["verified_python_runtime"]=verify_python_runtime(base,evidence["python_requires"])
     if req:
         proof=p.provision(ecosystem,req,cache,base)
     else:

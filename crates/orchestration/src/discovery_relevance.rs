@@ -2,7 +2,22 @@
 use std::{cmp::Reverse, collections::BTreeSet};
 
 fn terms(text: &str) -> BTreeSet<String> {
-    text.split(|c: char| !c.is_ascii_alphanumeric())
+    // Preserve normal word boundaries and recognize camelCase/PascalCase
+    // identifiers, including acronym transitions such as decodeHTMLEntities.
+    let chars: Vec<_> = text.chars().collect();
+    let mut separated = String::with_capacity(text.len());
+    for (i, &c) in chars.iter().enumerate() {
+        if i > 0 && c.is_ascii_uppercase() {
+            let prev = chars[i - 1];
+            let next_lower = chars.get(i + 1).is_some_and(char::is_ascii_lowercase);
+            if prev.is_ascii_lowercase() || (prev.is_ascii_uppercase() && next_lower) {
+                separated.push(' ');
+            }
+        }
+        separated.push(c);
+    }
+    separated
+        .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|s| (3..=64).contains(&s.len()))
         .map(str::to_ascii_lowercase)
         .filter(|s| {
@@ -44,14 +59,19 @@ pub(crate) fn match_score(purpose: &str, candidate: (&str, &str, &str)) -> usize
     let name_terms = terms(name);
     let entry_terms = terms(entrypoint);
     let desc_terms = terms(description);
-    query
-        .iter()
-        .map(|t| {
-            usize::from(name_terms.contains(t)) * 3
-                + usize::from(entry_terms.contains(t)) * 3
-                + usize::from(desc_terms.contains(t)) * 2
-        })
-        .sum()
+    // Coverage is primary: repeating one requirement term in multiple fields
+    // must not outweigh matching more distinct requirement terms. Field weights
+    // resolve ties without making metadata evidence a behavioral claim.
+    let mut coverage = 0;
+    let mut weighted = 0;
+    for t in &query {
+        let weight = usize::from(name_terms.contains(t)) * 3
+            + usize::from(entry_terms.contains(t)) * 3
+            + usize::from(desc_terms.contains(t)) * 2;
+        coverage += usize::from(weight > 0);
+        weighted += weight;
+    }
+    coverage * (8 * query.len() + 1) + weighted
 }
 
 pub(crate) fn ranked_indices(purpose: &str, candidates: &[(&str, &str, &str)]) -> Vec<usize> {
@@ -62,6 +82,25 @@ pub(crate) fn ranked_indices(purpose: &str, candidates: &[(&str, &str, &str)]) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn camel_case_callable_names_contribute_operation_and_subject_evidence() {
+        let candidates = [
+            (
+                "https://example.test/a/tools",
+                "report.js",
+                "Generic parser",
+            ),
+            (
+                "https://example.test/b/tools",
+                "parseQuantity.js",
+                "Utilities",
+            ),
+        ];
+        assert_eq!(ranked_indices("Parse quantity", &candidates), vec![1, 0]);
+        assert!(match_score("Decode HTML entities", ("", "decodeHTMLEntities", "")) > 0);
+        assert_eq!(match_score("Parse quantity", ("", "unrelated", "")), 0);
+    }
+
     #[test]
     fn metadata_ranking_preserves_every_alternative_and_prefers_direct_evidence() {
         let candidates = [
@@ -112,6 +151,36 @@ mod tests {
     }
 }
 
+// Type tier remains authoritative; this priority only orders advisory review.
+pub(crate) fn callable_review_priority<'a>(
+    rows: impl Iterator<Item = (&'a str, u64)>,
+) -> (u8, u64) {
+    rows.map(|(evidence, score)| {
+        let tier = match evidence {
+            "declared_compatible" if score > 0 => 3,
+            "declared_compatible" => 2,
+            "unknown_type" => 1,
+            _ => 0,
+        };
+        (tier, if tier == 0 { 0 } else { score })
+    })
+    .max()
+    .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod review_priority_tests {
+    use super::*;
+    #[test]
+    fn stronger_callable_names_break_unknown_type_ties_without_overruling_known_types() {
+        let generic = callable_review_priority([("unknown_type", 3)].into_iter());
+        let relevant = callable_review_priority([("unknown_type", 6)].into_iter());
+        assert!(relevant > generic);
+        assert!(callable_review_priority([("declared_compatible", 0)].into_iter()) > relevant);
+        assert!(callable_review_priority([("contradictory_type", 99)].into_iter()) < generic);
+    }
+}
+
 // Static observations never establish runtime compatibility.
 pub(crate) fn unary_type_evidence(
     input: &str,
@@ -149,6 +218,49 @@ mod callable_type_tests {
         assert_eq!(
             unary_type_evidence("integer", "text", "text", "text"),
             "contradictory_type"
+        );
+    }
+}
+
+#[cfg(test)]
+mod capability_coverage_tests {
+    use super::*;
+    #[test]
+    fn distinct_requirement_terms_beat_repetition_of_one_term() {
+        let candidates = [
+            (
+                "https://example.test/parse-filepath.git",
+                "index.js",
+                "npm parse-filepath: parses a filepath into an object",
+            ),
+            (
+                "https://example.test/parse-int.git",
+                "index.js",
+                "Strict integer parsing",
+            ),
+        ];
+        assert_eq!(
+            ranked_indices("Parse a base-ten integer string", &candidates),
+            vec![1, 0]
+        );
+    }
+    #[test]
+    fn predicates_require_subject_and_distinguishing_property() {
+        let candidates = [
+            (
+                "https://example.test/is-positive-integer.git",
+                "integer.js",
+                "check if a number is a positive integer",
+            ),
+            (
+                "https://example.test/is-even-integer.git",
+                "index.js",
+                "Check if an integer is even",
+            ),
+        ];
+        assert_eq!(
+            ranked_indices("Check whether an integer is even", &candidates),
+            vec![1, 0]
         );
     }
 }

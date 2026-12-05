@@ -1472,7 +1472,15 @@ fn python_unary_apis(path: &str, source: &str) -> Vec<PublicUnaryApi> {
                 .named_children(&mut children)
                 .filter(|n| n.kind() != "comment")
                 .collect::<Vec<_>>();
-            if args.len() != 1 || !matches!(args[0].kind(), "identifier" | "typed_parameter") {
+            // The scalar bridge supplies one positional argument. Python can
+            // bind it even if later positional parameters have defaults.
+            if args.is_empty()
+                || args.len() > 8
+                || !matches!(args[0].kind(), "identifier" | "typed_parameter")
+                || args[1..].iter().any(|arg| {
+                    !matches!(arg.kind(), "default_parameter" | "typed_default_parameter")
+                })
+            {
                 return None;
             }
             let scalar = |raw: &str| match raw.trim() {
@@ -1491,12 +1499,35 @@ fn python_unary_apis(path: &str, source: &str) -> Vec<PublicUnaryApi> {
             } else {
                 "unknown"
             };
+            let body = node.child_by_field_name("body")?;
+            // A generator is not a synchronous scalar-returning callable.
+            // Ignore nested scope bodies, but examine their defaults/decorators.
+            let mut pending = vec![body];
+            while let Some(current) = pending.pop() {
+                if current.kind() == "yield" {
+                    return None;
+                }
+                let nested_body = if matches!(
+                    current.kind(),
+                    "function_definition" | "lambda" | "class_definition"
+                ) {
+                    current.child_by_field_name("body")
+                } else {
+                    None
+                };
+                let mut cursor = current.walk();
+                pending.extend(
+                    current
+                        .named_children(&mut cursor)
+                        .filter(|child| Some(*child) != nested_body),
+                );
+            }
             Some(PublicUnaryApi {
                 path: path.into(),
                 symbol: name.into(),
                 input: input.into(),
                 output: output.into(),
-                implementation_terms: bounded_api_terms(text(node.child_by_field_name("body")?)?),
+                implementation_terms: bounded_api_terms(text(body)?),
                 documentation: String::new(),
             })
         })
@@ -1816,6 +1847,39 @@ pub fn inspect_public_unary_apis(
 #[cfg(test)]
 mod public_unary_tests {
     use super::*;
+    #[test]
+    fn python_scalar_inventory_excludes_generators_but_keeps_nested_generators() {
+        let apis = inspect_unary_source(
+            "Python",
+            "tokens.py",
+            "def stream_words(s):\n    for word in s.split():\n        yield word\n\ndef forward(s):\n    yield from s\n\ndef normalize(s):\n    def tokens():\n        yield s\n    return ''.join(tokens())\n",
+        );
+        assert_eq!(
+            apis.iter().map(|a| a.symbol.as_str()).collect::<Vec<_>>(),
+            vec!["normalize"]
+        );
+    }
+    #[test]
+    fn unary_inventory_recovers_explicit_static_class_methods() {
+        let apis = inspect_unary_source("Python", "convert.py",
+            "class Converter:\n    @staticmethod\n    def convert(n: int) -> str:\n        return str(n)\n    def instance(self, n):\n        return n\n    @classmethod\n    def factory(cls, n):\n        return cls()\n    @staticmethod\n    def stream(n):\n        yield n\n");
+        assert_eq!(apis.iter().map(|a| a.symbol.as_str()).collect::<Vec<_>>(), vec!["Converter.convert"]);
+        assert_eq!(apis[0].input, "integer");
+        assert_eq!(apis[0].output, "text");
+    }
+    #[test]
+    fn unary_inventory_accepts_defaulted_trailing_parameters() {
+        let apis = inspect_unary_source(
+            "Python",
+            "convert.py",
+            "def convert(n: int, locale: str = 'en') -> str:\n    return str(n)\n\ndef normalize(text: str, trim=True) -> str:\n    return text.strip()\n\ndef required(n, locale):\n    return n\n\ndef variadic(n, *args):\n    return n\n\ndef keyword_only(*, n):\n    return n\n",
+        );
+        assert_eq!(
+            apis.iter().map(|a| a.symbol.as_str()).collect::<Vec<_>>(),
+            vec!["convert", "normalize"]
+        );
+        assert_eq!(apis[0].input, "integer");
+    }
     #[test]
     fn inventories_only_unary_callable_shapes() {
         let p = python_unary_apis(

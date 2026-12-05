@@ -286,6 +286,8 @@ fn relevant_manifest_paths(
         "tsconfig.json",
         "pyproject.toml",
         "requirements.txt",
+        "setup.cfg",
+        "setup.py",
         "go.mod",
         "composer-native.txt",
         "pom.xml",

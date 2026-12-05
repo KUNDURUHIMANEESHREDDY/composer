@@ -387,7 +387,42 @@ fn import_targets(node: Node<'_>, language: SourceLanguage, source: &[u8]) -> Ve
             if node.kind() == "import_from_statement" {
                 let text = text.trim().strip_prefix("from ").unwrap_or(text.trim());
                 let module = text.split(" import ").next().unwrap_or(text).trim();
-                vec![module.to_owned()]
+                if !module.is_empty() && module.bytes().all(|b| b == b'.') {
+                    // Bare relative imports can load real sibling modules. Preserve
+                    // the imported names (not aliases), leaving wildcard/unknown
+                    // names unresolved rather than inventing source files.
+                    let mut cursor = node.walk();
+                    let targets = node
+                        .children_by_field_name("name", &mut cursor)
+                        .filter_map(|name| {
+                            let name = if name.kind() == "aliased_import" {
+                                name.child_by_field_name("name")?
+                            } else {
+                                name
+                            };
+                            let value = source_text(name, source)?;
+                            if value.is_empty()
+                                || !value.split('.').all(|part| {
+                                    let mut chars = part.chars();
+                                    chars
+                                        .next()
+                                        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                                        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+                                })
+                            {
+                                return None;
+                            }
+                            Some(format!("{module}{value}"))
+                        })
+                        .collect::<Vec<_>>();
+                    if targets.is_empty() {
+                        vec![module.to_owned()]
+                    } else {
+                        targets
+                    }
+                } else {
+                    vec![module.to_owned()]
+                }
             } else {
                 let text = text.trim().strip_prefix("import ").unwrap_or(text.trim());
                 text.split(',')
