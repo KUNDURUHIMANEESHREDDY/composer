@@ -91,6 +91,6 @@ mod recovery_tests {
             unique_release_tag(&[a.clone(), a.to_ascii_uppercase()]),
             Some(a.clone())
         );
-        assert_eq!(unique_release_tag(&[a.clone()]), Some(a));
+        assert_eq!(unique_release_tag(std::slice::from_ref(&a)), Some(a));
     }
 }
