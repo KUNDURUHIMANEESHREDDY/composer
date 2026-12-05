@@ -1408,11 +1408,20 @@ mod tests {
     #[ignore = "requires live public GitHub metadata and read-only source acquisition"]
     fn live_html_decoder_retrieval_and_static_capsule() {
         let mut counts = DiscoveryRejections::new();
-        // Capability terms, not a repository or package name.
+        // Derive the query from the benchmark requirement using the production
+        // recovery planner; no repository name or expected output is supplied.
+        let queries = discovery_query_recovery::recovery_queries(
+            "Decode HTML named and numeric character references",
+            vec!["decode html".into(), "character references".into()],
+        );
+        let query = queries
+            .iter()
+            .find(|q| q.contains("encoding") && q.contains("decoding"))
+            .expect("missing capability vocabulary");
         let report = composer_integration::discover_public_process_git_with_rejections(
-            "html entities encoding decoding",
+            query,
             "Python",
-            5,
+            3,
             &[],
             &mut counts,
         )

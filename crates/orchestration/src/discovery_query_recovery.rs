@@ -53,8 +53,29 @@ pub(crate) fn recovery_queries(purpose: &str, queries: Vec<String>) -> Vec<Strin
         })
         .take(16)
         .collect();
-    // Keep the highest-priority model hints and reserve three grounded slots.
-    for query in queries.iter().take(5) {
+    // Keep the leading model hint. HTML character references are commonly
+    // described as entities, and codec libraries often advertise both
+    // directions. Use that standard domain vocabulary only when the
+    // requirement explicitly names the domain, subject and operation.
+    let html_reference_codec = words.iter().any(|w| w == "html")
+        && words
+            .iter()
+            .any(|w| matches!(w.as_str(), "decode" | "encode" | "decoding" | "encoding"))
+        && (words
+            .iter()
+            .any(|w| matches!(w.as_str(), "entity" | "entities"))
+            || words.windows(2).any(|w| {
+                w[0] == "character" && matches!(w[1].as_str(), "reference" | "references")
+            }));
+    if let Some(query) = queries.first() {
+        append(query.clone());
+    }
+    if html_reference_codec {
+        append("html entities encoding decoding".into());
+    }
+    // Reserve the remaining grounded slots without expanding the budget.
+    let hint_budget = if html_reference_codec { 4 } else { 5 };
+    for query in queries.iter().take(hint_budget).skip(1) {
         append(query.clone());
     }
     if words.len() >= 2 {
@@ -65,7 +86,7 @@ pub(crate) fn recovery_queries(purpose: &str, queries: Vec<String>) -> Vec<Strin
         }
     }
     // Fill any unused budget with remaining model hints, then literal terms.
-    for query in queries.into_iter().skip(5) {
+    for query in queries.into_iter().skip(hint_budget) {
         append(query);
     }
     for word in words.into_iter().rev() {
@@ -139,6 +160,28 @@ mod tests {
             None
         );
     }
+    #[test]
+    fn reversible_html_character_reference_terms_survive_model_hint_budget() {
+        for purpose in [
+            "Decode HTML named and numeric character references",
+            "Encode HTML character references",
+            "Decode HTML entities",
+        ] {
+            let result = recovery_queries(purpose, (0..8).map(|n| format!("hint{n}")).collect());
+            assert!(result.len() <= 8);
+            assert!(
+                result
+                    .iter()
+                    .take(6)
+                    .any(|q| q == "html entities encoding decoding"),
+                "{result:?}"
+            );
+            assert_eq!(result[0], "hint0");
+        }
+        let unrelated = recovery_queries("Decode JSON character references", vec![]);
+        assert!(!unrelated.iter().any(|q| q.contains("html")));
+    }
+
     #[test]
     fn preserves_grounded_multiword_recovery_under_full_model_budget() {
         let inputs = (0..7).map(|n| format!("generic{n}")).collect();

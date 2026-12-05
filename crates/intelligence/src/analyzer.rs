@@ -131,32 +131,31 @@ pub fn analyze_repository(repository_root: &Path) -> Result<RepositoryGraph, Ana
                 && resolved_files[0]
                     .file_name()
                     .is_some_and(|n| n == "__init__.py")
+                && let Some(package) = resolved_files[0].parent()
             {
-                if let Some(package) = resolved_files[0].parent() {
-                    for member in &import.python_members {
-                        let base = package.join(member);
-                        let paths = [base.with_extension("py"), base.join("__init__.py")]
-                            .into_iter()
-                            .filter(|path| source_file_set.contains(path))
-                            .collect::<Vec<_>>();
-                        if paths.is_empty() {
-                            continue;
-                        }
-                        let unique = paths.len() == 1;
-                        imports.push(ImportDependency {
-                            source_file: source_file.clone(),
-                            target: format!("{}.{}", import.target, member),
-                            kind: import.kind.clone(),
-                            line: import.line,
-                            resolution: if unique {
-                                ImportResolution::Local
-                            } else {
-                                ImportResolution::Ambiguous
-                            },
-                            resolved_file: if unique { paths.first().cloned() } else { None },
-                            resolved_files: if unique { paths } else { Vec::new() },
-                        });
+                for member in &import.python_members {
+                    let base = package.join(member);
+                    let paths = [base.with_extension("py"), base.join("__init__.py")]
+                        .into_iter()
+                        .filter(|path| source_file_set.contains(path))
+                        .collect::<Vec<_>>();
+                    if paths.is_empty() {
+                        continue;
                     }
+                    let unique = paths.len() == 1;
+                    imports.push(ImportDependency {
+                        source_file: source_file.clone(),
+                        target: format!("{}.{}", import.target, member),
+                        kind: import.kind.clone(),
+                        line: import.line,
+                        resolution: if unique {
+                            ImportResolution::Local
+                        } else {
+                            ImportResolution::Ambiguous
+                        },
+                        resolved_file: if unique { paths.first().cloned() } else { None },
+                        resolved_files: if unique { paths } else { Vec::new() },
+                    });
                 }
             }
             imports.push(ImportDependency {
