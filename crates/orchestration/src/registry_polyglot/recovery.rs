@@ -28,7 +28,7 @@ pub(crate) fn rank_schema_for(input: &Value) -> Value {
     }
     schema
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PlanStage {
     name: String,
@@ -427,6 +427,11 @@ fn recover_with(
     // validated stage identifiers and a bounded failure class back to the model;
     // never propagate arbitrary registry errors or review inventory.
     let discovery_attempts = std::cell::Cell::new(0u32);
+    // Retain only successful public selections for the identical ordered
+    // stage. Review admission and behavioral verification remain separate.
+    let completed =
+        std::cell::RefCell::new(Vec::<(usize, PlanStage, Vec<Candidate>, Vec<String>)>::new());
+
     let plan = retry_json::<Plan, _>(
         model,
         PLAN_SYSTEM,
@@ -436,7 +441,13 @@ fn recover_with(
             discovery_attempts.set(discovery_attempts.get() + 1);
             stages
                 .into_iter()
-                .map(|stage| {
+                .enumerate()
+                .map(|(index, stage)| {
+                    if let Some((_, previous, names, selected)) = completed.borrow().iter().find(|(i, p, _, _)| {
+                        *i == index && p.name == stage.name && p.language == stage.language && p.purpose == stage.purpose
+                    }) {
+                        return Ok((previous.clone(), names.clone(), selected.clone()));
+                    }
                     let names = search(&stage).map_err(|_| {
                         format!("Public search failed for stage {}; use different precise package keywords and preserve the required languages and order", stage.name)
                     })?;
@@ -448,6 +459,8 @@ fn recover_with(
                     if selected.is_empty() {
                         return Err(format!("No suitable public package for stage {}; revise precise search terms", stage.name));
                     }
+                    completed.borrow_mut().retain(|(i, _, _, _)| *i != index);
+                    completed.borrow_mut().push((index, stage.clone(), names.clone(), selected.clone()));
                     Ok((stage, names, selected))
                 })
                 .collect::<Result<Vec<_>, String>>()
@@ -542,6 +555,36 @@ mod tests {
             .is_err()
         );
     }
+    #[test]
+    fn recovery_preserves_successful_stage_when_later_search_fails() {
+        let first = std::cell::Cell::new(0);
+        let second = std::cell::Cell::new(0);
+        let (stages, _) = recover_with(
+            &SearchModel,
+            "Convert text in Python, then identify parity in JavaScript",
+            "model proposal rejected",
+            |stage| {
+                if stage.language == "python" {
+                    first.set(first.get() + 1);
+                    if first.get() == 1 {
+                        return Ok(vec!["encoding-tool".into()]);
+                    }
+                    return Err("previously successful search is now unavailable".into());
+                }
+                second.set(second.get() + 1);
+                if second.get() == 1 {
+                    return Err("temporary public search failure".into());
+                }
+                Ok(vec!["odd-tool".into()])
+            },
+        )
+        .unwrap();
+        assert_eq!(stages[0].package_candidates, ["encoding-tool"]);
+        assert_eq!(stages[1].package_candidates, ["odd-tool"]);
+        assert_eq!(first.get(), 1);
+        assert_eq!(second.get(), 2);
+    }
+
     #[test]
     fn exhausted_public_search_replans_within_existing_budget() {
         let calls = std::cell::Cell::new(0);
