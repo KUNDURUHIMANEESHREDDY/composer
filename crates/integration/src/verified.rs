@@ -19,7 +19,7 @@ use crate::{RustWiringOptions, verify_capsule, wire::wire_rust_module_for_verifi
 const DEFAULT_IMAGE: &str = "rust:1.99-slim";
 const SYSTEM_LIBS_IMAGE: &str = "docker.io/library/rust@sha256:8a4e90c7946b74626488b1446f712c0fe0ed1a596cbd3d871684bc9c5433ae07";
 const NIGHTLY_IMAGE: &str = "docker.io/rustlang/rust@sha256:eb59a92b7f3abf22b62141998ad2f2b477425ccd2f796a1dd87e79bc78beccab";
-const GUNGRAUN_IMAGE: &str = "composer-verifier-gungraun:0.20.0";
+const GUNGRAUN_IMAGE: &str = "composer-verifier-gungraun:0.20.1";
 const RUSTC_DEV_IMAGE: &str = "composer-verifier-rustc-dev:nightly-2026-11-25";
 
 fn validated_verifier_image(value: Option<&str>) -> Result<&'static str, VerifiedRustError> {
@@ -27,7 +27,7 @@ fn validated_verifier_image(value: Option<&str>) -> Result<&'static str, Verifie
         None | Some("stable") => Ok(DEFAULT_IMAGE),
         Some("nightly-2026-11-25") => Ok(NIGHTLY_IMAGE),
         Some("stable-system-libs") => Ok(SYSTEM_LIBS_IMAGE),
-        Some("nightly-gungraun-0.20.0") => Ok(GUNGRAUN_IMAGE),
+        Some("nightly-gungraun-0.20.1") => Ok(GUNGRAUN_IMAGE),
         Some("nightly-rustc-dev-2026-11-25") => Ok(RUSTC_DEV_IMAGE),
         _ => Err(VerifiedRustError::Unsafe(
             "unsupported COMPOSER_VERIFIER_TOOLCHAIN".into(),
@@ -61,7 +61,7 @@ fn verifier_toolchain_is_allowlisted() {
         SYSTEM_LIBS_IMAGE
     );
     assert_eq!(
-        validated_verifier_image(Some("nightly-gungraun-0.20.0")).unwrap(),
+        validated_verifier_image(Some("nightly-gungraun-0.20.1")).unwrap(),
         GUNGRAUN_IMAGE
     );
     assert_eq!(
@@ -276,6 +276,7 @@ pub fn compose_verified_rust(
             resolve_only,
             strict_locked: true,
             strict_workspace: false,
+            resolution_pin: None,
         };
         docker_build_internal(
             &staged,
@@ -1299,7 +1300,7 @@ fn verify_locked_source_constraints(
     Ok(reconciled)
 }
 
-fn read_bounded_cargo_lock(path: &Path) -> Result<Vec<u8>, VerifiedRustError> {
+pub(crate) fn read_bounded_cargo_lock(path: &Path) -> Result<Vec<u8>, VerifiedRustError> {
     use std::io::Read;
     const LIMIT: u64 = 8 * 1024 * 1024;
     let meta = fs::symlink_metadata(path)?;
@@ -1440,6 +1441,7 @@ pub(crate) fn docker_build(
             resolve_only: false,
             strict_locked: false,
             strict_workspace: false,
+            resolution_pin: None,
         },
     )
 }
@@ -1474,6 +1476,7 @@ pub(crate) fn docker_build_with_git_cache(
             resolve_only: false,
             strict_locked: false,
             strict_workspace: false,
+            resolution_pin: None,
         },
     )
 }
@@ -1687,6 +1690,11 @@ fn verifier_rustflags_are_bounded() {
     );
 }
 
+pub(crate) struct LockResolution<'a> {
+    pub workspace: bool,
+    pub pin: Option<(&'a str, &'a str)>,
+}
+
 /// Resolve only; no third-party build scripts or tests run in this phase.
 pub(crate) fn docker_resolve_lock(
     staged: &Path,
@@ -1695,8 +1703,12 @@ pub(crate) fn docker_resolve_lock(
     git_cache: Option<&Path>,
     image_id: &str,
     user: &str,
-    workspace: bool,
+    resolution: LockResolution<'_>,
 ) -> Result<String, VerifiedRustError> {
+    let LockResolution {
+        workspace,
+        pin: resolution_pin,
+    } = resolution;
     docker_build_internal(
         staged,
         results,
@@ -1713,6 +1725,7 @@ pub(crate) fn docker_resolve_lock(
             resolve_only: true,
             strict_locked: false,
             strict_workspace: workspace,
+            resolution_pin,
         },
     )
 }
@@ -1742,6 +1755,7 @@ pub(crate) fn docker_build_strict(
             resolve_only: false,
             strict_locked: true,
             strict_workspace: workspace,
+            resolution_pin: None,
         },
     )
 }
@@ -1771,6 +1785,7 @@ pub(crate) fn docker_check_candidate(
             resolve_only: false,
             strict_locked: true,
             strict_workspace: workspace,
+            resolution_pin: None,
         },
     )
 }
@@ -1781,6 +1796,7 @@ struct DockerBuildPolicy<'a> {
     resolve_only: bool,
     strict_locked: bool,
     strict_workspace: bool,
+    resolution_pin: Option<(&'a str, &'a str)>,
 }
 
 fn docker_build_internal(
@@ -1798,6 +1814,7 @@ fn docker_build_internal(
         resolve_only,
         strict_locked,
         strict_workspace,
+        resolution_pin,
     } = policy;
     let contract_focused = scope.contract_focused;
     let workspace_member_package = scope.member_package;
@@ -1851,6 +1868,8 @@ fn docker_build_internal(
         // Capsule preflight: Cargo updates the existing lock incrementally
         // rather than discarding compatible pins with generate-lockfile.
         "set -eu; cp -R /input/. /work/; cargo tree --offline --depth 2; cp Cargo.lock /results/Cargo.lock"
+    } else if resolve_only && resolution_pin.is_some() {
+        "set -eu; cp -R /input/. /work/; cargo update --offline -p \"$COMPOSER_RESOLVE_PACKAGE\" --precise \"$COMPOSER_RESOLVE_VERSION\"; cargo metadata --locked --offline --all-features --format-version 1 > /results/cargo-metadata.json; cp Cargo.lock /results/Cargo.lock"
     } else if resolve_only && (git_cache.is_some() || strict_workspace) {
         "set -eu; cp -R /input/. /work/; cargo generate-lockfile --offline; cargo metadata --locked --offline --all-features --format-version 1 > /results/cargo-metadata.json; cp Cargo.lock /results/Cargo.lock"
     } else if resolve_only {
@@ -1941,6 +1960,27 @@ fn docker_build_internal(
         "--mount",
         &mount_arg(results, "/results", false)?,
     ]);
+    if let Some((package, version)) = resolution_pin {
+        let valid = package.split_once('@').is_some_and(|(name, current)| {
+            !name.is_empty()
+                && name.len() <= 64
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                && semver::Version::parse(current).is_ok_and(|v| v.to_string() == current)
+        });
+        if !resolve_only
+            || strict_locked
+            || !valid
+            || !semver::Version::parse(version).is_ok_and(|v| v.to_string() == version)
+        {
+            return Err(VerifiedRustError::Unsafe(
+                "invalid reviewed resolution selector".into(),
+            ));
+        }
+        cmd.arg(format!("--env=COMPOSER_RESOLVE_PACKAGE={package}"));
+        cmd.arg(format!("--env=COMPOSER_RESOLVE_VERSION={version}"));
+    }
     if let Some(package) = workspace_member_package {
         if package.len() > 80
             || package.is_empty()

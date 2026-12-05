@@ -4,9 +4,9 @@ set -euo pipefail
 # prebuilt runner images; Docker verification still uses --pull=never and
 # --network=none with an image content ID and the same sandbox restrictions.
 case "${1:-}" in
-  nightly-gungraun-0.20.0)
+  nightly-gungraun-0.20.1)
     dockerfile=scripts/Dockerfile.gungraun-verifier
-    tag=composer-verifier-gungraun:0.20.0
+    tag=composer-verifier-gungraun:0.20.1
     ;;
   nightly-rustc-dev-2026-11-25)
     dockerfile=scripts/Dockerfile.rustc-dev-verifier

@@ -239,6 +239,90 @@ fn verify_archive_bounded(
     compare_archive(&bytes, &source, &prefix, budget)
 }
 
+/// Identify a single explicit, unambiguous reviewed replacement for an
+/// unapproved registry version. This is resolution guidance only: the complete
+/// lockfile and archive verification must still succeed before any build.
+pub(crate) fn reviewed_resolution_retry(
+    lock: &Path,
+    pins: &std::collections::BTreeMap<String, String>,
+) -> Result<Option<(String, String)>, VerifiedRustError> {
+    let bytes = regular_bytes(lock, 4 * 1024 * 1024)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| refused("invalid lockfile UTF-8"))?;
+    let parsed: toml::Value =
+        toml::from_str(text).map_err(|e| VerifiedRustError::Toml(e.to_string()))?;
+    let rows = parsed
+        .get("package")
+        .and_then(toml::Value::as_array)
+        .ok_or_else(|| refused("missing lock package list"))?;
+    if rows.is_empty() || rows.len() > MAX_CLOSURE_PACKAGES {
+        return Err(refused("lock package count outside strict bounds"));
+    }
+    for row in rows {
+        if row.get("source").and_then(toml::Value::as_str)
+            != Some("registry+https://github.com/rust-lang/crates.io-index")
+        {
+            continue;
+        }
+        let name = row
+            .get("name")
+            .and_then(toml::Value::as_str)
+            .ok_or_else(|| refused("missing package name"))?;
+        let version = row
+            .get("version")
+            .and_then(toml::Value::as_str)
+            .ok_or_else(|| refused("missing version"))?;
+        if name.is_empty()
+            || name.len() > 64
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            || !semver::Version::parse(version).is_ok_and(|v| v.to_string() == version)
+        {
+            return Err(refused("invalid registry package identity"));
+        }
+        let key = format!("{name}@{version}");
+        if pins.contains_key(&key) {
+            continue;
+        }
+        let prefix = format!("{name}@");
+        let alternatives = pins
+            .iter()
+            .filter_map(|(k, digest)| {
+                let candidate = k.strip_prefix(&prefix)?;
+                (valid_digest(digest)
+                    && semver::Version::parse(candidate).is_ok_and(|v| v.to_string() == candidate))
+                .then_some(candidate)
+            })
+            .collect::<Vec<_>>();
+        if alternatives.len() != 1 {
+            return Err(refused(&format!(
+                "unapproved resolved dependency {key}; no unique reviewed replacement"
+            )));
+        }
+        return Ok(Some((key, alternatives[0].to_owned())));
+    }
+    Ok(None)
+}
+
+#[test]
+fn reviewed_resolution_retry_never_invents_an_approval() {
+    let lock =
+        std::env::temp_dir().join(format!("composer-approval-{}.lock", uuid::Uuid::new_v4()));
+    fs::write(&lock, "[[package]]\nname='example'\nversion='1.0.2'\nsource='registry+https://github.com/rust-lang/crates.io-index'\n").unwrap();
+    let mut pins = std::collections::BTreeMap::new();
+    assert!(reviewed_resolution_retry(&lock, &pins).is_err());
+    pins.insert("example@1.0.1".into(), "a".repeat(64));
+    assert_eq!(
+        reviewed_resolution_retry(&lock, &pins).unwrap(),
+        Some(("example@1.0.2".into(), "1.0.1".into()))
+    );
+    pins.insert("example@1.0.0".into(), "b".repeat(64));
+    assert!(reviewed_resolution_retry(&lock, &pins).is_err());
+    pins.insert("example@1.0.2".into(), "c".repeat(64));
+    assert!(reviewed_resolution_retry(&lock, &pins).unwrap().is_none());
+    fs::remove_file(lock).unwrap();
+}
+
 /// Check every nonlocal lockfile package, including optional/dev dependencies.
 /// Refuse alternate registries, Git dependencies, path dependencies and missing
 /// pins; this strict mode currently supports one standalone root package.

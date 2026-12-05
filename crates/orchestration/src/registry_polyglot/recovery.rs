@@ -309,16 +309,34 @@ fn recover_with(
         return Err("invalid recovery requirement".into());
     }
     // Do not pass package guesses or review data. The failure class is enough.
+    // A syntactically valid plan can still exhaust public discovery. Feed only
+    // validated stage identifiers and a bounded failure class back to the model;
+    // never propagate arbitrary registry errors or review inventory.
+    let discovery_attempts = std::cell::Cell::new(0u32);
     let plan = retry_json::<Plan, _>(
         model,
         PLAN_SYSTEM,
         json!({"requirement":requirement,"failure_class":if previous.starts_with("model proposal rejected"){"invalid open proposal"}else{"open registry candidate exhaustion"}}),
-        validate_plan,
+        |raw| {
+            let stages = validate_plan(raw)?;
+            discovery_attempts.set(discovery_attempts.get() + 1);
+            stages
+                .into_iter()
+                .map(|stage| {
+                    let names = search(&stage).map_err(|_| {
+                        format!("Public search failed for stage {}; use different precise package keywords and preserve the required languages and order", stage.name)
+                    })?;
+                    if names.is_empty() {
+                        return Err(format!("No public candidates for stage {}; use different precise package keywords", stage.name));
+                    }
+                    Ok((stage, names))
+                })
+                .collect::<Result<Vec<_>, String>>()
+        },
     )?;
     let mut stages = Vec::new();
     let mut evidence = Vec::new();
-    for p in plan {
-        let names = search(&p)?;
+    for (p, names) in plan {
         let selected = rank_candidates(model, &p.language, &p.purpose, &names)
             .map_err(|e| format!("package ranking for {}: {e}", p.name))?;
         if selected.is_empty() {
@@ -327,7 +345,7 @@ fn recover_with(
                 p.name
             ));
         }
-        evidence.push(json!({"stage":p.name,"language":p.language,"search_terms":p.search_terms,"public_candidates":names.iter().map(|c| &c.name).collect::<Vec<_>>(),"ranked_names":selected,"review_inventory_exposed":false}));
+        evidence.push(json!({"stage":p.name,"language":p.language,"search_terms":p.search_terms,"public_candidates":names.iter().map(|c| &c.name).collect::<Vec<_>>(),"ranked_names":selected,"review_inventory_exposed":false,"discovery_attempts":discovery_attempts.get()}));
         stages.push(Stage {
             name: p.name,
             language: p.language,
@@ -412,6 +430,43 @@ mod tests {
             )
             .is_err()
         );
+    }
+    #[test]
+    fn exhausted_public_search_replans_within_existing_budget() {
+        let calls = std::cell::Cell::new(0);
+        let (stages, evidence) = recover_with(
+            &SearchModel,
+            "Convert text in Python, then identify parity in JavaScript",
+            "model proposal rejected",
+            |p| {
+                if p.language == "python" {
+                    return Ok(vec!["encoding-tool".into()]);
+                }
+                calls.set(calls.get() + 1);
+                if calls.get() == 1 {
+                    return Err("public search found no candidates".into());
+                }
+                Ok(vec!["odd-tool".into()])
+            },
+        )
+        .unwrap();
+        assert_eq!(calls.get(), 2);
+        assert_eq!(stages[1].package_candidates, ["odd-tool"]);
+        assert_eq!(evidence[1]["discovery_attempts"], 2);
+        let exhausted = std::cell::Cell::new(0);
+        assert!(
+            recover_with(
+                &SearchModel,
+                "Convert text in Python, then identify parity in JavaScript",
+                "model proposal rejected",
+                |_| {
+                    exhausted.set(exhausted.get() + 1);
+                    Ok(vec![])
+                },
+            )
+            .is_err()
+        );
+        assert_eq!(exhausted.get(), 3);
     }
     struct RankingModel<'a> {
         replies: &'a [&'a str],

@@ -643,8 +643,47 @@ fn verify_upstream_crate_internal(
                 options.strict_git_cache.as_deref(),
                 &image_id,
                 &user,
-                layout.is_workspace,
+                crate::verified::LockResolution {
+                    workspace: layout.is_workspace,
+                    pin: None,
+                },
             )?;
+            // Keep the strict approval gate intact. When Cargo chose an
+            // unreviewed version, retry only an explicit unique reviewed pin.
+            // All retries are offline and resolve-only; no candidate is built.
+            let mut attempted = std::collections::BTreeSet::new();
+            loop {
+                let resolved = results.join("Cargo.lock");
+                let Some((package, version)) =
+                    crate::registry_provenance::reviewed_resolution_retry(&resolved, pins)?
+                else {
+                    break;
+                };
+                if attempted.len() >= 4 || !attempted.insert((package.clone(), version.clone())) {
+                    return Err(VerifiedRustError::Unsafe(
+                        "reviewed dependency resolution retry budget exhausted".into(),
+                    ));
+                }
+                let bytes = crate::verified::read_bounded_cargo_lock(&resolved)?;
+                fs::write(staged.join("Cargo.lock"), bytes)?;
+                fs::remove_file(&resolved)?;
+                let metadata = results.join("cargo-metadata.json");
+                if metadata.exists() {
+                    fs::remove_file(&metadata)?;
+                }
+                crate::verified::docker_resolve_lock(
+                    &staged,
+                    &results,
+                    &options.registry_cache,
+                    options.strict_git_cache.as_deref(),
+                    &image_id,
+                    &user,
+                    crate::verified::LockResolution {
+                        workspace: layout.is_workspace,
+                        pin: Some((&package, &version)),
+                    },
+                )?;
+            }
             if options.strict_git_cache.is_some() || layout.is_workspace {
                 let metadata = results.join("cargo-metadata.json");
                 if fs::metadata(&metadata)?.len() > 8 * 1024 * 1024 {

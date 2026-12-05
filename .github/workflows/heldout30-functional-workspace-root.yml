@@ -64,7 +64,7 @@ jobs:
           - case: uuid
             timeout: 240
             features: default
-            toolchain: nightly-gungraun-0.20.0
+            toolchain: nightly-gungraun-0.20.1
             repository: uuid-rs/uuid
           - case: crossbeam
             timeout: 240
@@ -87,7 +87,7 @@ jobs:
             stable) bash scripts/prefetch-pinned-rust-verifier.sh ;;
             nightly-2026-11-25)
               docker pull --platform=linux/amd64 docker.io/rustlang/rust@sha256:eb59a92b7f3abf22b62141998ad2f2b477425ccd2f796a1dd87e79bc78beccab ;;
-            nightly-gungraun-0.20.0|nightly-rustc-dev-2026-11-25)
+            nightly-gungraun-0.20.1|nightly-rustc-dev-2026-11-25)
               bash scripts/prefetch-extended-rust-verifier.sh '${{ matrix.toolchain }}' ;;
             *) exit 1 ;;
           esac
