@@ -121,6 +121,72 @@ fn rank_public_candidates(
     purpose: &str,
     candidates: &[Candidate],
 ) -> Result<Vec<String>, String> {
+    // Large comparison tables can obscure relevant candidates for a small
+    // model. Compare disjoint groups, then compare only positively selected
+    // group selections. At most four groups and three merge comparisons; no review
+    // inventory, inferred approval, or retry of a group's abstention.
+    if candidates.len() > 4 {
+        let (registry, _) = ecosystem(language).ok_or("unsupported ranking language")?;
+        if candidates.len() > 16
+            || candidates.iter().any(|c| !valid_name(registry, &c.name))
+            || candidates
+                .iter()
+                .map(|c| &c.name)
+                .collect::<BTreeSet<_>>()
+                .len()
+                != candidates.len()
+        {
+            return Err("invalid public candidate list".into());
+        }
+        let mut ranked_groups = Vec::new();
+        for group in candidates.chunks(4) {
+            let mut ranked = std::collections::VecDeque::new();
+            for name in rank_candidates(model, language, purpose, group)? {
+                let candidate = group
+                    .iter()
+                    .find(|c| c.name == name)
+                    .ok_or("ranking selection missing from public group")?;
+                ranked.push_back(candidate.clone());
+            }
+            if !ranked.is_empty() {
+                ranked_groups.push(ranked);
+            }
+        }
+        // Merge ranked groups using only their current highest-ranked
+        // candidates. Advance the selected group, retaining its alternatives.
+        // At most three merge comparisons, each with at most four candidates.
+        let mut selected = Vec::new();
+        while selected.len() < 3 {
+            ranked_groups.retain(|group| !group.is_empty());
+            if ranked_groups.is_empty() {
+                break;
+            }
+            if ranked_groups.len() == 1 {
+                selected.extend(
+                    ranked_groups[0]
+                        .iter()
+                        .take(3 - selected.len())
+                        .map(|c| c.name.clone()),
+                );
+                break;
+            }
+            let heads = ranked_groups
+                .iter()
+                .filter_map(|g| g.front().cloned())
+                .collect::<Vec<_>>();
+            let ranked = rank_candidates(model, language, purpose, &heads)?;
+            let Some(winner) = ranked.first() else {
+                break;
+            };
+            let group = ranked_groups
+                .iter_mut()
+                .find(|g| g.front().is_some_and(|c| &c.name == winner))
+                .ok_or("ranking selection missing from group heads")?;
+            let chosen = group.pop_front().ok_or("selected group is empty")?;
+            selected.push(chosen.name);
+        }
+        return Ok(selected);
+    }
     let mut selected = rank_candidates(model, language, purpose, candidates)?;
     if language == "go" && !selected.is_empty() && selected.len() < 3 {
         let remaining = candidates
@@ -757,6 +823,85 @@ mod tests {
             search_terms: vec!["dateparse".into(), "go-date-parser".into()],
         };
         assert_eq!(go_search_terms(&stage)[0], "dateparse");
+    }
+
+    #[test]
+    fn diversified_ranking_retains_alternative_when_group_has_multiple_matches() {
+        struct Rank;
+        impl CompositionModel for Rank {
+            fn complete(&self, system: &str, input: &Value) -> Result<String, String> {
+                assert_eq!(system, RANK_SYSTEM);
+                let table = input["input"]["public_candidates"].as_array().unwrap();
+                let selected = table
+                    .iter()
+                    .filter(|row| row["package"].as_str().unwrap().ends_with("-parser"))
+                    .take(3)
+                    .map(|row| row["candidate_id"].as_str().unwrap())
+                    .collect::<Vec<_>>();
+                Ok(json!({"candidate_ids":selected}).to_string())
+            }
+        }
+        let candidates = [
+            "record-parser",
+            "stream-parser",
+            "image-filter",
+            "color-picker",
+            "path-mapper",
+            "log-writer",
+            "time-format",
+            "http-client",
+        ]
+        .into_iter()
+        .map(Candidate::from)
+        .collect::<Vec<_>>();
+        assert_eq!(
+            rank_public_candidates(&Rank, "rust", "parse records", &candidates).unwrap(),
+            ["record-parser", "stream-parser"]
+        );
+    }
+
+    #[test]
+    fn diversified_ranking_recovers_relevant_candidate_from_later_group() {
+        struct LimitedContext;
+        impl CompositionModel for LimitedContext {
+            fn complete(&self, system: &str, input: &Value) -> Result<String, String> {
+                assert_eq!(system, RANK_SYSTEM);
+                let input = &input["input"];
+                assert_eq!(input["purpose"], "decode a compact binary record");
+                assert!(input.get("inventory").is_none());
+                let table = input["public_candidates"].as_array().unwrap();
+                // Simulate a small model which overlooks relevant metadata
+                // when the comparison table is crowded.
+                let ids = table
+                    .iter()
+                    .take(4)
+                    .filter(|row| row["package"] == "record-decoder")
+                    .map(|row| row["candidate_id"].as_str().unwrap())
+                    .collect::<Vec<_>>();
+                Ok(json!({"candidate_ids":ids}).to_string())
+            }
+        }
+        let candidates = [
+            "text-editor",
+            "image-filter",
+            "http-client",
+            "color-picker",
+            "path-mapper",
+            "record-decoder",
+            "log-writer",
+            "time-format",
+        ]
+        .into_iter()
+        .map(Candidate::from)
+        .collect::<Vec<_>>();
+        let ranked = rank_public_candidates(
+            &LimitedContext,
+            "rust",
+            "decode a compact binary record",
+            &candidates,
+        )
+        .unwrap();
+        assert_eq!(ranked, ["record-decoder"]);
     }
 
     #[test]
