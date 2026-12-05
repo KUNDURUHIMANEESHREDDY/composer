@@ -20,6 +20,13 @@ fn ident(s: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         && !matches!(s, "constructor" | "prototype")
 }
+fn callable_ident(language: SourceLanguage, symbol: &str) -> bool {
+    ident(symbol)
+        || (language == SourceLanguage::Python
+            && symbol
+                .split_once('.')
+                .is_some_and(|(class, method)| ident(class) && ident(method)))
+}
 fn hash(b: &[u8]) -> String {
     format!("{:x}", Sha256::digest(b))
 }
@@ -44,11 +51,14 @@ fn render(
     };
     let valid_path = entry.strip_suffix(ext).is_some_and(|name| {
         let parts = name.split('/').collect::<Vec<_>>();
-        (parts.len() == 1 || (language == SourceLanguage::Python && parts.len() == 2))
-            && parts.iter().all(|s| ident(s))
+        (if language == SourceLanguage::Python {
+            composer_integration::valid_python_entry(entry)
+        } else {
+            parts.len() == 1
+        }) && parts.iter().all(|s| ident(s))
     });
     if !valid_path
-        || !ident(symbol)
+        || !callable_ident(language, symbol)
         || fields.len() > 4
         || !ident(&output.0)
         || fields.iter().any(|f| !ident(&f.0))
@@ -76,16 +86,50 @@ if len(raw)>1048576: raise ValueError("request too large")
 req=json.loads(raw,object_pairs_hook=unique)
 if type(req) is not dict or set(req)!=set(n for n,k in spec["fields"]): raise ValueError("wrong fields")
 if not all(valid(req[n],k) for n,k in spec["fields"]): raise ValueError("wrong types")
-p=pathlib.Path(__file__).resolve().parent/spec["entry"]
+root=pathlib.Path(__file__).resolve().parent
+p=root/spec["entry"]
+parts=spec["entry"][:-3].split("/")
+if len(parts)>=3 and parts[0]=="src":
+    root=root/"src"
+    parts=parts[1:]
+    sys.path.insert(0,str(root))
+if spec["entry"].count("/")>=2:
+    for i in range(1,len(parts)):
+        if not root.joinpath(*parts[:i],"__init__.py").is_file(): raise ValueError("missing package initializer")
 if "/" in spec["entry"]:
-    module=importlib.import_module(spec["entry"][:-3].replace("/","."))
+    module=importlib.import_module(".".join(parts))
     if pathlib.Path(module.__file__).resolve()!=p.resolve(): raise ValueError("unexpected module origin")
 else:
     m=importlib.util.spec_from_file_location("composer_upstream",p)
     module=importlib.util.module_from_spec(m)
     sys.modules[m.name]=module
     m.loader.exec_module(module)
-fn=getattr(module,spec["symbol"])
+symbol=spec["symbol"]
+if "." in symbol:
+    owner,method=symbol.split(".")
+    cls=vars(module)[owner]
+    if type(cls) is not type: raise ValueError("unsupported class")
+    descriptor=vars(cls)[method]
+    if type(descriptor) is staticmethod:
+        fn=descriptor.__func__
+    else:
+        import types,functools
+        init=vars(cls).get("__init__")
+        if cls.__bases__!=(object,) or type(descriptor) is not types.FunctionType or type(init) is not types.FunctionType:
+            raise ValueError("unsupported instance method")
+        if any(name in vars(cls) for name in ("__new__","__getattribute__","__getattr__","__setattr__","__delattr__","__del__")):
+            raise ValueError("unsupported class lifecycle")
+        code=init.__code__
+        if code.co_argcount!=1 or code.co_kwonlyargcount or code.co_flags & (4|8|32|128|512) or code.co_varnames[0]!="self":
+            raise ValueError("unsupported constructor shape")
+        code=descriptor.__code__
+        if code.co_argcount<2 or code.co_argcount>9 or code.co_kwonlyargcount or code.co_flags & (4|8|32|128|512) or code.co_varnames[0]!="self" or len(descriptor.__defaults__ or ())!=code.co_argcount-2:
+            raise ValueError("unsupported instance method shape")
+        instance=cls()
+        if type(instance) is not cls: raise ValueError("unexpected instance type")
+        fn=functools.partial(descriptor,instance)
+else:
+    fn=getattr(module,symbol)
 result=fn(*(req[n] for n,k in spec["fields"]))
 name,k=spec["output"]
 if not valid(result,k): raise ValueError("wrong result type")
@@ -160,7 +204,7 @@ pub(crate) fn prepare_library_process(
     let output = (interface.output[0].name.clone(), interface.output[0].kind);
     let mut names = symbols
         .iter()
-        .filter(|n| ident(n))
+        .filter(|n| callable_ident(language, n))
         .cloned()
         .collect::<BTreeSet<_>>();
     if language == SourceLanguage::JavaScript
@@ -169,6 +213,22 @@ pub(crate) fn prepare_library_process(
             .any(|s| s == "module.exports" || s == "default")
     {
         names.insert("default".into());
+    }
+    if names.iter().any(|name| name.contains('.')) {
+        let verified = verify_capsule(original).map_err(|e| e.to_string())?;
+        let file = verified
+            .manifest
+            .files
+            .iter()
+            .find(|f| f.file_kind == "source" && f.source_path.as_deref() == Some(Path::new(entry)))
+            .ok_or("missing verified callable source")?;
+        let source = fs::read_to_string(verified.root.join(&file.capsule_path))
+            .map_err(|e| e.to_string())?;
+        let inventory = composer_integration::inspect_unary_source("Python", entry, &source);
+        names.retain(|name| {
+            !name.contains('.')
+                || (fields.len() == 1 && inventory.iter().any(|api| api.symbol == *name))
+        });
     }
     if names.is_empty() || names.len() > 16 {
         return Err("no bounded callable inventory".into());
@@ -209,6 +269,26 @@ pub(crate) fn prepare_library_process(
     };
     let verified = verify_capsule(original).map_err(|e| e.to_string())?;
     let mut manifest = verified.manifest.clone();
+    if language == SourceLanguage::Python {
+        let parts = entry.split('/').collect::<Vec<_>>();
+        let first_package = if parts.len() >= 3 && parts[0] == "src" {
+            2
+        } else {
+            1
+        };
+        if parts.len() >= 3
+            && (first_package..parts.len()).any(|i| {
+                !manifest
+                    .included_source_files
+                    .contains(&std::path::PathBuf::from(format!(
+                        "{}/__init__.py",
+                        parts[..i].join("/")
+                    )))
+            })
+        {
+            return Err("verified nested package initializers required".into());
+        }
+    }
     if !manifest.included_source_files.contains(&entry.into())
         || manifest.files.iter().any(|f| {
             f.source_path
@@ -401,6 +481,401 @@ mod tests {
             assert!(!run(bad).status.success());
             println!("{folder}: 3 independent positive cases and 1 invalid-type rejection passed");
         }
+    }
+
+    #[test]
+    #[ignore = "requires immutable local Python Docker image"]
+    fn live_static_class_capsule_manifest_and_adapter() {
+        use composer_intelligence::{CapsuleOptions, analyze_repository, create_feature_capsule};
+        struct Select;
+        impl CompositionModel for Select {
+            fn complete(&self, _: &str, input: &serde_json::Value) -> Result<String, String> {
+                assert_eq!(
+                    input["input"]["candidates"][0]["symbol"],
+                    "Converter.convert"
+                );
+                assert!(!input.to_string().contains("expected_output"));
+                Ok(json!({"candidate_id":"call-0"}).to_string())
+            }
+        }
+        let image = std::env::var("COMPOSER_PYTHON_IMAGE_ID").unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "composer-class-capsule-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let source = root.join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("LICENSE"), "MIT License\n").unwrap();
+        fs::write(source.join("convert.py"), "class Converter:\n    @staticmethod\n    def convert(n: int) -> str:\n        return str(n * 2)\n").unwrap();
+        fs::write(source.join("setup.cfg"), "[metadata]\nname=fixture\nversion=1\n[options]\ninstall_requires=\npython_requires=>=3.8,<4\n").unwrap();
+        let graph = analyze_repository(&source).unwrap();
+        let seed = graph
+            .symbols
+            .iter()
+            .find(|s| s.name == "Converter")
+            .unwrap();
+        let capsule = root.join("capsule");
+        create_feature_capsule(
+            &graph,
+            &CapsuleOptions {
+                capability_id: "static-class".into(),
+                description: "Double and format".into(),
+                seed_symbol_ids: vec![seed.id.clone()],
+                output_dir: capsule.clone(),
+            },
+        )
+        .unwrap();
+        let cache = root.join("cache");
+        fs::create_dir(&cache).unwrap();
+        let proof = composer_integration::provision_verified_manifest(
+            &capsule,
+            &root.join("provision"),
+            "python",
+            &cache,
+            &image,
+        )
+        .unwrap();
+        assert_eq!(proof["manifest"]["path"], "setup.cfg");
+        assert_eq!(proof["runtime_image_id"], image);
+        assert_eq!(proof["manifest_requirements"], json!({}));
+        let interface: ReviewedProcessInterface = serde_json::from_value(json!({
+            "description":"Double and format an integer","input":[{"name":"number","kind":"integer","description":"input integer"}],
+            "output":[{"name":"text","kind":"text","description":"formatted result"}]
+        })).unwrap();
+        let cases = vec![
+            PolyglotContractCase {
+                input: json!({"number":7}),
+                expected_output: json!({"text":"14"}),
+            },
+            PolyglotContractCase {
+                input: json!({"number":-3}),
+                expected_output: json!({"text":"-6"}),
+            },
+            PolyglotContractCase {
+                input: json!({"number":0}),
+                expected_output: json!({"text":"0"}),
+            },
+        ];
+        let component = prepare_library_process(
+            &Select,
+            LibraryProcessRequest {
+                original: &capsule,
+                derived: &root.join("derived"),
+                entry: Path::new("convert.py"),
+                language: SourceLanguage::Python,
+                symbols: &["Converter.convert".into()],
+                interface: &interface,
+                runtime_image_id: &image,
+                cases: &cases,
+            },
+        )
+        .unwrap();
+        composer_integration::preflight_verified_process_component(
+            &component,
+            &root.join("preflight"),
+        )
+        .unwrap();
+        let mut wrong = component.clone();
+        wrong.contract_cases[0].expected_output = json!({"text":"15"});
+        assert!(matches!(
+            composer_integration::preflight_verified_process_component(&wrong, &root.join("wrong")),
+            Err(composer_integration::PolyglotError::OutputMismatch { .. })
+        ));
+        fs::write(
+            capsule.join("context/manifests/setup.cfg"),
+            "[options]\ninstall_requires=click\n",
+        )
+        .unwrap();
+        assert!(
+            composer_integration::provision_verified_manifest(
+                &capsule,
+                &root.join("tampered"),
+                "python",
+                &cache,
+                &image
+            )
+            .is_err()
+        );
+        assert!(!root.join("tampered").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires reviewed local IDNA wheelhouse and immutable Python image"]
+    fn live_instance_class_dependency_capsule() {
+        use composer_intelligence::{CapsuleOptions, analyze_repository, create_feature_capsule};
+        struct Select;
+        impl CompositionModel for Select {
+            fn complete(&self, _: &str, input: &serde_json::Value) -> Result<String, String> {
+                assert_eq!(
+                    input["input"]["candidates"][0]["symbol"],
+                    "Converter.convert"
+                );
+                assert!(!input.to_string().contains("expected_output"));
+                Ok(json!({"candidate_id":"call-0"}).to_string())
+            }
+        }
+        let image = std::env::var("COMPOSER_PYTHON_IMAGE_ID").unwrap();
+        let cache =
+            std::path::PathBuf::from(std::env::var("COMPOSER_INSTANCE_WHEELHOUSE").unwrap());
+        let root = std::env::temp_dir().join(format!(
+            "composer-instance-capsule-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let source = root.join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("LICENSE"), "MIT License\n").unwrap();
+        fs::write(source.join("convert.py"), "import idna\nclass Converter:\n    def __init__(self):\n        self.encoding = 'ascii'\n    def convert(self, text: str) -> str:\n        return idna.encode(text).decode(self.encoding)\n").unwrap();
+        fs::write(source.join("setup.cfg"), "[metadata]\nname=fixture\nversion=1\n[options]\ninstall_requires=idna==3.20\npython_requires=>=3.8,<4\n").unwrap();
+        let graph = analyze_repository(&source).unwrap();
+        let seed = graph
+            .symbols
+            .iter()
+            .find(|s| s.name == "Converter")
+            .unwrap();
+        let capsule = root.join("capsule");
+        create_feature_capsule(
+            &graph,
+            &CapsuleOptions {
+                capability_id: "instance-dependency".into(),
+                description: "Encode domain".into(),
+                seed_symbol_ids: vec![seed.id.clone()],
+                output_dir: capsule.clone(),
+            },
+        )
+        .unwrap();
+        let proof = composer_integration::provision_verified_manifest(
+            &capsule,
+            &root.join("provision"),
+            "python",
+            &cache,
+            &image,
+        )
+        .unwrap();
+        assert_eq!(proof["manifest"]["path"], "setup.cfg");
+        assert_eq!(proof["manifest_requirements"], json!({"idna":"==3.20"}));
+        assert_eq!(proof["resolution"]["package_count"], 1);
+        assert_eq!(proof["network_disabled_during_installation"], true);
+        let runtime = proof["runtime_image_id"].as_str().unwrap();
+        assert_ne!(runtime, image);
+        let interface: ReviewedProcessInterface = serde_json::from_value(json!({"description":"Encode domain","input":[{"name":"domain","kind":"text","description":"domain name"}],"output":[{"name":"ascii","kind":"text","description":"ASCII domain"}]})).unwrap();
+        let cases = vec![
+            PolyglotContractCase {
+                input: json!({"domain":"b\u{00fc}cher.de"}),
+                expected_output: json!({"ascii":"xn--bcher-kva.de"}),
+            },
+            PolyglotContractCase {
+                input: json!({"domain":"example.com"}),
+                expected_output: json!({"ascii":"example.com"}),
+            },
+            PolyglotContractCase {
+                input: json!({"domain":"caf\u{00e9}.fr"}),
+                expected_output: json!({"ascii":"xn--caf-dma.fr"}),
+            },
+        ];
+        let component = prepare_library_process(
+            &Select,
+            LibraryProcessRequest {
+                original: &capsule,
+                derived: &root.join("derived"),
+                entry: Path::new("convert.py"),
+                language: SourceLanguage::Python,
+                symbols: &["Converter.convert".into()],
+                interface: &interface,
+                runtime_image_id: runtime,
+                cases: &cases,
+            },
+        )
+        .unwrap();
+        composer_integration::preflight_verified_process_component(
+            &component,
+            &root.join("preflight"),
+        )
+        .unwrap();
+        let mut wrong = component.clone();
+        wrong.contract_cases[0].expected_output = json!({"ascii":"wrong.example"});
+        assert!(matches!(
+            composer_integration::preflight_verified_process_component(&wrong, &root.join("wrong")),
+            Err(composer_integration::PolyglotError::OutputMismatch { .. })
+        ));
+        let empty = root.join("empty-cache");
+        fs::create_dir(&empty).unwrap();
+        assert!(
+            composer_integration::provision_verified_manifest(
+                &capsule,
+                &root.join("missing"),
+                "python",
+                &empty,
+                &image
+            )
+            .is_err()
+        );
+        println!(
+            "DEPENDENCY_FIXTURE_EVIDENCE {}",
+            serde_json::to_string(&proof).unwrap()
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires immutable local Python Docker image"]
+    fn live_src_package_defaulted_callable_preserves_import_closure() {
+        live_nested_package_fixture("src/");
+    }
+
+    #[test]
+    #[ignore = "requires immutable local Python Docker image"]
+    fn live_root_package_defaulted_callable_preserves_import_closure() {
+        live_nested_package_fixture("");
+    }
+
+    fn live_nested_package_fixture(prefix: &str) {
+        use composer_intelligence::{CapsuleOptions, analyze_repository, create_feature_capsule};
+        struct Select;
+        impl CompositionModel for Select {
+            fn complete(&self, _: &str, input: &serde_json::Value) -> Result<String, String> {
+                let choices = input["input"]["candidates"].as_array().unwrap();
+                assert!(!input.to_string().contains("expected_output"));
+                let c = choices.iter().find(|c| c["symbol"] == "convert").unwrap();
+                Ok(json!({"candidate_id":c["candidate_id"]}).to_string())
+            }
+        }
+        let image = std::env::var("COMPOSER_PYTHON_IMAGE_ID").unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "composer-src-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(root.join(format!("source/{prefix}garden/nested"))).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let source = root.join("source");
+        for (path, body) in [
+            ("LICENSE", "MIT License\n"),
+            (
+                "pyproject.toml",
+                "[project]\nname='garden-fixture'\nversion='1.0'\ndependencies=[]\n",
+            ),
+            (
+                "src/garden/__init__.py",
+                "from garden.defaults import OFFSET\n",
+            ),
+            ("src/garden/defaults.py", "OFFSET = 2\n"),
+            ("src/garden/nested/__init__.py", ""),
+            (
+                "src/garden/nested/helper.py",
+                "def multiply(n):\n    return n * 3\n",
+            ),
+            (
+                "src/garden/nested/entry.py",
+                "from garden import OFFSET\nfrom . import helper\ndef convert(n: int, prefix: str = 'v') -> str:\n    return prefix + str(helper.multiply(n) + OFFSET)\n",
+            ),
+            ("src/garden/unrelated.py", "unused = 1\n"),
+        ] {
+            fs::write(
+                source.join(if path.starts_with("src/") {
+                    format!("{prefix}{}", &path[4..])
+                } else {
+                    path.to_owned()
+                }),
+                body,
+            )
+            .unwrap();
+        }
+        let entry_path = format!("{prefix}garden/nested/entry.py");
+        let entry = Path::new(&entry_path);
+        let graph = analyze_repository(&source).unwrap();
+        let seed = graph.symbols.iter().find(|s| s.name == "convert").unwrap();
+        let capsule = root.join("capsule");
+        let proof = create_feature_capsule(
+            &graph,
+            &CapsuleOptions {
+                capability_id: "src-package".into(),
+                description: "Format value".into(),
+                seed_symbol_ids: vec![seed.id.clone()],
+                output_dir: capsule.clone(),
+            },
+        )
+        .unwrap();
+        for path in [
+            "src/garden/__init__.py",
+            "src/garden/defaults.py",
+            "src/garden/nested/__init__.py",
+            "src/garden/nested/helper.py",
+        ] {
+            assert!(
+                proof
+                    .manifest
+                    .included_source_files
+                    .contains(&std::path::PathBuf::from(format!("{prefix}{}", &path[4..]))),
+                "missing {path}"
+            );
+        }
+        assert!(
+            !proof
+                .manifest
+                .included_source_files
+                .contains(&std::path::PathBuf::from(format!(
+                    "{prefix}garden/unrelated.py"
+                )))
+        );
+        let interface: ReviewedProcessInterface=serde_json::from_value(json!({"description":"Format number","input":[{"name":"number","kind":"integer","description":"integer"}],"output":[{"name":"text","kind":"text","description":"result"}]})).unwrap();
+        let cases = [(4, "v14"), (0, "v2"), (-3, "v-7")]
+            .into_iter()
+            .map(|(n, v)| PolyglotContractCase {
+                input: json!({"number":n}),
+                expected_output: json!({"text":v}),
+            })
+            .collect::<Vec<_>>();
+        let inventory = composer_integration::inspect_unary_source(
+            "Python",
+            entry.to_str().unwrap(),
+            &fs::read_to_string(source.join(entry)).unwrap(),
+        );
+        assert_eq!(
+            inventory
+                .iter()
+                .map(|a| a.symbol.as_str())
+                .collect::<Vec<_>>(),
+            vec!["convert"]
+        );
+        let component = prepare_library_process(
+            &Select,
+            LibraryProcessRequest {
+                original: &capsule,
+                derived: &root.join("derived"),
+                entry,
+                language: SourceLanguage::Python,
+                symbols: &["convert".into()],
+                interface: &interface,
+                runtime_image_id: &image,
+                cases: &cases,
+            },
+        )
+        .unwrap();
+        composer_integration::preflight_verified_process_component(
+            &component,
+            &root.join("preflight"),
+        )
+        .unwrap();
     }
 
     #[test]

@@ -122,6 +122,43 @@ pub fn analyze_repository(repository_root: &Path) -> Result<RepositoryGraph, Ana
                 &source_file_set,
                 &go_modules,
             );
+            // Importing a member of a local package may load a submodule.
+            // Retain the base initializer and add only actual inventory matches.
+            // Ordinary attributes stay represented by the base package edge.
+            if language == SourceLanguage::Python
+                && resolution == ImportResolution::Local
+                && resolved_files.len() == 1
+                && resolved_files[0]
+                    .file_name()
+                    .is_some_and(|n| n == "__init__.py")
+            {
+                if let Some(package) = resolved_files[0].parent() {
+                    for member in &import.python_members {
+                        let base = package.join(member);
+                        let paths = [base.with_extension("py"), base.join("__init__.py")]
+                            .into_iter()
+                            .filter(|path| source_file_set.contains(path))
+                            .collect::<Vec<_>>();
+                        if paths.is_empty() {
+                            continue;
+                        }
+                        let unique = paths.len() == 1;
+                        imports.push(ImportDependency {
+                            source_file: source_file.clone(),
+                            target: format!("{}.{}", import.target, member),
+                            kind: import.kind.clone(),
+                            line: import.line,
+                            resolution: if unique {
+                                ImportResolution::Local
+                            } else {
+                                ImportResolution::Ambiguous
+                            },
+                            resolved_file: if unique { paths.first().cloned() } else { None },
+                            resolved_files: if unique { paths } else { Vec::new() },
+                        });
+                    }
+                }
+            }
             imports.push(ImportDependency {
                 source_file: source_file.clone(),
                 target: import.target,
@@ -463,6 +500,10 @@ fn python_candidates(root: &Path, source_file: &Path, target: &str) -> Vec<PathB
             base = base.parent().unwrap_or_else(|| Path::new(""));
         }
         bases.push(base.to_path_buf());
+    } else if source_file.starts_with("src") && source_file.components().count() >= 3 {
+        // Conventional Python src layout: imports use the source root,
+        // not the repository root or the importing module's directory.
+        bases.push(PathBuf::from("src"));
     } else {
         bases.push(PathBuf::new());
         if let Some(parent) = source_file.parent() {

@@ -490,9 +490,8 @@ fn valid_process_entry(language: &str, entry: &str) -> bool {
 }
 #[path = "python_discovery_paths.rs"]
 mod python_discovery_paths;
-use python_discovery_paths::{
-    TreeEntry, candidate_paths_with_rejections, python_module_name, valid_python_entry,
-};
+pub use python_discovery_paths::valid_python_entry;
+use python_discovery_paths::{TreeEntry, candidate_paths_with_rejections, python_module_name};
 
 pub type DiscoveryRejections = std::collections::BTreeMap<&'static str, usize>;
 fn reject(counts: &mut DiscoveryRejections, reason: &'static str) {
@@ -564,6 +563,61 @@ pub fn discover_public_process_git_with_rejections(
     excluded: &[String],
     counts: &mut DiscoveryRejections,
 ) -> Result<ProcessGitDiscovery, VerifiedRustError> {
+    discover_public_process_git_ordered(query, language, limit, excluded, counts, false)
+}
+
+/// One alternative metadata ordering; caller supplies ordinary validated terms,
+/// never GitHub query operators. Recency is retrieval diversity, not trust.
+pub fn discover_recent_python_description_git(
+    query: &str,
+    limit: usize,
+    excluded: &[String],
+    counts: &mut DiscoveryRejections,
+) -> Result<ProcessGitDiscovery, VerifiedRustError> {
+    let mut report =
+        discover_public_process_git_ordered(query, "Python", limit, excluded, counts, true)?;
+    // Resolve at most one registry probe per discovered repository. Never
+    // substitute a package from another owner with the same project name.
+    let mut releases = std::collections::BTreeMap::<String, Vec<ProcessGitCandidate>>::new();
+    for candidate in &mut report.candidates {
+        let Ok(repo) = GitHubRepository::parse(&candidate.repository) else {
+            continue;
+        };
+        let key = repo.clone_url.to_ascii_lowercase();
+        let alternatives = releases.entry(key).or_insert_with(|| {
+            let name = repo.name.replace('-', " ");
+            discover_pypi_process_git_for_repository(
+                &name,
+                5,
+                excluded,
+                counts,
+                Some(&repo.clone_url),
+            )
+            .unwrap_or_else(|_| {
+                reject(counts, "release_resolution_failed");
+                vec![]
+            })
+        });
+        if let Some(release) = alternatives.iter().find(|r| {
+            r.entrypoint == candidate.entrypoint
+                && r.repository.eq_ignore_ascii_case(&candidate.repository)
+        }) {
+            *candidate = release.clone();
+        } else {
+            reject(counts, "release_entrypoint_unresolved");
+        }
+    }
+    Ok(report)
+}
+
+fn discover_public_process_git_ordered(
+    query: &str,
+    language: &str,
+    limit: usize,
+    excluded: &[String],
+    counts: &mut DiscoveryRejections,
+    recent_description: bool,
+) -> Result<ProcessGitDiscovery, VerifiedRustError> {
     let names = process_entrypoints(language)?;
     if !valid_query(query) || !(1..=5).contains(&limit) {
         return Err(VerifiedRustError::Unsafe(
@@ -571,11 +625,17 @@ pub fn discover_public_process_git_with_rejections(
         ));
     }
     let search = format!(
-        "{} language:{} is:public size:<=1024",
+        "{} language:{} is:public size:<=1024{}",
         query.trim(),
-        language
+        language,
+        if recent_description {
+            " in:description"
+        } else {
+            ""
+        }
     );
-    let raw = gh(&[
+    let query_arg = format!("q={search}");
+    let mut args = vec![
         "api",
         "--hostname",
         "github.com",
@@ -583,12 +643,16 @@ pub fn discover_public_process_git_with_rejections(
         "GET",
         "search/repositories",
         "-f",
-        &format!("q={search}"),
+        &query_arg,
         "-f",
         "per_page=10",
         "--jq",
         "{incomplete_results,items:(.items|map({html_url,private,archived,language,size,description,license:(.license|if .==null then null else {spdx_id} end)}))}",
-    ])?;
+    ];
+    if recent_description {
+        args.extend(["-f", "sort=updated", "-f", "order=desc"]);
+    }
+    let raw = gh(&args)?;
     let page: ProcessPage = serde_json::from_str(&raw)?;
     let mut candidates = vec![];
     let mut examined = 0;
@@ -1089,6 +1153,44 @@ pub fn discover_npm_process_git_with_reviewed_tags(
 mod npm_discovery_tests {
     use super::*;
     #[test]
+    #[ignore = "requires live public registry and GitHub metadata"]
+    fn live_description_recovery_prefers_matching_registry_release() {
+        let mut counts = DiscoveryRejections::new();
+        let report =
+            discover_recent_python_description_git("numbers words english", 3, &[], &mut counts)
+                .unwrap();
+        let found = report.candidates.iter().any(|c| {
+            c.repository
+                .eq_ignore_ascii_case("https://github.com/RealAoss/spelledout.git")
+                && c.commit == "f3353e0eb89c4ff48dca89fda8641050c93ce88c"
+                && c.entrypoint == "src/spelledout/api.py"
+        });
+        println!("candidates={:?}, rejections={counts:?}", report.candidates);
+        assert!(
+            found,
+            "expected pinned release candidate rather than repository HEAD"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires live public npm and GitHub metadata"]
+    fn live_npm_parser_query_resolves_exact_registry_revision() {
+        let mut counts = DiscoveryRejections::new();
+        let candidates =
+            discover_npm_process_git_with_rejections("parse int", 3, &[], &mut counts).unwrap();
+        println!("candidates={candidates:?}, rejections={counts:?}");
+        assert!(
+            candidates.iter().any(|c| {
+                c.repository
+                    .eq_ignore_ascii_case("https://github.com/bendrucker/parse-int.git")
+                    && c.commit == "65aa75418551570a249817ab1b6fe103441ad6da"
+                    && c.entrypoint == "index.js"
+            }),
+            "exact registry-pinned candidate absent"
+        );
+    }
+
+    #[test]
     fn registry_inputs_are_bounded() {
         assert!(npm_name("is-even") && npm_name("@scope/package") && npm_version("1.0.0"));
         for bad in ["../x", "foo?bar", "@scope/../x", "a%2fb", "foo/bar", "--x"] {
@@ -1121,6 +1223,16 @@ pub fn discover_pypi_process_git_with_rejections(
     limit: usize,
     excluded: &[String],
     counts: &mut DiscoveryRejections,
+) -> Result<Vec<ProcessGitCandidate>, VerifiedRustError> {
+    discover_pypi_process_git_for_repository(query, limit, excluded, counts, None)
+}
+
+fn discover_pypi_process_git_for_repository(
+    query: &str,
+    limit: usize,
+    excluded: &[String],
+    counts: &mut DiscoveryRejections,
+    expected_repo: Option<&str>,
 ) -> Result<Vec<ProcessGitCandidate>, VerifiedRustError> {
     if !valid_query(query) || !(1..=5).contains(&limit) {
         return Err(VerifiedRustError::Unsafe("invalid PyPI query".into()));
@@ -1188,6 +1300,10 @@ pub fn discover_pypi_process_git_with_rejections(
             reject(counts, "repository_link_missing");
             continue;
         };
+        if expected_repo.is_some_and(|expected| !repo.clone_url.eq_ignore_ascii_case(expected)) {
+            reject(counts, "registry_repository_identity_mismatch");
+            continue;
+        }
         if excluded.iter().any(|o| o.eq_ignore_ascii_case(&repo.owner)) {
             reject(counts, "excluded_owner");
             continue;
@@ -1415,6 +1531,8 @@ pub fn pin_public_component_metadata(
 pub struct PublicUnaryApi {
     pub path: String,
     pub symbol: String,
+    #[serde(default)]
+    pub declared_name: Option<String>,
     pub input: String,
     pub output: String,
     #[serde(default)]
@@ -1456,8 +1574,85 @@ fn python_unary_apis(path: &str, source: &str) -> Vec<PublicUnaryApi> {
     }
     let text = |n: tree_sitter::Node<'_>| n.utf8_text(source.as_bytes()).ok();
     let mut cursor = root.walk();
-    root.named_children(&mut cursor)
-        .filter_map(|node| {
+    let mut candidates = Vec::new();
+    for node in root.named_children(&mut cursor) {
+        if node.kind() == "function_definition" {
+            candidates.push((None, false, node));
+        } else if node.kind() == "class_definition" {
+            let Some(class) = node.child_by_field_name("name").and_then(text) else {
+                continue;
+            };
+            if !api_identifier(class) || node.child_by_field_name("superclasses").is_some() {
+                continue;
+            }
+            let Some(body) = node.child_by_field_name("body") else {
+                continue;
+            };
+            let mut walk = body.walk();
+            let members = body.named_children(&mut walk).collect::<Vec<_>>();
+            let plain_name =
+                |n: tree_sitter::Node<'_>| n.child_by_field_name("name").and_then(text);
+            let initializers = members
+                .iter()
+                .filter(|&&n| {
+                    n.kind() == "function_definition" && plain_name(n) == Some("__init__")
+                })
+                .collect::<Vec<_>>();
+            let no_argument_init = initializers.len() == 1
+                && {
+                    let init = *initializers[0];
+                    text(init).is_some_and(|v| v.trim_start().starts_with("def "))
+                        && init
+                            .child_by_field_name("parameters")
+                            .is_some_and(|params| {
+                                let mut walk = params.walk();
+                                let args = params
+                                    .named_children(&mut walk)
+                                    .filter(|n| n.kind() != "comment")
+                                    .collect::<Vec<_>>();
+                                args.len() == 1
+                                    && args[0].kind() == "identifier"
+                                    && text(args[0]) == Some("self")
+                            })
+                }
+                && members.iter().all(|&n| {
+                    let direct = if n.kind() == "decorated_definition" {
+                        n.child_by_field_name("definition")
+                    } else {
+                        Some(n)
+                    };
+                    direct.and_then(plain_name).is_none_or(|name| {
+                        !name.starts_with("__")
+                            || name == "__init__" && n.kind() == "function_definition"
+                    })
+                });
+            for member in members {
+                if no_argument_init && member.kind() == "function_definition" {
+                    candidates.push((Some(class), true, member));
+                    continue;
+                }
+                if member.kind() != "decorated_definition" {
+                    continue;
+                }
+                let mut walk = member.walk();
+                let decorators = member
+                    .named_children(&mut walk)
+                    .filter(|n| n.kind() == "decorator")
+                    .collect::<Vec<_>>();
+                if decorators.len() != 1
+                    || text(decorators[0]).map(str::trim) != Some("@staticmethod")
+                {
+                    continue;
+                }
+                if let Some(method) = member.child_by_field_name("definition") {
+                    candidates.push((Some(class), false, method));
+                }
+            }
+        }
+    }
+    let mut found = candidates
+        .into_iter()
+        .filter_map(|(class, instance, node)| {
             if node.kind() != "function_definition" || !text(node)?.trim_start().starts_with("def ")
             {
                 return None;
@@ -1472,13 +1667,32 @@ fn python_unary_apis(path: &str, source: &str) -> Vec<PublicUnaryApi> {
                 .named_children(&mut children)
                 .filter(|n| n.kind() != "comment")
                 .collect::<Vec<_>>();
+            let args = if instance {
+                if args
+                    .first()
+                    .is_none_or(|n| n.kind() != "identifier" || text(*n) != Some("self"))
+                {
+                    return None;
+                }
+                &args[1..]
+            } else {
+                &args[..]
+            };
             // The scalar bridge supplies one positional argument. Python can
             // bind it even if later positional parameters have defaults.
             if args.is_empty()
                 || args.len() > 8
                 || !matches!(args[0].kind(), "identifier" | "typed_parameter")
-                || args[1..].iter().any(|arg| {
-                    !matches!(arg.kind(), "default_parameter" | "typed_default_parameter")
+                || text(args[0])?.trim_start().starts_with('*')
+                || args[1..].iter().enumerate().any(|(i, arg)| {
+                    let defaulted =
+                        matches!(arg.kind(), "default_parameter" | "typed_default_parameter");
+                    // A final keyword dictionary can remain empty. Positional
+                    // variadics and additional required parameters remain refused.
+                    let empty_options = i + 2 == args.len()
+                        && matches!(arg.kind(), "dictionary_splat_pattern" | "typed_parameter")
+                        && text(*arg).is_some_and(|v| v.trim_start().starts_with("**"));
+                    !defaulted && !empty_options
                 })
             {
                 return None;
@@ -1492,7 +1706,24 @@ fn python_unary_apis(path: &str, source: &str) -> Vec<PublicUnaryApi> {
             let input = if args[0].kind() == "identifier" {
                 "unknown"
             } else {
-                scalar(text(args[0].child_by_field_name("type")?)?)?
+                let annotation = text(args[0].child_by_field_name("type")?)?;
+                if let Some(kind) = scalar(annotation) {
+                    kind
+                } else {
+                    // Only a unique supported scalar alternative plus simple,
+                    // non-JSON alternatives can establish an input type.
+                    let mut supported = None;
+                    for part in annotation.split('|').map(str::trim) {
+                        if let Some(kind) = scalar(part) {
+                            if supported.replace(kind).is_some() {
+                                return None;
+                            }
+                        } else if !matches!(part, "bytes" | "None") {
+                            return None;
+                        }
+                    }
+                    supported?
+                }
             };
             let output = if let Some(r) = node.child_by_field_name("return_type") {
                 scalar(text(r)?)?
@@ -1524,15 +1755,25 @@ fn python_unary_apis(path: &str, source: &str) -> Vec<PublicUnaryApi> {
             }
             Some(PublicUnaryApi {
                 path: path.into(),
-                symbol: name.into(),
+                symbol: class.map_or_else(|| name.to_owned(), |class| format!("{class}.{name}")),
+                declared_name: None,
                 input: input.into(),
                 output: output.into(),
                 implementation_terms: bounded_api_terms(text(body)?),
                 documentation: String::new(),
             })
         })
-        .take(16)
-        .collect()
+        .take(129)
+        .collect::<Vec<_>>();
+    if found.len() > 128 {
+        return vec![];
+    }
+    let mut counts = std::collections::BTreeMap::new();
+    for api in &found {
+        *counts.entry(api.symbol.clone()).or_insert(0usize) += 1;
+    }
+    found.retain(|api| counts[&api.symbol] == 1);
+    found
 }
 // Narrow generic adapter: one public synchronous unary function, one AsRef
 // bound, concrete owned scalar result. No model-generated type expressions.
@@ -1616,6 +1857,7 @@ fn rust_asref_unary_apis(source: &str) -> Vec<PublicUnaryApi> {
             Some(PublicUnaryApi {
                 path: "src/lib.rs".into(),
                 symbol: symbol.into(),
+                declared_name: None,
                 input: input.into(),
                 output: out.into(),
                 implementation_terms: bounded_api_terms(code),
@@ -1642,6 +1884,7 @@ fn rust_unary_apis(source: &str) -> Vec<PublicUnaryApi> {
             Some(PublicUnaryApi {
                 path: "src/lib.rs".into(),
                 symbol,
+                declared_name: None,
                 input: args[0].clone(),
                 output: out,
                 implementation_terms: bounded_api_terms(&implementation),
@@ -1668,6 +1911,7 @@ pub fn inspect_unary_source(language: &str, path: &str, source: &str) -> Vec<Pub
             .map(|api| PublicUnaryApi {
                 path: path.into(),
                 symbol: api.symbol,
+                declared_name: api.declared_name,
                 input: "unknown".into(),
                 output: api.output.unwrap_or_else(|| "unknown".into()),
                 implementation_terms: vec![api.parameter],
@@ -1823,7 +2067,12 @@ pub fn inspect_public_unary_apis(
             {
                 return None;
             }
-            for i in 1..parts.len() {
+            let first_package = if parts.len() >= 3 && parts[0] == "src" {
+                2
+            } else {
+                1
+            };
+            for i in first_package..parts.len() {
                 if !names.contains(format!("{}/__init__.py", parts[..i].join("/")).as_str()) {
                     return None;
                 }
@@ -1860,13 +2109,48 @@ mod public_unary_tests {
         );
     }
     #[test]
-    fn unary_inventory_recovers_explicit_static_class_methods() {
-        let apis = inspect_unary_source("Python", "convert.py",
-            "class Converter:\n    @staticmethod\n    def convert(n: int) -> str:\n        return str(n)\n    def instance(self, n):\n        return n\n    @classmethod\n    def factory(cls, n):\n        return cls()\n    @staticmethod\n    def stream(n):\n        yield n\n");
-        assert_eq!(apis.iter().map(|a| a.symbol.as_str()).collect::<Vec<_>>(), vec!["Converter.convert"]);
+    fn unary_inventory_recovers_explicit_no_argument_instance_construction() {
+        let apis = inspect_unary_source(
+            "Python",
+            "convert.py",
+            "class Converter:\n    def __init__(self):\n        self.factor = 2\n    def convert(self, n: int) -> str:\n        return str(n * self.factor)\n    def stream(self, n):\n        yield n\nclass Required:\n    def __init__(self, seed):\n        self.seed=seed\n    def convert(self,n):\n        return n\nclass Implicit:\n    def convert(self,n):\n        return n\nclass Custom:\n    def __init__(self):\n        pass\n    def __new__(cls):\n        return object.__new__(cls)\n    def convert(self,n):\n        return n\n",
+        );
+        assert_eq!(
+            apis.iter().map(|a| a.symbol.as_str()).collect::<Vec<_>>(),
+            vec!["Converter.convert"]
+        );
         assert_eq!(apis[0].input, "integer");
         assert_eq!(apis[0].output, "text");
     }
+    #[test]
+    fn unary_inventory_recovers_explicit_static_class_methods() {
+        let apis = inspect_unary_source(
+            "Python",
+            "convert.py",
+            "class Converter:\n    @staticmethod\n    def convert(n: int) -> str:\n        return str(n)\n    def instance(self, n):\n        return n\n    @classmethod\n    def factory(cls, n):\n        return cls()\n    @staticmethod\n    def stream(n):\n        yield n\n",
+        );
+        assert_eq!(
+            apis.iter().map(|a| a.symbol.as_str()).collect::<Vec<_>>(),
+            vec!["Converter.convert"]
+        );
+        assert_eq!(apis[0].input, "integer");
+        assert_eq!(apis[0].output, "text");
+    }
+    #[test]
+    fn unary_inventory_supports_optional_keyword_options_and_scalar_union_input() {
+        let apis = inspect_unary_source(
+            "Python",
+            "src/garden/api.py",
+            "def describe(n, locale='en', **options) -> str:\n    return str(n)\n\ndef clean(text: str | bytes, trim=True) -> str:\n    return str(text)\n\ndef ambiguous(n: int | str) -> str:\n    return str(n)\n\ndef ambiguous_result(n: int) -> str | bytes:\n    return str(n)\n\ndef required(n, locale):\n    return n\n\ndef variadic(n, *args):\n    return n\n\ndef keyword_required(n, *, locale):\n    return n\n",
+        );
+        assert_eq!(
+            apis.iter()
+                .map(|a| (a.symbol.as_str(), a.input.as_str(), a.output.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("describe", "unknown", "text"), ("clean", "text", "text")]
+        );
+    }
+
     #[test]
     fn unary_inventory_accepts_defaulted_trailing_parameters() {
         let apis = inspect_unary_source(

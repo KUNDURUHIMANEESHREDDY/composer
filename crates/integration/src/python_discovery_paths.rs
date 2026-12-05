@@ -6,9 +6,9 @@ pub(crate) fn python_module_name(s: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-pub(crate) fn valid_python_entry(entry: &str) -> bool {
+pub fn valid_python_entry(entry: &str) -> bool {
     let parts = entry.split('/').collect::<Vec<_>>();
-    (1..=2).contains(&parts.len())
+    (1..=8).contains(&parts.len())
         && parts
             .last()
             .and_then(|p| p.strip_suffix(".py"))
@@ -60,6 +60,13 @@ pub(crate) fn candidate_paths_with_rejections(
         ) || s.starts_with("test_")
             || s.ends_with("_test")
     };
+    let regular_initializers = entries
+        .iter()
+        .filter(|(path, kind, mode, size)| {
+            path.ends_with("/__init__.py") && kind == "blob" && mode == "100644" && *size <= 131072
+        })
+        .map(|(path, _, _, _)| path.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
     let mut found = entries
         .iter()
         .filter_map(|(path, kind, mode, size)| {
@@ -79,7 +86,23 @@ pub(crate) fn candidate_paths_with_rejections(
                 reject("unsafe_entry_path");
                 return None;
             }
+            let parts = path.split('/').collect::<Vec<_>>();
+            let first_package = if parts.len() >= 3 && parts[0] == "src" {
+                2
+            } else {
+                1
+            };
+            if parts.len() >= 3
+                && (first_package..parts.len()).any(|i| {
+                    !regular_initializers
+                        .contains(format!("{}/__init__.py", parts[..i].join("/")).as_str())
+                })
+            {
+                reject("missing_package_initializer");
+                return None;
+            }
             let stem = path.strip_suffix(".py")?.to_ascii_lowercase();
+            let stem = stem.strip_prefix("src/").unwrap_or(&stem);
             if stem.split('/').any(excluded) {
                 reject("nonruntime_path");
                 return None;
@@ -90,7 +113,7 @@ pub(crate) fn candidate_paths_with_rejections(
             let relevance = terms.iter().filter(|t| tokens.contains(t.as_str())).count();
             let module_match = module
                 .as_ref()
-                .is_some_and(|m| stem == *m || stem.starts_with(&format!("{m}/")));
+                .is_some_and(|m| stem == m.as_str() || stem.starts_with(&format!("{m}/")));
             let conventional = matches!(path.as_str(), "main.py" | "cli.py" | "app.py");
             Some((
                 std::cmp::Reverse(relevance),
@@ -172,6 +195,47 @@ mod tests {
             .is_empty()
         );
     }
+    #[test]
+    fn conventional_src_packages_require_regular_initializers_and_rank_by_module() {
+        let entries = vec![
+            file("src/garden/__init__.py"),
+            file("src/garden/pruning.py"),
+            file("src/other/pruning.py"),
+            file("src/garden/nested/__init__.py"),
+            file("src/garden/nested/pruning.py"),
+            file("tests/pruning.py"),
+        ];
+        let found = candidate_paths(false, &entries, "pruning", Some("garden"));
+        assert!(found.contains(&"src/garden/pruning.py".to_owned()));
+        assert!(found.contains(&"src/garden/nested/pruning.py".to_owned()));
+        assert!(!found.contains(&"src/other/pruning.py".to_owned()));
+        assert!(!valid_python_entry("src/../pruning.py"));
+        assert!(!valid_python_entry("src/garden/a.py/other.py"));
+    }
+
+    #[test]
+    fn nested_root_packages_require_every_regular_initializer() {
+        let entries = vec![
+            file("garden/__init__.py"),
+            file("garden/tools/__init__.py"),
+            file("garden/tools/pruning.py"),
+            file("garden/missing/pruning.py"),
+            (
+                "garden/link/__init__.py".into(),
+                "blob".into(),
+                "120000".into(),
+                12,
+            ),
+            file("garden/link/pruning.py"),
+            file("garden/tests/__init__.py"),
+            file("garden/tests/pruning.py"),
+        ];
+        let paths = candidate_paths(false, &entries, "pruning", Some("garden"));
+        assert_eq!(paths, vec!["garden/tools/pruning.py"]);
+        assert!(!valid_python_entry("garden/../tools/pruning.py"));
+        assert!(!valid_python_entry("garden/a/b/c/d/e/f/g/pruning.py"));
+    }
+
     #[test]
     fn bounds_probes_and_is_order_independent() {
         let mut entries = (0..20)

@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JsUnaryCallable {
     pub symbol: String,
+    #[serde(default)]
+    pub declared_name: Option<String>,
     pub parameter: String,
     pub output: Option<String>,
 }
@@ -104,6 +106,11 @@ pub fn inspect_js_unary_callables(source: &str) -> Vec<JsUnaryCallable> {
             .map(str::to_owned);
         Some(JsUnaryCallable {
             symbol: symbol.into(),
+            declared_name: node
+                .child_by_field_name("name")
+                .and_then(|n| text(n, source))
+                .filter(|n| ident(n))
+                .map(str::to_owned),
             parameter: parameter.into(),
             output,
         })
@@ -211,6 +218,7 @@ mod tests {
             inspect_js_unary_callables(src),
             vec![JsUnaryCallable {
                 symbol: "default".into(),
+                declared_name: Some("normalize".into()),
                 parameter: "text".into(),
                 output: Some("text".into())
             }]

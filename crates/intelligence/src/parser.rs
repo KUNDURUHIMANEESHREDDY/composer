@@ -14,6 +14,7 @@ pub(crate) struct RawImport {
     pub kind: String,
     pub line: usize,
     pub inline_modules: Vec<String>,
+    pub python_members: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -87,6 +88,13 @@ fn walk(
                     target,
                     kind: node.kind().to_owned(),
                     line: node.start_position().row + 1,
+                    python_members: if language == SourceLanguage::Python
+                        && node.kind() == "import_from_statement"
+                    {
+                        python_import_members(node, source_bytes)
+                    } else {
+                        Vec::new()
+                    },
                     inline_modules: if language == SourceLanguage::Rust {
                         rust_inline_modules(node, source_bytes)
                     } else {
@@ -158,9 +166,16 @@ fn symbol_for_node(
     } else if language == SourceLanguage::Go && node.kind() == "type_spec" {
         node.child_by_field_name("name")
     } else if (language == SourceLanguage::Python && node.kind() == "assignment")
-        || (language == SourceLanguage::JavaScript && commonjs_default_function(node, source))
+        || (language == SourceLanguage::JavaScript && commonjs_exported_function(node, source))
     {
-        node.child_by_field_name("left")
+        let left = node.child_by_field_name("left")?;
+        if language == SourceLanguage::JavaScript
+            && source_text(left, source) != Some("module.exports")
+        {
+            left.child_by_field_name("property")
+        } else {
+            Some(left)
+        }
     } else {
         node.child_by_field_name("name")
     }?;
@@ -238,7 +253,7 @@ fn symbol_kind(
             "function_declaration" | "generator_function_declaration" => Some(SymbolKind::Function),
             "assignment_expression"
                 if language == SourceLanguage::JavaScript
-                    && commonjs_default_function(node, source) =>
+                    && commonjs_exported_function(node, source) =>
             {
                 Some(SymbolKind::Function)
             }
@@ -284,9 +299,9 @@ fn symbol_kind(
     }
 }
 
-// Recognize the direct top-level CommonJS export as a callable seed.
+// Recognize direct top-level CommonJS function exports as callable seeds.
 // Do not infer runtime compatibility or accept nested/conditional assignments.
-fn commonjs_default_function(node: Node<'_>, source: &[u8]) -> bool {
+fn commonjs_exported_function(node: Node<'_>, source: &[u8]) -> bool {
     node.kind() == "assignment_expression"
         && node.parent().is_some_and(|p| {
             p.kind() == "expression_statement"
@@ -295,7 +310,22 @@ fn commonjs_default_function(node: Node<'_>, source: &[u8]) -> bool {
         && node
             .child_by_field_name("left")
             .and_then(|n| source_text(n, source))
-            == Some("module.exports")
+            .is_some_and(|left| {
+                if left == "module.exports" {
+                    return true;
+                }
+                let Some(name) = left
+                    .strip_prefix("module.exports.")
+                    .or_else(|| left.strip_prefix("exports."))
+                else {
+                    return false;
+                };
+                !name.is_empty()
+                    && name.len() <= 64
+                    && name.as_bytes()[0].is_ascii_alphabetic()
+                    && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    && !matches!(name, "constructor" | "prototype" | "main")
+            })
         && node
             .child_by_field_name("right")
             .is_some_and(|n| matches!(n.kind(), "function_expression" | "arrow_function"))
@@ -348,6 +378,38 @@ fn is_import_node(node: Node<'_>, language: SourceLanguage, source: &[u8]) -> bo
         SourceLanguage::Go => node.kind() == "import_spec",
         SourceLanguage::C | SourceLanguage::Cpp => node.kind() == "preproc_include",
     }
+}
+
+// Names from the grammar, not aliases or text split heuristics. The
+// analyzer distinguishes attributes from real children of a local package.
+fn python_import_members(node: Node<'_>, source: &[u8]) -> Vec<String> {
+    let Some(module) = node
+        .child_by_field_name("module_name")
+        .and_then(|n| source_text(n, source))
+    else {
+        return Vec::new();
+    };
+    if module.bytes().all(|b| b == b'.') {
+        // Bare relative imports already have individual targets.
+        return Vec::new();
+    }
+    let mut cursor = node.walk();
+    node.children_by_field_name("name", &mut cursor)
+        .filter_map(|name| {
+            let name = if name.kind() == "aliased_import" {
+                name.child_by_field_name("name")?
+            } else {
+                name
+            };
+            let text = source_text(name, source)?;
+            let mut chars = text.chars();
+            (chars
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_'))
+            .then(|| text.to_owned())
+        })
+        .collect()
 }
 
 fn import_targets(node: Node<'_>, language: SourceLanguage, source: &[u8]) -> Vec<String> {

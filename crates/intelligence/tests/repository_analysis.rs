@@ -181,6 +181,73 @@ fn python_capsule_retains_relative_sibling_imports_and_initializers() {
 }
 
 #[test]
+fn python_capsule_follows_members_of_named_packages() {
+    let workspace = temporary_workspace();
+    let repository = workspace.join("source");
+    fs::create_dir_all(repository.join("pkg/tools/nested")).unwrap();
+    for (path, source) in [
+        ("pkg/__init__.py", "from .main import run\n"),
+        (
+            "pkg/main.py",
+            "from .tools import helper as h, nested, LABEL\nfrom pkg.tools import other\ndef run():\n    return h.clean(other.value)\n",
+        ),
+        ("pkg/tools/__init__.py", "LABEL = 'x'\n"),
+        (
+            "pkg/tools/helper.py",
+            "from .nested import leaf\ndef clean(value):\n    return leaf.clean(value)\n",
+        ),
+        ("pkg/tools/other.py", "value = ' x '\n"),
+        ("pkg/tools/nested/__init__.py", ""),
+        (
+            "pkg/tools/nested/leaf.py",
+            "def clean(value):\n    return value.strip()\n",
+        ),
+        ("pkg/tools/unrelated.py", "unused = 1\n"),
+        (
+            "pkg/tools/entry.py",
+            "def convert(value):\n    return value.strip()\n",
+        ),
+    ] {
+        fs::write(repository.join(path), source).unwrap();
+    }
+    let graph = analyze_repository(&repository).unwrap();
+    let seed = graph.symbols.iter().find(|s| s.name == "convert").unwrap();
+    let capsule = create_feature_capsule(
+        &graph,
+        &CapsuleOptions {
+            capability_id: "named-package-members".into(),
+            description: "Convert a value".into(),
+            seed_symbol_ids: vec![seed.id.clone()],
+            output_dir: workspace.join("capsule"),
+        },
+    )
+    .unwrap();
+    for path in [
+        "pkg/main.py",
+        "pkg/tools/helper.py",
+        "pkg/tools/other.py",
+        "pkg/tools/nested/__init__.py",
+        "pkg/tools/nested/leaf.py",
+    ] {
+        assert!(
+            capsule
+                .manifest
+                .included_source_files
+                .contains(&PathBuf::from(path)),
+            "missing {path}"
+        );
+    }
+    assert!(
+        !capsule
+            .manifest
+            .included_source_files
+            .contains(&PathBuf::from("pkg/tools/unrelated.py"))
+    );
+    assert!(!graph.imports.iter().any(|i| i.target.ends_with(".LABEL")));
+    fs::remove_dir_all(workspace).unwrap();
+}
+
+#[test]
 fn resolves_rust_modules_using_nested_cargo_package_roots() {
     let workspace = temporary_workspace();
     let package = workspace.join("serde_core");

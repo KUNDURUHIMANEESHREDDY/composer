@@ -138,5 +138,9 @@ pub use structured_native_abi::{
     StructuredNativeAbiSpec, WireField, WireSchema, compile_structured_native_abi,
 };
 
-pub use git_discovery::{PublicUnaryApi, inspect_public_unary_apis, inspect_unary_source};
+pub use git_discovery::{
+    PublicUnaryApi, inspect_public_unary_apis, inspect_unary_source, valid_python_entry,
+};
 pub use git_discovery::{RegistryRepositoryHint, registry_repository_hints};
+
+pub use git_discovery::discover_recent_python_description_git;

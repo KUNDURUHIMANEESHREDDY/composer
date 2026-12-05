@@ -490,6 +490,7 @@ mod tests {
         let mut api = composer_integration::PublicUnaryApi {
             path: "normalize.py".into(),
             symbol: "full2half".into(),
+            declared_name: None,
             input: "unknown".into(),
             output: "unknown".into(),
             implementation_terms: vec!["ord".into(), "chr".into()],

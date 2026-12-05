@@ -74,9 +74,71 @@ pub(crate) fn recovery_queries(purpose: &str, queries: Vec<String>) -> Vec<Strin
     result
 }
 
+// Reserve a separate, bounded description-search seam for scalar transformations.
+pub(crate) fn description_recovery_query(
+    purpose: &str,
+    input: &str,
+    output: &str,
+) -> Option<String> {
+    let role = |s: &str| (3..=24).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphabetic());
+    if !role(input) || !role(output) || input.eq_ignore_ascii_case(output) {
+        return None;
+    }
+    let words = purpose
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|w| !w.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>();
+    let boundary = words
+        .iter()
+        .position(|w| matches!(w.as_str(), "to" | "into"))?;
+    let context = words[boundary + 1..].iter().find(|w| {
+        (3..=24).contains(&w.len())
+            && !w.eq_ignore_ascii_case(input)
+            && !w.eq_ignore_ascii_case(output)
+            && !matches!(w.as_str(), "the" | "and" | "with" | "for" | "using")
+    })?;
+    let mut subject = input.to_ascii_lowercase();
+    // A bounded alternative to literal singular field names in descriptions.
+    if !subject.ends_with('s') {
+        subject.push('s');
+    }
+    let query = format!("{} {} {}", subject, output.to_ascii_lowercase(), context);
+    (query.len() <= 64).then_some(query)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn description_recovery_retains_subject_result_and_context() {
+        assert_eq!(
+            description_recovery_query(
+                "Convert an integer to English cardinal words",
+                "number",
+                "words"
+            )
+            .as_deref(),
+            Some("numbers words english")
+        );
+        assert_eq!(
+            description_recovery_query("Convert a distance to metric units", "distance", "units")
+                .as_deref(),
+            Some("distances units metric")
+        );
+        assert_eq!(
+            description_recovery_query(
+                "Convert a distance to metric units",
+                "distance",
+                "units OR size:0"
+            ),
+            None
+        );
+        assert_eq!(
+            description_recovery_query("Check an integer", "number", "even"),
+            None
+        );
+    }
     #[test]
     fn preserves_grounded_multiword_recovery_under_full_model_budget() {
         let inputs = (0..7).map(|n| format!("generic{n}")).collect();

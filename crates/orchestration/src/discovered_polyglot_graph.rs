@@ -220,6 +220,63 @@ fn rank_review_candidates(purpose: &str, pool: &mut Vec<ProcessGitCandidate>) {
     *pool = indices.into_iter().map(|i| pool[i].clone()).collect();
 }
 
+// Registry recovery is advisory and does not change exact approval identities.
+fn recover_registry_candidates(
+    purpose: &str,
+    pool: &[ProcessGitCandidate],
+    mut lookup: impl FnMut(&str) -> Vec<ProcessGitCandidate>,
+) -> (Vec<ProcessGitCandidate>, usize) {
+    let mut ranked = pool.to_vec();
+    rank_review_candidates(purpose, &mut ranked);
+    let mut visited = BTreeSet::new();
+    let mut seen = pool.iter().map(candidate_identity).collect::<BTreeSet<_>>();
+    let mut recovered = Vec::new();
+    let mut attempts = 0;
+    for c in ranked {
+        if attempts >= 2 {
+            break;
+        }
+        if c.language != "JavaScript"
+            || discovery_relevance::match_score(
+                purpose,
+                (&c.repository, &c.entrypoint, &c.description),
+            ) == 0
+        {
+            continue;
+        }
+        let Ok(repo) = GitHubRepository::parse(&c.repository) else {
+            continue;
+        };
+        let key = repo.clone_url.to_ascii_lowercase();
+        let query = repo.name.replace(['-', '_'], " ");
+        if !(2..=64).contains(&query.len())
+            || !query
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b' ')
+            || !visited.insert(key.clone())
+        {
+            continue;
+        }
+        attempts += 1;
+        for release in lookup(&query).into_iter().take(3) {
+            if release.language == "JavaScript"
+                && valid_pin(&release.commit)
+                && normalize_repo(&release.repository).ok().as_deref() == Some(key.as_str())
+                && pool.iter().any(|original| {
+                    original.language == "JavaScript"
+                        && normalize_repo(&original.repository).ok().as_deref()
+                            == Some(key.as_str())
+                        && original.entrypoint == release.entrypoint
+                })
+                && seen.insert(candidate_identity(&release))
+            {
+                recovered.push(release);
+            }
+        }
+    }
+    (recovered, attempts)
+}
+
 fn callable_observations(
     interface: &ReviewedProcessInterface,
     purpose: &str,
@@ -233,13 +290,28 @@ fn callable_observations(
         composer_integration::ApiScalar::Integer => "integer",
         composer_integration::ApiScalar::Boolean => "boolean",
     };
-    apis.iter().take(16).map(|api| json!({
+    let mut rows = apis.iter().map(|api| json!({
         "symbol":api.symbol, "observed_input":api.input, "observed_output":api.output,
         "type_evidence": discovery_relevance::unary_type_evidence(
             kind(interface.input[0].kind), kind(interface.output[0].kind), &api.input, &api.output),
-        "callable_name_match_score":discovery_relevance::match_score(purpose,("", &api.symbol, "")),
+        "declared_name":api.declared_name,
+        "callable_name_match_score":discovery_relevance::match_score(purpose,("", &api.symbol, ""))
+            .max(api.declared_name.as_deref().map_or(0, |name|
+                discovery_relevance::match_score(purpose,("", name, "")))),
         "behavior_verified":false
-    })).collect()
+    })).collect::<Vec<_>>();
+    rows.sort_by_key(|row| {
+        std::cmp::Reverse(discovery_relevance::callable_review_priority(
+            std::iter::once((
+                row["type_evidence"]
+                    .as_str()
+                    .unwrap_or("contradictory_type"),
+                row["callable_name_match_score"].as_u64().unwrap_or(0),
+            )),
+        ))
+    });
+    rows.truncate(16);
+    rows
 }
 fn callable_rank(rows: &[Value]) -> u8 {
     if rows.iter().any(|r| {
@@ -337,15 +409,36 @@ fn discover(
         } else {
             queries.truncate(7);
         }
+        // Reserve one of the existing eight recovery attempts for a different
+        // search ordering, rather than repeatedly probing broad exact names.
+        let description_query = if slot.required_language.as_deref() == Some("Python")
+            && slot.interface.input.len() == 1
+            && slot.interface.output.len() == 1
+        {
+            discovery_query_recovery::description_recovery_query(
+                purpose,
+                &slot.interface.input[0].name,
+                &slot.interface.output[0].name,
+            )
+        } else {
+            None
+        };
+        if description_query.is_some() {
+            queries.truncate(7);
+        }
         let accepts = |language: &str| {
             slot.required_language
                 .as_deref()
                 .is_none_or(|l| l == language)
         };
-        for query in queries {
+        let attempts = queries
+            .into_iter()
+            .map(|query| (query, false))
+            .chain(description_query.into_iter().map(|query| (query, true)));
+        for (query, description_search) in attempts {
             query_count += 1;
             let query = query.replace('-', " ");
-            if accepts("Python") {
+            if accepts("Python") && !description_search {
                 match discover_pypi_process_git_with_rejections(
                     &query,
                     3,
@@ -403,13 +496,23 @@ fn discover(
                 if !accepts(lang) {
                     continue;
                 }
-                match discover_public_process_git_with_rejections(
-                    &query,
-                    lang,
-                    3,
-                    &r.excluded_owners,
-                    &mut github_counts,
-                ) {
+                let report = if description_search {
+                    composer_integration::discover_recent_python_description_git(
+                        &query,
+                        3,
+                        &r.excluded_owners,
+                        &mut github_counts,
+                    )
+                } else {
+                    discover_public_process_git_with_rejections(
+                        &query,
+                        lang,
+                        3,
+                        &r.excluded_owners,
+                        &mut github_counts,
+                    )
+                };
+                match report {
                     Ok(report) => {
                         for candidate in report.candidates {
                             if seen.insert((
@@ -467,6 +570,40 @@ fn discover(
                 break;
             }
         }
+        // Two additional same-repository registry probes at most. The
+        // original Git identities remain available; no approval is transferred.
+        let (recovered, registry_recovery_attempts) = if accepts("JavaScript") {
+            recover_registry_candidates(purpose, &pool, |query| {
+                match discover_npm_process_git_with_reviewed_tags(
+                    query,
+                    3,
+                    &r.excluded_owners,
+                    &mut npm_counts,
+                    &|repo, pin| {
+                        r.approved_sources.iter().any(|a| {
+                            a.license_reviewed
+                                && valid_pin(&a.commit)
+                                && a.commit.eq_ignore_ascii_case(pin)
+                                && normalize_repo(&a.repository)
+                                    .ok()
+                                    .zip(normalize_repo(repo).ok())
+                                    .is_some_and(|(a, b)| a == b)
+                        })
+                    },
+                    &mut tag_hints,
+                ) {
+                    Ok(rows) => rows,
+                    Err(_) => {
+                        errors += 1;
+                        vec![]
+                    }
+                }
+            })
+        } else {
+            (vec![], 0)
+        };
+        let registry_recovered_candidates = recovered.len();
+        pool.extend(recovered);
         // Reject obvious script/plugin-shaped candidates unless direct JSON
         // protocol or plausible callable evidence exists. Metadata is advisory.
         let before = pool.len();
@@ -516,7 +653,7 @@ fn discover(
             })
             .collect::<Vec<_>>();
         diagnostics.push(
-            json!({"slot":i,"queries_attempted":query_count,"search_failures":errors,
+            json!({"slot":i,"queries_attempted":query_count,"search_failures":errors,"registry_recovery_attempts":registry_recovery_attempts,"registry_recovered_candidates":registry_recovered_candidates,
             "pypi_rejections":pypi_counts,"github_rejections":github_counts,"npm_rejections":npm_counts,"npm_release_tag_review_hints":tag_hints,"semantic_rejections":0,"ranking_method":if advisory_unary {"ast_unary_type_evidence_then_metadata_overlap"} else {"bounded_metadata_term_overlap"},"ranking_evidence":relevance_evidence,
             "graph_protocol_rejections":protocol_rejected,"eligible_candidates":pool.len(),"distinct_repositories":pool.iter().filter_map(|c| normalize_repo(&c.repository).ok()).collect::<BTreeSet<_>>().len()}),
         );
@@ -548,6 +685,83 @@ pub fn discover_graph_component_candidates(
         "scope":"bounded public metadata and pinned source marker inspection; no source execution"}),
     )
 }
+fn materialization_seeds(
+    analysis: &composer_intelligence::RepositoryGraph,
+    entry: &Path,
+    language: SourceLanguage,
+    interface: &ReviewedProcessInterface,
+    source: &str,
+) -> Result<(Vec<String>, Vec<String>), String> {
+    if language == SourceLanguage::Python
+        && interface.input.len() == 1
+        && interface.output.len() == 1
+    {
+        let apis =
+            composer_integration::inspect_unary_source("Python", &entry.to_string_lossy(), source);
+        if !apis.is_empty() {
+            let rows = callable_observations(interface, &interface.description, &apis);
+            let mut seeds = Vec::new();
+            let mut names = Vec::new();
+            for row in rows {
+                if row["type_evidence"] == "contradictory_type" {
+                    continue;
+                }
+                let name = row["symbol"].as_str().ok_or("invalid callable inventory")?;
+                let owner = name.split('.').next().ok_or("invalid callable owner")?;
+                let matches = analysis
+                    .symbols
+                    .iter()
+                    .filter(|sym| {
+                        sym.file_path == entry
+                            && sym.parent_symbol_id.is_none()
+                            && sym.name == owner
+                            && sym.kind
+                                == if name.contains('.') {
+                                    SymbolKind::Class
+                                } else {
+                                    SymbolKind::Function
+                                }
+                    })
+                    .collect::<Vec<_>>();
+                if matches.len() != 1 {
+                    continue;
+                }
+                let id = &matches[0].id;
+                if !seeds.contains(id) {
+                    if seeds.len() >= 8 {
+                        continue;
+                    }
+                    seeds.push(id.clone());
+                }
+                names.push(name.to_owned());
+                if names.len() >= 16 {
+                    break;
+                }
+            }
+            if seeds.is_empty() {
+                return Err("no compatible bounded Python callable seeds".into());
+            }
+            return Ok((seeds, names));
+        }
+    }
+    let seeds = analysis
+        .symbols
+        .iter()
+        .filter(|s| {
+            s.file_path == entry
+                && s.parent_symbol_id.is_none()
+                && matches!(s.kind, SymbolKind::Function | SymbolKind::Class)
+                && (language != SourceLanguage::Python || !s.name.starts_with('_'))
+        })
+        .map(|s| s.id.clone())
+        .take(9)
+        .collect::<Vec<_>>();
+    if seeds.is_empty() || seeds.len() > 8 {
+        return Err("entrypoint must expose 1-8 top-level function/class symbols".into());
+    }
+    Ok((seeds, vec![]))
+}
+
 fn materialize(
     provider: &dyn CompositionModel,
     c: &ProcessGitCandidate,
@@ -567,8 +781,11 @@ fn materialize(
     let valid_entry = entry
         .components()
         .all(|p| matches!(p, std::path::Component::Normal(_)))
-        && (entry.components().count() == 1
-            || (language == SourceLanguage::Python && entry.components().count() == 2));
+        && if language == SourceLanguage::Python {
+            composer_integration::valid_python_entry(&c.entrypoint)
+        } else {
+            entry.components().count() == 1
+        };
     if !valid_entry || SourceLanguage::from_path(&entry) != Some(language) {
         return Err("invalid process entrypoint".into());
     }
@@ -586,21 +803,14 @@ fn materialize(
     {
         return Err("entrypoint not successfully analyzed".into());
     }
-    let seeds = analysis
-        .symbols
-        .iter()
-        .filter(|s| {
-            s.file_path == entry
-                && s.parent_symbol_id.is_none()
-                && matches!(s.kind, SymbolKind::Function | SymbolKind::Class)
-                && (language != SourceLanguage::Python || !s.name.starts_with('_'))
-        })
-        .map(|s| s.id.clone())
-        .take(9)
-        .collect::<Vec<_>>();
-    if seeds.is_empty() || seeds.len() > 8 {
-        return Err("entrypoint must expose 1-8 top-level function/class symbols".into());
-    }
+    let source = fs::read_to_string(repo.checkout_path.join(&entry)).map_err(|e| e.to_string())?;
+    let (seeds, shortlist) = materialization_seeds(
+        &analysis,
+        &entry,
+        language,
+        &r.slots[slot].interface,
+        &source,
+    )?;
     let capsule = root.join(format!("component-{slot}"));
     create_feature_capsule(
         &analysis,
@@ -663,7 +873,7 @@ fn materialize(
     if c.inspect_protocol()
         .is_ok_and(|h| !h.direct_json_process_hint && h.library_export_marker)
     {
-        let symbols = analysis
+        let mut symbols = analysis
             .symbols
             .iter()
             .filter(|s| {
@@ -674,6 +884,26 @@ fn materialize(
             })
             .map(|s| s.name.clone())
             .collect::<Vec<_>>();
+        if language == SourceLanguage::Python && r.slots[slot].interface.input.len() == 1 {
+            let file = m
+                .files
+                .iter()
+                .find(|f| {
+                    f.file_kind == "source" && f.source_path.as_deref() == Some(entry.as_path())
+                })
+                .ok_or("missing verified callable source")?;
+            let source = fs::read_to_string(verified.root.join(&file.capsule_path))
+                .map_err(|e| e.to_string())?;
+            symbols.extend(
+                composer_integration::inspect_unary_source("Python", &c.entrypoint, &source)
+                    .into_iter()
+                    .filter(|api| api.symbol.contains('.'))
+                    .map(|api| api.symbol),
+            );
+        }
+        if !shortlist.is_empty() {
+            symbols = shortlist;
+        }
         provider.construction_scope(&format!("library-interface:{slot}"));
         let component = crate::library_process::prepare_library_process(
             provider,
@@ -1082,6 +1312,444 @@ mod tests {
         )
         .unwrap();
         assert!(!root.join("published").exists());
+    }
+
+    #[test]
+    #[ignore = "requires live public npm and GitHub metadata and read-only source acquisition"]
+    fn live_html_escape_release_and_named_callable_capsule() {
+        let mut counts = DiscoveryRejections::new();
+        let candidates = composer_integration::discover_npm_process_git_with_rejections(
+            "jstransformer escape html",
+            5,
+            &[],
+            &mut counts,
+        )
+        .unwrap();
+        println!("candidates={candidates:?} rejections={counts:?}");
+        let c = candidates
+            .iter()
+            .find(|c| {
+                c.repository.eq_ignore_ascii_case(
+                    "https://github.com/jstransformers/jstransformer-escape-html.git",
+                ) && c.commit == "0f03a5e07c889b5543442b22e214e0fb50174ae6"
+                    && c.entrypoint == "index.js"
+            })
+            .expect("exact registry release not retrieved");
+        assert!(
+            c.inspect_protocol()
+                .unwrap()
+                .unary_apis
+                .iter()
+                .any(|api| api.symbol == "render")
+        );
+        let root = std::env::temp_dir().join(format!(
+            "composer-static-escape-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let _cleanup = Scratch(root.clone());
+        let repo =
+            acquire_and_inspect_revision(&c.repository, &root.join("checkouts"), Some(&c.commit))
+                .unwrap();
+        assert_eq!(repo.commit_sha, c.commit);
+        assert!(!repo.inventory_truncated);
+        let graph = analyze_repository(&repo.checkout_path).unwrap();
+        let entry = Path::new("index.js");
+        let source = fs::read_to_string(repo.checkout_path.join(entry)).unwrap();
+        let interface: ReviewedProcessInterface=serde_json::from_value(json!({"description":"Escape HTML text","input":[{"name":"text","kind":"text","description":"source text"}],"output":[{"name":"escaped","kind":"text","description":"escaped text"}]})).unwrap();
+        let (seeds, _) = materialization_seeds(
+            &graph,
+            entry,
+            SourceLanguage::JavaScript,
+            &interface,
+            &source,
+        )
+        .unwrap();
+        let names = graph
+            .symbols
+            .iter()
+            .filter(|s| seeds.contains(&s.id))
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, vec!["render"]);
+        let capsule = root.join("capsule");
+        create_feature_capsule(
+            &graph,
+            &CapsuleOptions {
+                capability_id: "html-escape-review".into(),
+                description: interface.description,
+                seed_symbol_ids: seeds,
+                output_dir: capsule.clone(),
+            },
+        )
+        .unwrap();
+        let verified = verify_capsule(&capsule).unwrap();
+        let m = &verified.manifest;
+        assert_eq!(m.source_commit_sha.as_deref(), Some(c.commit.as_str()));
+        assert_eq!(m.source_tree_sha.as_deref(), Some(repo.tree_sha.as_str()));
+        assert!(!m.license_evidence_files.is_empty());
+        assert!(m.included_source_files.contains(&PathBuf::from("index.js")));
+        let manifest: Value = serde_json::from_str(
+            &fs::read_to_string(repo.checkout_path.join("package.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(manifest["dependencies"], json!({"escape-html":"^1.0.3"}));
+        println!(
+            "STATIC_ESCAPE_CAPSULE commit={} tree={} names={names:?} dependencies={} license={:?}",
+            repo.commit_sha, repo.tree_sha, manifest["dependencies"], m.license_evidence_files
+        );
+    }
+
+    #[test]
+    #[ignore = "requires live public GitHub metadata and read-only source acquisition"]
+    fn live_html_decoder_retrieval_and_static_capsule() {
+        let mut counts = DiscoveryRejections::new();
+        // Capability terms, not a repository or package name.
+        let report = composer_integration::discover_public_process_git_with_rejections(
+            "html entities encoding decoding",
+            "Python",
+            5,
+            &[],
+            &mut counts,
+        )
+        .unwrap();
+        for candidate in &report.candidates {
+            println!(
+                "{} {} {}",
+                candidate.repository, candidate.commit, candidate.entrypoint
+            );
+        }
+        println!("rejections={counts:?}");
+        let c = report
+            .candidates
+            .iter()
+            .find(|c| {
+                c.repository
+                    .eq_ignore_ascii_case("https://github.com/PtechAmanja/codecrafter.git")
+                    && c.entrypoint == "codecrafter/modules/html_module.py"
+            })
+            .expect("previously identified HTML decoder not retrieved");
+        let hint = c.inspect_protocol().unwrap();
+        assert!(hint.unary_apis.iter().any(|a| a.symbol == "decode"));
+        let root = std::env::temp_dir().join(format!(
+            "composer-static-html-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let _cleanup = Scratch(root.clone());
+        // Static review only: no adapter generation, installation, import, or execution.
+        let repo =
+            acquire_and_inspect_revision(&c.repository, &root.join("checkouts"), Some(&c.commit))
+                .unwrap();
+        assert_eq!(repo.commit_sha, c.commit);
+        assert!(!repo.inventory_truncated);
+        let analysis = analyze_repository(&repo.checkout_path).unwrap();
+        let entry = Path::new(&c.entrypoint);
+        let source = fs::read_to_string(repo.checkout_path.join(entry)).unwrap();
+        let interface: ReviewedProcessInterface=serde_json::from_value(json!({"description":"Decode HTML named and numeric character references","input":[{"name":"text","kind":"text","description":"encoded HTML entities"}],"output":[{"name":"decoded","kind":"text","description":"decoded text"}]})).unwrap();
+        let (seeds, names) = materialization_seeds(
+            &analysis,
+            entry,
+            SourceLanguage::Python,
+            &interface,
+            &source,
+        )
+        .unwrap();
+        assert!(names.iter().any(|n| n == "decode"), "{names:?}");
+        let capsule = root.join("review-capsule");
+        create_feature_capsule(
+            &analysis,
+            &CapsuleOptions {
+                capability_id: "html-review".into(),
+                description: interface.description,
+                seed_symbol_ids: seeds,
+                output_dir: capsule.clone(),
+            },
+        )
+        .unwrap();
+        let verified = verify_capsule(&capsule).unwrap();
+        let m = &verified.manifest;
+        assert_eq!(m.source_commit_sha.as_deref(), Some(c.commit.as_str()));
+        assert_eq!(m.source_tree_sha.as_deref(), Some(repo.tree_sha.as_str()));
+        assert!(!m.license_evidence_files.is_empty());
+        for path in [
+            "codecrafter/__init__.py",
+            "codecrafter/modules/__init__.py",
+            "codecrafter/modules/html_module.py",
+            "codecrafter/main.py",
+            "codecrafter/modules/base64_module.py",
+            "codecrafter/modules/binary_module.py",
+            "codecrafter/modules/hex_module.py",
+            "codecrafter/modules/rot_module.py",
+            "codecrafter/modules/url_module.py",
+        ] {
+            assert!(
+                m.included_source_files.contains(&PathBuf::from(path)),
+                "missing {path}"
+            );
+        }
+        println!(
+            "STATIC_CAPSULE commit={} tree={} files={:?} licenses={:?} shortlist={names:?}",
+            repo.commit_sha, repo.tree_sha, m.included_source_files, m.license_evidence_files
+        );
+    }
+
+    #[test]
+    #[ignore = "requires live public GitHub metadata; search results can change"]
+    fn live_description_recovery_finds_cardinal_word_callable() {
+        let query = discovery_query_recovery::description_recovery_query(
+            "Convert a nonnegative integer to English cardinal words",
+            "number",
+            "words",
+        )
+        .unwrap();
+        let mut counts = DiscoveryRejections::new();
+        let report = composer_integration::discover_recent_python_description_git(
+            &query,
+            3,
+            &[],
+            &mut counts,
+        )
+        .unwrap();
+        let mut found = false;
+        for c in report.candidates {
+            let hint = c.inspect_protocol().unwrap();
+            println!(
+                "{} {} {} {:?}",
+                c.repository,
+                c.commit,
+                c.entrypoint,
+                hint.unary_apis
+                    .iter()
+                    .map(|a| &a.symbol)
+                    .collect::<Vec<_>>()
+            );
+            if c.repository
+                .eq_ignore_ascii_case("https://github.com/RealAoss/spelledout.git")
+                && hint.unary_apis.iter().any(|a| a.symbol == "words")
+            {
+                found = true;
+            }
+        }
+        println!("query={query}; rejections={counts:?}");
+        assert!(
+            found,
+            "expected independently identified public candidate in live retrieval; no source execution"
+        );
+    }
+
+    #[test]
+    fn named_commonjs_callable_can_seed_a_capsule() {
+        let root = std::env::temp_dir().join(format!(
+            "composer-named-export-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let _cleanup = Scratch(root.clone());
+        let source = "exports.name = 'fixture';\nexports.render = function (text) { return text.trim(); };\nif (false) { exports.hidden = function (text) { return text; }; }";
+        let checkout = root.join("source");
+        fs::create_dir(&checkout).unwrap();
+        fs::write(checkout.join("index.js"), source).unwrap();
+        let graph = analyze_repository(&checkout).unwrap();
+        let interface: ReviewedProcessInterface=serde_json::from_value(json!({"description":"Trim text","input":[{"name":"text","kind":"text","description":"source"}],"output":[{"name":"trimmed","kind":"text","description":"result"}]})).unwrap();
+        let (seeds, _) = materialization_seeds(
+            &graph,
+            Path::new("index.js"),
+            SourceLanguage::JavaScript,
+            &interface,
+            source,
+        )
+        .unwrap();
+        let names = graph
+            .symbols
+            .iter()
+            .filter(|s| seeds.contains(&s.id))
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, vec!["render"]);
+        assert!(!graph.symbols.iter().any(|s| s.name == "hidden"));
+        let capsule = root.join("capsule");
+        create_feature_capsule(
+            &graph,
+            &CapsuleOptions {
+                capability_id: "named-export".into(),
+                description: interface.description,
+                seed_symbol_ids: seeds,
+                output_dir: capsule.clone(),
+            },
+        )
+        .unwrap();
+        let verified = verify_capsule(&capsule).unwrap();
+        assert!(
+            verified
+                .manifest
+                .included_source_files
+                .contains(&PathBuf::from("index.js"))
+        );
+    }
+
+    #[test]
+    fn large_python_module_selects_relevant_late_callable() {
+        let root = std::env::temp_dir().join(format!(
+            "composer-large-module-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let _cleanup = Scratch(root.clone());
+        let mut source = (0..24)
+            .map(|i| format!("def unrelated_{i}(raw: str) -> int:\n    return 0\n"))
+            .collect::<String>();
+        source.push_str(
+            "def parse_quantity(raw: str, radix=10) -> int:\n    return int(raw,radix)\n",
+        );
+        source.push_str("def parse_quantity_text(raw: str) -> str:\n    return raw\n");
+        fs::write(root.join("quantities.py"), &source).unwrap();
+        let graph = analyze_repository(&root).unwrap();
+        let interface: ReviewedProcessInterface=serde_json::from_value(json!({"description":"Parse quantity","input":[{"name":"raw","kind":"text","description":"quantity text"}],"output":[{"name":"quantity","kind":"integer","description":"quantity"}]})).unwrap();
+        let (seeds, names) = materialization_seeds(
+            &graph,
+            Path::new("quantities.py"),
+            SourceLanguage::Python,
+            &interface,
+            &source,
+        )
+        .unwrap();
+        assert!(seeds.len() <= 8);
+        assert_eq!(names.first().map(String::as_str), Some("parse_quantity"));
+        assert!(!names.iter().any(|n| n == "parse_quantity_text"));
+        let selected = graph
+            .symbols
+            .iter()
+            .find(|s| s.name == "parse_quantity")
+            .unwrap();
+        assert!(seeds.contains(&selected.id));
+    }
+
+    #[test]
+    #[ignore = "requires live public npm and GitHub metadata"]
+    fn live_registry_recovery_recovers_published_parser_from_discovered_pin() {
+        // Retained discovery evidence, not a production candidate catalog.
+        let original = ProcessGitCandidate {
+            repository: "https://github.com/bendrucker/parse-int.git".into(),
+            commit: "c2ccf4d64dec397367c11b566f3ceda34bb4401c".into(),
+            language: "JavaScript".into(),
+            entrypoint: "index.js".into(),
+            description: "Strict integer parsing".into(),
+            declared_license: "MIT".into(),
+        };
+        let mut counts = DiscoveryRejections::new();
+        let mut hints = Vec::new();
+        let (recovered, attempts) = recover_registry_candidates(
+            "Parse a base-ten integer string",
+            std::slice::from_ref(&original),
+            |query| {
+                discover_npm_process_git_with_reviewed_tags(
+                    query,
+                    3,
+                    &[],
+                    &mut counts,
+                    &|_, _| false,
+                    &mut hints,
+                )
+                .unwrap()
+            },
+        );
+        println!("attempts={attempts}, recovered={recovered:?}, rejections={counts:?}");
+        assert_eq!(attempts, 1);
+        assert!(
+            recovered
+                .iter()
+                .any(|c| c.commit == "65aa75418551570a249817ab1b6fe103441ad6da"
+                    && c.repository.eq_ignore_ascii_case(&original.repository)
+                    && c.entrypoint == original.entrypoint)
+        );
+        assert!(recovered.iter().all(|c| !approved(c, &[])));
+    }
+
+    #[test]
+    fn registry_recovery_is_bounded_and_retains_exact_repository_identity() {
+        let make = |owner: &str, name: &str, pin: &str, description: &str| ProcessGitCandidate {
+            repository: format!("https://github.com/{owner}/{name}.git"),
+            commit: pin.repeat(40),
+            language: "JavaScript".into(),
+            entrypoint: "index.js".into(),
+            description: description.into(),
+            declared_license: "MIT".into(),
+        };
+        let pool = vec![
+            make("one", "parse-quantity", "a", "Parse quantity"),
+            make("one", "parse-quantity", "b", "Parse quantity"),
+            make("two", "quantity-parser", "c", "Parse quantity"),
+            make("three", "quantity-reader", "d", "Quantity"),
+        ];
+        let mut queries = Vec::new();
+        let (recovered, attempts) = recover_registry_candidates("Parse quantity", &pool, |q| {
+            queries.push(q.to_string());
+            if q == "parse quantity" {
+                vec![
+                    make("one", "parse-quantity", "e", "npm release"),
+                    make("impostor", "parse-quantity", "f", "same name"),
+                ]
+            } else {
+                vec![make("two", "quantity-parser", "9", "npm release")]
+            }
+        });
+        assert_eq!(attempts, 2);
+        assert_eq!(queries, vec!["parse quantity", "quantity parser"]);
+        assert_eq!(
+            recovered
+                .iter()
+                .map(|c| c.commit.as_str())
+                .collect::<Vec<_>>(),
+            vec!["e".repeat(40), "9".repeat(40)]
+        );
+        assert!(recovered.iter().all(|c| !approved(c, &[])));
+        assert_eq!(pool.len(), 4);
+    }
+
+    #[test]
+    fn named_default_exports_preserve_advisory_callable_relevance() {
+        let interface: ReviewedProcessInterface = serde_json::from_value(json!({
+            "description":"Escape XML text content",
+            "input":[{"name":"raw","kind":"text","description":"raw text"}],
+            "output":[{"name":"escaped","kind":"text","description":"escaped text"}]
+        }))
+        .unwrap();
+        let relevant = composer_integration::inspect_unary_source(
+            "JavaScript",
+            "index.js",
+            "function escapeXmlText(value) { return encode(value); } module.exports = escapeXmlText;",
+        );
+        let generic = composer_integration::inspect_unary_source(
+            "JavaScript",
+            "index.js",
+            "module.exports = function(value) { return encode(value); };",
+        );
+        let rows = callable_observations(&interface, &interface.description, &relevant);
+        let other = callable_observations(&interface, &interface.description, &generic);
+        assert_eq!(rows[0]["symbol"], "default");
+        assert_eq!(rows[0]["type_evidence"], "unknown_type");
+        assert!(
+            rows[0]["callable_name_match_score"].as_u64().unwrap()
+                > other[0]["callable_name_match_score"].as_u64().unwrap()
+        );
+        assert_eq!(rows[0]["behavior_verified"], false);
     }
 
     #[test]
