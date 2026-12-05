@@ -222,13 +222,46 @@ fn search_names(registry: &str, data: &Value) -> Result<Vec<String>, String> {
         .map(|c| c.name)
         .collect())
 }
+// Prefer exact registry hits before broad search results can consume the
+// candidate budget. Derive additional probes from the model's own terms;
+// no benchmark package names or private review inventory are used.
+fn exact_probe_terms(stage: &PlanStage, registry: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut add = |term: String| {
+        if terms.len() < 12 && package_name(&term) && seen.insert(term.clone()) {
+            terms.push(term);
+        }
+    };
+    for term in &stage.search_terms {
+        add(term.clone());
+    }
+    if registry != "cpp" && registry != "go" {
+        for term in &stage.search_terms {
+            for word in term.split('-').filter(|w| w.len() >= 3) {
+                add(word.to_owned());
+                if registry == "npm" {
+                    add(format!("is-{word}"));
+                }
+            }
+        }
+        for word in stage.name.split('_').filter(|w| w.len() >= 3) {
+            add(word.to_owned());
+            if registry == "npm" {
+                add(format!("is-{word}"));
+            }
+        }
+    }
+    terms
+}
+
 fn public_candidates(stage: &PlanStage) -> Result<Vec<Candidate>, String> {
     let (registry, _) = ecosystem(&stage.language).ok_or("unsupported registry")?;
     let mut candidates = Vec::new();
     let mut seen = BTreeSet::new();
     // PyPI has no supported public search API; use bounded exact keyword probes.
     // Native C/C++ names are advisory until the existing pkg-config admission.
-    for term in &stage.search_terms {
+    for term in exact_probe_terms(stage, registry) {
         if registry == "cpp" {
             if seen.insert(term.clone()) {
                 candidates.push(Candidate {
@@ -239,7 +272,7 @@ fn public_candidates(stage: &PlanStage) -> Result<Vec<Candidate>, String> {
             continue;
         }
         if registry != "go"
-            && let Some(found) = lookup_registry(registry, term, None)?
+            && let Some(found) = lookup_registry(registry, &term, None)?
             && seen.insert(found.name.clone())
         {
             candidates.push(Candidate {
@@ -247,8 +280,20 @@ fn public_candidates(stage: &PlanStage) -> Result<Vec<Candidate>, String> {
                 description: found.description,
             });
         }
-        if registry == "python" {
-            continue;
+    }
+    if registry == "python" || registry == "cpp" {
+        return if candidates.is_empty() {
+            Err(format!(
+                "public search found no candidates for {}",
+                stage.name
+            ))
+        } else {
+            Ok(candidates)
+        };
+    }
+    for term in &stage.search_terms {
+        if candidates.len() >= 16 {
+            break;
         }
         let (url, query, limit) = match registry {
             "npm" => (
@@ -329,22 +374,19 @@ fn recover_with(
                     if names.is_empty() {
                         return Err(format!("No public candidates for stage {}; use different precise package keywords", stage.name));
                     }
-                    Ok((stage, names))
+                    let selected = rank_candidates(model, &stage.language, &stage.purpose, &names)
+                        .map_err(|_| format!("Ranking failed for stage {}; revise precise search terms", stage.name))?;
+                    if selected.is_empty() {
+                        return Err(format!("No suitable public package for stage {}; revise precise search terms", stage.name));
+                    }
+                    Ok((stage, names, selected))
                 })
                 .collect::<Result<Vec<_>, String>>()
         },
     )?;
     let mut stages = Vec::new();
     let mut evidence = Vec::new();
-    for (p, names) in plan {
-        let selected = rank_candidates(model, &p.language, &p.purpose, &names)
-            .map_err(|e| format!("package ranking for {}: {e}", p.name))?;
-        if selected.is_empty() {
-            return Err(format!(
-                "model found no suitable public package for {}",
-                p.name
-            ));
-        }
+    for (p, names, selected) in plan {
         evidence.push(json!({"stage":p.name,"language":p.language,"search_terms":p.search_terms,"public_candidates":names.iter().map(|c| &c.name).collect::<Vec<_>>(),"ranked_names":selected,"review_inventory_exposed":false,"discovery_attempts":discovery_attempts.get()}));
         stages.push(Stage {
             name: p.name,
@@ -467,6 +509,22 @@ mod tests {
             .is_err()
         );
         assert_eq!(exhausted.get(), 3);
+    }
+    #[test]
+    fn exact_probes_are_bounded_and_derived_from_stage_terms() {
+        let stage = PlanStage {
+            name: "format_identifier".into(),
+            language: "javascript".into(),
+            purpose: "format an identifier".into(),
+            search_terms: vec!["identifier-generator".into(), "format".into()],
+        };
+        let probes = exact_probe_terms(&stage, "npm");
+        assert_eq!(&probes[..2], ["identifier-generator", "format"]);
+        assert!(probes.contains(&"identifier".into()));
+        assert!(probes.contains(&"is-identifier".into()));
+        assert!(probes.len() <= 12);
+        assert_eq!(probes.iter().collect::<BTreeSet<_>>().len(), probes.len());
+        assert_eq!(exact_probe_terms(&stage, "cpp"), stage.search_terms);
     }
     struct RankingModel<'a> {
         replies: &'a [&'a str],

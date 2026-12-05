@@ -3,7 +3,7 @@
 The fixed checksums are benchmark pins, not a comprehensive human supply-chain
 audit. Cargo fetch only downloads; all builds/tests are isolated.
 """
-import json, tempfile, shutil, argparse, os
+import json, tempfile, shutil, argparse, os, hashlib
 from pathlib import Path
 from test_pinned_public_multifile import CACHE, cli, clone_exact, run
 from test_contract_driven_public import INVENTORY, REVIEWED_PINS
@@ -30,6 +30,19 @@ PLAN=[
     dict(query="jaro similarity",target_alias="ported_similarity",target_signature="ported_similarity(&str,&str)->f64",contract_test=FIRST,api_kind="scalar",disable_default_features=False),
     dict(query="hex-literal",target_alias="ported_hex",target_signature=None,contract_test=SECOND,api_kind="macro",disable_default_features=True),
 ]
+def prefetch_reviewed_archives(pins):
+    """Download only exact reviewed releases; no dependency builds on the host."""
+    for key, digest in sorted(pins.items()):
+        name, version = key.rsplit("@", 1)
+        archive_name = f"{name}-{version}.crate"
+        archives = list((CACHE / "cache").glob(f"*/{archive_name}"))
+        if not archives:
+            run("cargo", "info", key, timeout=180)
+            archives = list((CACHE / "cache").glob(f"*/{archive_name}"))
+        assert archives, f"missing reviewed archive: {key}"
+        assert all(hashlib.sha256(a.read_bytes()).hexdigest() == digest for a in archives), f"reviewed archive checksum mismatch: {key}"
+
+
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--trials",type=int,default=3,choices=[1,3])
@@ -50,6 +63,7 @@ def main():
         manifest=fetch/"Cargo.toml";content=manifest.read_text(encoding="utf-8")
         manifest.write_text(content.replace("[dependencies]","[dependencies]\nstrsim = \"=0.11.1\"\nhex-literal = \"=1.1.0\"",1),encoding="utf-8")
         run("cargo","fetch","--manifest-path",str(manifest),timeout=180)
+        prefetch_reviewed_archives(pins)
         inventory=root/"inventory.json";inventory.write_text(json.dumps(dict(schema_version=2,approved_sources=INVENTORY,archive_sha256=pins)),encoding="utf-8")
         plan=root/"plan.json";plan.write_text(json.dumps(PLAN),encoding="utf-8")
         records=[]
