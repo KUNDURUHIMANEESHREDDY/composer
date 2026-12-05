@@ -111,6 +111,31 @@ fn rank_candidates(
     )
 }
 
+// A short nonempty Go ranking need not imply that all other candidates
+// are unsuitable. Independently rank the unselected public candidates once
+// to fill unused slots. Do not retry abstention, expose review data, or
+// admit a name without the model's positive selection.
+fn rank_public_candidates(
+    model: &dyn CompositionModel,
+    language: &str,
+    purpose: &str,
+    candidates: &[Candidate],
+) -> Result<Vec<String>, String> {
+    let mut selected = rank_candidates(model, language, purpose, candidates)?;
+    if language == "go" && !selected.is_empty() && selected.len() < 3 {
+        let remaining = candidates
+            .iter()
+            .filter(|candidate| !selected.contains(&candidate.name))
+            .cloned()
+            .collect::<Vec<_>>();
+        if !remaining.is_empty() {
+            let extra = rank_candidates(model, language, purpose, &remaining)?;
+            selected.extend(extra.into_iter().take(3 - selected.len()));
+        }
+    }
+    Ok(selected)
+}
+
 fn validate_plan(mut plan: Plan) -> Result<Vec<PlanStage>, String> {
     if !plan.uncertainties.is_empty() || !(2..=5).contains(&plan.stages.len()) {
         return Err("provide a complete ordered plan, without unresolved uncertainties".into());
@@ -256,6 +281,44 @@ fn exact_probe_terms(stage: &PlanStage, registry: &str) -> Vec<String> {
     terms
 }
 
+// Go repository names often omit language and operation qualifiers from
+// search phrases. Search their significant tokens before longer phrases.
+// Limit search to three distinct public queries; do not consult review data.
+fn go_search_terms(stage: &PlanStage) -> Vec<String> {
+    let mut result = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut add = |word: &str| {
+        if result.len() < 3
+            && word.len() >= 3
+            && package_name(word)
+            && !matches!(
+                word,
+                "golang" | "library" | "package" | "module" | "generator"
+            )
+            && seen.insert(word.to_owned())
+        {
+            result.push(word.to_owned());
+        }
+    };
+    for term in &stage.search_terms {
+        if !term.contains('-') {
+            add(term);
+        }
+    }
+    for term in &stage.search_terms {
+        for word in term.split('-') {
+            add(word);
+        }
+    }
+    for word in stage.name.split('_') {
+        add(word);
+    }
+    for term in &stage.search_terms {
+        add(term);
+    }
+    result
+}
+
 fn public_candidates(stage: &PlanStage) -> Result<Vec<Candidate>, String> {
     let (registry, _) = ecosystem(&stage.language).ok_or("unsupported registry")?;
     let mut candidates = Vec::new();
@@ -292,7 +355,12 @@ fn public_candidates(stage: &PlanStage) -> Result<Vec<Candidate>, String> {
             Ok(candidates)
         };
     }
-    for term in &stage.search_terms {
+    let terms = if registry == "go" {
+        go_search_terms(stage)
+    } else {
+        stage.search_terms.clone()
+    };
+    for term in &terms {
         if candidates.len() >= 16 {
             break;
         }
@@ -309,8 +377,8 @@ fn public_candidates(stage: &PlanStage) -> Result<Vec<Candidate>, String> {
             ),
             "go" => (
                 "https://api.github.com/search/repositories",
-                format!("q={term} in:name language:Go"),
-                "per_page=8",
+                format!("q={term} in:name language:Go archived:false"),
+                "per_page=4",
             ),
             _ => return Err("unsupported public search registry".into()),
         };
@@ -375,7 +443,7 @@ fn recover_with(
                     if names.is_empty() {
                         return Err(format!("No public candidates for stage {}; use different precise package keywords", stage.name));
                     }
-                    let selected = rank_candidates(model, &stage.language, &stage.purpose, &names)
+                    let selected = rank_public_candidates(model, &stage.language, &stage.purpose, &names)
                         .map_err(|_| format!("Ranking failed for stage {}; revise precise search terms", stage.name))?;
                     if selected.is_empty() {
                         return Err(format!("No suitable public package for stage {}; revise precise search terms", stage.name));
@@ -511,6 +579,95 @@ mod tests {
         );
         assert_eq!(exhausted.get(), 3);
     }
+    #[test]
+    fn go_public_queries_prioritize_bare_capability_terms() {
+        let stage = PlanStage {
+            name: "normalize_text".into(),
+            language: "go".into(),
+            purpose: "normalize text".into(),
+            search_terms: vec![
+                "go-transliteration".into(),
+                "transliteration-library".into(),
+                "golang-transliteration".into(),
+            ],
+        };
+        let terms = go_search_terms(&stage);
+        assert_eq!(terms.first().map(String::as_str), Some("transliteration"));
+        assert!(terms.len() <= 3);
+        assert_eq!(terms.iter().collect::<BTreeSet<_>>().len(), terms.len());
+        assert!(terms.iter().all(|term| package_name(term)));
+        let stage = PlanStage {
+            name: "parse_dates".into(),
+            language: "go".into(),
+            purpose: "parse dates".into(),
+            search_terms: vec!["dateparse".into(), "go-date-parser".into()],
+        };
+        assert_eq!(go_search_terms(&stage)[0], "dateparse");
+    }
+
+    #[test]
+    fn go_shortlist_supplement_is_bounded_and_respects_abstention() {
+        struct Model(std::cell::Cell<usize>, bool);
+        impl CompositionModel for Model {
+            fn complete(&self, _: &str, input: &Value) -> Result<String, String> {
+                let calls = self.0.get();
+                self.0.set(calls + 1);
+                let table = input["input"]["public_candidates"].as_array().unwrap();
+                assert_eq!(table.len(), if calls == 0 { 3 } else { 2 });
+                if self.1 {
+                    return Ok(json!({"candidate_ids":[]}).to_string());
+                }
+                Ok(json!({"candidate_ids":["p0"]}).to_string())
+            }
+        }
+        let candidates = [
+            "github.com/example/one",
+            "github.com/example/two",
+            "github.com/example/three",
+        ]
+        .into_iter()
+        .map(Candidate::from)
+        .collect::<Vec<_>>();
+        let model = Model(std::cell::Cell::new(0), false);
+        assert_eq!(
+            rank_public_candidates(&model, "go", "parse input", &candidates).unwrap(),
+            ["github.com/example/one", "github.com/example/two"]
+        );
+        assert_eq!(model.0.get(), 2);
+        let abstain = Model(std::cell::Cell::new(0), true);
+        assert!(
+            rank_public_candidates(&abstain, "go", "parse input", &candidates)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(abstain.0.get(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires public GitHub search and real local Ollama"]
+    fn live_go_public_search_and_ranking() {
+        let model = crate::assisted::HttpCompositionModel {
+            provider: crate::assisted::ModelProvider::Ollama,
+            model: "qwen2.5:3b-instruct".into(),
+        };
+        let stage = PlanStage {
+            name: "parse_identifier".into(),
+            language: "go".into(),
+            purpose: "Parse and format standard UUID values with a reusable Go UUID module".into(),
+            search_terms: vec!["go-uuid".into(), "uuid-generator".into()],
+        };
+        let candidates = public_candidates(&stage).unwrap();
+        let names = candidates
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>();
+        println!("PUBLIC GO CANDIDATES: {names:?}");
+        let ranked =
+            rank_public_candidates(&model, &stage.language, &stage.purpose, &candidates).unwrap();
+        println!("LIVE GO RANKING: {ranked:?}");
+        assert!(ranked.iter().any(|name| name == "github.com/google/uuid"));
+    }
+
     #[test]
     fn exact_probes_are_bounded_and_derived_from_stage_terms() {
         let stage = PlanStage {
