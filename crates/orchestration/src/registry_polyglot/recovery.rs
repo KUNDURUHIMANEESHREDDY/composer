@@ -495,41 +495,60 @@ pub(super) fn recover_admission_stage(
     stage: &Stage,
     attempted: &[String],
 ) -> Result<Option<Vec<String>>, String> {
+    recover_admission_stage_with(model, stage, attempted, public_candidates)
+}
+
+fn recover_admission_stage_with(
+    model: &dyn CompositionModel,
+    stage: &Stage,
+    attempted: &[String],
+    search: impl Fn(&PlanStage) -> Result<Vec<Candidate>, String>,
+) -> Result<Option<Vec<String>>, String> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Terms {
         search_terms: Vec<String>,
     }
-    let terms = retry_json::<Terms, _>(
-        model,
-        STAGE_SEARCH_SYSTEM,
-        json!({"language":stage.language,"purpose":stage.purpose,"exhausted_public_names":attempted}),
-        |terms| {
-            if !(1..=3).contains(&terms.search_terms.len())
-                || terms.search_terms.iter().collect::<BTreeSet<_>>().len()
-                    != terms.search_terms.len()
-                || terms.search_terms.iter().any(|term| !package_name(term))
-            {
-                return Err("invalid bounded stage search keywords".into());
-            }
-            Ok(terms.search_terms)
-        },
-    )?;
-    let public = public_candidates(&PlanStage {
-        name: stage.name.clone(),
-        language: stage.language.clone(),
-        purpose: stage.purpose.clone(),
-        search_terms: terms,
-    })?;
-    let remaining = public
-        .into_iter()
-        .filter(|candidate| !attempted.contains(&candidate.name))
-        .collect::<Vec<_>>();
-    if remaining.is_empty() {
-        return Ok(None);
+    // Retry retrieval only when no fresh candidate remains. An explicit
+    // ranking abstention or metadata error still fails closed.
+    let mut previous_queries = Vec::<Vec<String>>::new();
+    for _ in 0..3 {
+        let terms = retry_json::<Terms, _>(
+            model,
+            STAGE_SEARCH_SYSTEM,
+            json!({"language":stage.language,"purpose":stage.purpose,"exhausted_public_names":attempted,"previous_search_terms":previous_queries}),
+            |terms| {
+                if !(1..=3).contains(&terms.search_terms.len())
+                    || terms.search_terms.iter().collect::<BTreeSet<_>>().len()
+                        != terms.search_terms.len()
+                    || terms.search_terms.iter().any(|term| !package_name(term))
+                {
+                    return Err("invalid bounded stage search keywords".into());
+                }
+                Ok(terms.search_terms)
+            },
+        )?;
+        if previous_queries.contains(&terms) {
+            continue;
+        }
+        previous_queries.push(terms.clone());
+        let public = search(&PlanStage {
+            name: stage.name.clone(),
+            language: stage.language.clone(),
+            purpose: stage.purpose.clone(),
+            search_terms: terms,
+        })?;
+        let remaining = public
+            .into_iter()
+            .filter(|candidate| !attempted.contains(&candidate.name))
+            .collect::<Vec<_>>();
+        if remaining.is_empty() {
+            continue;
+        }
+        let selected = rank_public_candidates(model, &stage.language, &stage.purpose, &remaining)?;
+        return Ok((!selected.is_empty()).then_some(selected));
     }
-    let selected = rank_public_candidates(model, &stage.language, &stage.purpose, &remaining)?;
-    Ok((!selected.is_empty()).then_some(selected))
+    Ok(None)
 }
 
 pub(super) fn recover(
@@ -575,6 +594,50 @@ mod tests {
             Ok(json!({"candidate_ids":ids}).to_string())
         }
     }
+    #[test]
+    fn admission_search_retries_when_every_public_result_was_already_attempted() {
+        struct Keywords {
+            queries: std::cell::Cell<usize>,
+        }
+        impl CompositionModel for Keywords {
+            fn complete(&self, system: &str, input: &Value) -> Result<String, String> {
+                let input = &input["input"];
+                assert!(input.get("inventory").is_none());
+                assert!(input.get("pipeline_cases").is_none());
+                if system == STAGE_SEARCH_SYSTEM {
+                    assert_eq!(input["purpose"], "compress a byte stream");
+                    let call = self.queries.get();
+                    self.queries.set(call + 1);
+                    let keyword = if call == 0 { "compression" } else { "deflate" };
+                    return Ok(json!({"search_terms":[keyword]}).to_string());
+                }
+                assert_eq!(system, RANK_SYSTEM);
+                assert_eq!(input["public_candidates"][0]["package"], "byte-compressor");
+                Ok(json!({"candidate_ids":["p0"]}).to_string())
+            }
+        }
+        let model = Keywords {
+            queries: std::cell::Cell::new(0),
+        };
+        let stage = Stage {
+            name: "compress".into(),
+            language: "rust".into(),
+            purpose: "compress a byte stream".into(),
+            package_candidates: vec!["old-compressor".into()],
+        };
+        let selected =
+            recover_admission_stage_with(&model, &stage, &["old-compressor".into()], |p| {
+                match p.search_terms[0].as_str() {
+                    "compression" => Ok(vec!["old-compressor".into()]),
+                    "deflate" => Ok(vec!["byte-compressor".into()]),
+                    _ => Err("unexpected search keyword".into()),
+                }
+            })
+            .unwrap();
+        assert_eq!(selected, Some(vec!["byte-compressor".into()]));
+        assert_eq!(model.queries.get(), 2);
+    }
+
     #[test]
     fn independent_search_recovery_ranks_only_public_names() {
         let (stages, evidence) = recover_with(
