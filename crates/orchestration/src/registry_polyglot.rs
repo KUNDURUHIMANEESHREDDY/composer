@@ -725,10 +725,19 @@ pub fn compose_discovered_polyglot(
                 || error.starts_with("model proposal rejected after three attempts:") =>
         {
             validate_reviewed_request(request).map_err(|e| e.to_string())?;
-            let (stages, search_evidence) = recovery::recover(model, &request.requirement, &error)?;
+            let (stages, search_evidence, retained) =
+                recovery::recover(model, &request.requirement, &error)?;
             let (options, deps, mut report) =
                 match_stages(request, &lookup_registry, stages, |stage, attempted| {
-                    recovery::recover_admission_stage(model, stage, attempted)
+                    recovery::recover_admission_stage(
+                        model,
+                        stage,
+                        attempted,
+                        retained
+                            .get(&stage.name)
+                            .map(Vec::as_slice)
+                            .unwrap_or_default(),
+                    )
                 })
                 .map_err(|e| format!("open discovery: {error}; registry-backed recovery: {e}"))?;
             report["selection_strategy"] = json!("public_registry_search_recovery");

@@ -49,7 +49,7 @@ struct Ranking {
 }
 
 #[derive(Clone, Debug)]
-struct Candidate {
+pub(super) struct Candidate {
     name: String,
     description: String,
 }
@@ -479,12 +479,14 @@ fn public_candidates(stage: &PlanStage) -> Result<Vec<Candidate>, String> {
     Ok(candidates)
 }
 
+pub(super) type RetainedPublicCandidates = BTreeMap<String, Vec<Candidate>>;
+
 fn recover_with(
     model: &dyn CompositionModel,
     requirement: &str,
     previous: &str,
     search: impl Fn(&PlanStage) -> Result<Vec<Candidate>, String>,
-) -> Result<(Vec<Stage>, Value), String> {
+) -> Result<(Vec<Stage>, Value, RetainedPublicCandidates), String> {
     if !clean(requirement, 4096) {
         return Err("invalid recovery requirement".into());
     }
@@ -534,8 +536,10 @@ fn recover_with(
     )?;
     let mut stages = Vec::new();
     let mut evidence = Vec::new();
+    let mut retained = RetainedPublicCandidates::new();
     for (p, names, selected) in plan {
         evidence.push(json!({"stage":p.name,"language":p.language,"search_terms":p.search_terms,"public_candidates":names.iter().map(|c| &c.name).collect::<Vec<_>>(),"ranked_names":selected,"review_inventory_exposed":false,"discovery_attempts":discovery_attempts.get()}));
+        retained.insert(p.name.clone(), names);
         stages.push(Stage {
             name: p.name,
             language: p.language,
@@ -547,7 +551,7 @@ fn recover_with(
         stages,
         uncertainties: vec![],
     })?;
-    Ok((checked, json!(evidence)))
+    Ok((checked, json!(evidence), retained))
 }
 
 pub(crate) const STAGE_SEARCH_SYSTEM: &str = "Choose one to three precise public package search keywords for the single fixed stage. Preserve the capability and language. Search for direct implementations of the requested operation, not adjacent operations. Avoid earlier exhausted package identities; do not change the stage or infer review permissions. Return only JSON search_terms: short lowercase words or hyphenated package keywords. No code, URLs, versions or tests.";
@@ -560,20 +564,35 @@ pub(super) fn recover_admission_stage(
     model: &dyn CompositionModel,
     stage: &Stage,
     attempted: &[String],
+    retained: &[Candidate],
 ) -> Result<Option<Vec<String>>, String> {
-    recover_admission_stage_with(model, stage, attempted, public_candidates)
+    recover_admission_stage_with(model, stage, attempted, retained, public_candidates)
 }
 
 fn recover_admission_stage_with(
     model: &dyn CompositionModel,
     stage: &Stage,
     attempted: &[String],
+    retained_public: &[Candidate],
     search: impl Fn(&PlanStage) -> Result<Vec<Candidate>, String>,
 ) -> Result<Option<Vec<String>>, String> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Terms {
         search_terms: Vec<String>,
+    }
+    // Reconsider observed candidates from the same stage before spending
+    // another public search. Neither the pool nor ranking conveys approval.
+    let remaining = retained_public
+        .iter()
+        .filter(|candidate| !attempted.contains(&candidate.name))
+        .cloned()
+        .collect::<Vec<_>>();
+    if !remaining.is_empty() {
+        let selected = rank_public_candidates(model, &stage.language, &stage.purpose, &remaining)?;
+        if !selected.is_empty() {
+            return Ok(Some(selected));
+        }
     }
     // Retry retrieval only when no fresh candidate remains. An explicit
     // ranking abstention or metadata error still fails closed.
@@ -621,7 +640,7 @@ pub(super) fn recover(
     model: &dyn CompositionModel,
     requirement: &str,
     previous: &str,
-) -> Result<(Vec<Stage>, Value), String> {
+) -> Result<(Vec<Stage>, Value, RetainedPublicCandidates), String> {
     recover_with(model, requirement, previous, public_candidates)
 }
 
@@ -661,6 +680,44 @@ mod tests {
         }
     }
     #[test]
+    fn admission_reconsiders_retained_public_candidates_before_new_search() {
+        struct Rank;
+        impl CompositionModel for Rank {
+            fn complete(&self, system: &str, input: &Value) -> Result<String, String> {
+                if system != RANK_SYSTEM {
+                    return Err("unexpected new search before retained candidates".into());
+                }
+                let input = &input["input"];
+                let table = input["public_candidates"].as_array().unwrap();
+                assert!(input.get("inventory").is_none());
+                assert!(table.iter().all(|c| c["package"] != "first-parser"));
+                let ids = table
+                    .iter()
+                    .filter(|c| c["package"] == "second-parser")
+                    .map(|c| c["candidate_id"].as_str().unwrap())
+                    .collect::<Vec<_>>();
+                Ok(json!({"candidate_ids":ids}).to_string())
+            }
+        }
+        let stage = Stage {
+            name: "parse".into(),
+            language: "rust".into(),
+            purpose: "parse records".into(),
+            package_candidates: vec!["first-parser".into()],
+        };
+        let pool = vec![
+            "first-parser".into(),
+            "second-parser".into(),
+            "other-tool".into(),
+        ];
+        let result =
+            recover_admission_stage_with(&Rank, &stage, &["first-parser".into()], &pool, |_| {
+                Err("unnecessary public search".into())
+            });
+        assert_eq!(result.unwrap(), Some(vec!["second-parser".into()]));
+    }
+
+    #[test]
     fn admission_search_retries_when_every_public_result_was_already_attempted() {
         struct Keywords {
             queries: std::cell::Cell<usize>,
@@ -692,7 +749,7 @@ mod tests {
             package_candidates: vec!["old-compressor".into()],
         };
         let selected =
-            recover_admission_stage_with(&model, &stage, &["old-compressor".into()], |p| {
+            recover_admission_stage_with(&model, &stage, &["old-compressor".into()], &[], |p| {
                 match p.search_terms[0].as_str() {
                     "compression" => Ok(vec!["old-compressor".into()]),
                     "deflate" => Ok(vec!["byte-compressor".into()]),
@@ -706,7 +763,7 @@ mod tests {
 
     #[test]
     fn independent_search_recovery_ranks_only_public_names() {
-        let (stages, evidence) = recover_with(
+        let (stages, evidence, retained) = recover_with(
             &SearchModel,
             "Convert text in Python, then identify parity in JavaScript",
             "model proposal rejected after three attempts:",
@@ -722,6 +779,20 @@ mod tests {
         assert_eq!(stages[0].package_candidates, ["encoding-tool"]);
         assert_eq!(stages[1].package_candidates, ["odd-tool"]);
         assert_eq!(evidence[0]["review_inventory_exposed"], false);
+        assert_eq!(
+            retained["convert"]
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>(),
+            ["encoding-tool", "decoy"]
+        );
+        assert_eq!(
+            retained["classify"]
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>(),
+            ["odd-tool", "decoy"]
+        );
         assert!(
             recover_with(
                 &SearchModel,
@@ -736,7 +807,7 @@ mod tests {
     fn recovery_preserves_successful_stage_when_later_search_fails() {
         let first = std::cell::Cell::new(0);
         let second = std::cell::Cell::new(0);
-        let (stages, _) = recover_with(
+        let (stages, _, _) = recover_with(
             &SearchModel,
             "Convert text in Python, then identify parity in JavaScript",
             "model proposal rejected",
@@ -765,7 +836,7 @@ mod tests {
     #[test]
     fn exhausted_public_search_replans_within_existing_budget() {
         let calls = std::cell::Cell::new(0);
-        let (stages, evidence) = recover_with(
+        let (stages, evidence, _) = recover_with(
             &SearchModel,
             "Convert text in Python, then identify parity in JavaScript",
             "model proposal rejected",
@@ -1055,6 +1126,61 @@ mod tests {
         );
         assert_eq!(model.calls.get(), 3);
     }
+    #[test]
+    #[ignore = "requires pinned real model and public Cargo metadata"]
+    fn live_edit_distance_public_discovery_and_retained_recovery() {
+        let model = crate::assisted::HttpCompositionModel {
+            provider: crate::assisted::ModelProvider::Ollama,
+            model: "qwen2.5:3b-instruct".into(),
+        };
+        let stage = PlanStage {
+            name: "edit_distance".into(),
+            language: "rust".into(),
+            purpose: "Compute Levenshtein distance between two strings".into(),
+            search_terms: vec!["levenshtein".into()],
+        };
+        let candidates = public_candidates(&stage).expect("live public registry search");
+        let names = candidates
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>();
+        println!("LIVE_RETRIEVAL {names:?}");
+        assert!(
+            names.contains(&"strsim"),
+            "relevant published crate absent from candidate pool"
+        );
+        let selected = rank_public_candidates(&model, &stage.language, &stage.purpose, &candidates)
+            .expect("live diversified ranking");
+        println!("LIVE_INITIAL_RANKING {selected:?}");
+        assert!(!selected.is_empty(), "initial ranking abstained");
+        let fixed = Stage {
+            name: stage.name,
+            language: stage.language,
+            purpose: stage.purpose,
+            package_candidates: selected.clone(),
+        };
+        let mut attempted = selected;
+        // Same three-batch ceiling as admission, with the fixture's known
+        // reviewed crate checked only after each independent model response.
+        for _ in 0..2 {
+            if attempted.iter().any(|n| n == "strsim") {
+                break;
+            }
+            let next =
+                recover_admission_stage_with(&model, &fixed, &attempted, &candidates, |_| {
+                    Err("retained pool did not suffice; a fresh search would be required".into())
+                })
+                .expect("live retained-candidate recovery")
+                .expect("no additional candidates");
+            println!("LIVE_RETAINED_BATCH {next:?}");
+            attempted.extend(next);
+        }
+        assert!(
+            attempted.iter().any(|n| n == "strsim"),
+            "reviewed fixture crate omitted across bounded recovery batches"
+        );
+    }
+
     #[test]
     #[ignore = "requires real local Ollama and registry metadata"]
     fn live_candidate_ranking_three_trials() {
