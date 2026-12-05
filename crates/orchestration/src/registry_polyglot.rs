@@ -512,7 +512,7 @@ fn prepare_once(
 ) -> Result<PreparedPipeline, MatchFailure> {
     validate_reviewed_request(request)?;
     let stages = infer_with_feedback(model, &request.requirement, previous)?;
-    match_stages(request, lookup, stages)
+    match_stages(request, lookup, stages, |_, _| Ok(None))
 }
 
 fn validate_reviewed_request(request: &DiscoveredPolyglotRequest) -> Result<(), MatchFailure> {
@@ -546,55 +546,89 @@ fn match_stages(
     request: &DiscoveredPolyglotRequest,
     lookup: &impl Fn(&str, &str, Option<&str>) -> Result<Option<RegistryPackage>, String>,
     stages: Vec<Stage>,
+    recover: impl Fn(&Stage, &[String]) -> Result<Option<Vec<String>>, String>,
 ) -> Result<PreparedPipeline, MatchFailure> {
     let mut components = Vec::new();
     let mut dependencies = Vec::new();
     let mut discovery = Vec::new();
     let mut used = BTreeSet::new();
-    for (i, stage) in stages.iter().enumerate() {
+    for (i, mut stage) in stages.into_iter().enumerate() {
         let (registry, language) = ecosystem(&stage.language).ok_or("unsupported language")?;
         let mut observed = Vec::new();
-        let mut choice = None;
-        for name in &stage.package_candidates {
-            if registry == "cpp" {
-                let Some(entry) = request
-                    .inventory
-                    .iter()
-                    .find(|e| e.package == *name && e.component.language == language)
-                else {
+        let mut attempted = Vec::new();
+        let mut batches = Vec::new();
+        let (entry, pin) = loop {
+            let mut choice = None;
+            batches.push(stage.package_candidates.clone());
+            for name in &stage.package_candidates {
+                if registry == "cpp" {
+                    let Some(entry) = request
+                        .inventory
+                        .iter()
+                        .find(|e| e.package == *name && e.component.language == language)
+                    else {
+                        continue;
+                    };
+                    if used.contains(&(stage.language.clone(), name.clone())) {
+                        continue;
+                    }
+                    let closure = resolve_native_dependencies(
+                        "cpp",
+                        &BTreeMap::from([(name.clone(), format!("= {}", entry.version))]),
+                        &entry.cache,
+                        true,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    if !closure["packages"].as_array().is_some_and(|rows| {
+                        rows.iter()
+                            .any(|row| row["name"] == *name && row["version"] == entry.version)
+                    }) {
+                        return Err("pkg-config reviewed release mismatch".into());
+                    }
+                    let found = RegistryPackage {
+                        name: name.clone(),
+                        version: entry.version.clone(),
+                        ecosystem: "cpp".into(),
+                        description: String::new(),
+                    };
+                    observed.push(found.clone());
+                    choice = Some((entry, found));
+                    break;
+                }
+                if registry == "go" {
+                    // A repository search hit is not necessarily a published stable
+                    // Go module. Only exact reviewed module releases are eligible
+                    // for admission; do not let an unrelated @latest (including
+                    // pseudo-versions) abort a valid pinned alternative.
+                    let Some(entry) = request
+                        .inventory
+                        .iter()
+                        .find(|e| e.package == *name && e.component.language == language)
+                    else {
+                        continue;
+                    };
+                    if used.contains(&(stage.language.clone(), name.clone())) {
+                        continue;
+                    }
+                    let pin = lookup(registry, name, Some(&entry.version))?
+                        .ok_or("reviewed release missing from registry")?;
+                    if pin.name != *name
+                        || pin.version != entry.version
+                        || pin.ecosystem != registry
+                    {
+                        return Err("reviewed release metadata mismatch".into());
+                    }
+                    observed.push(pin.clone());
+                    choice = Some((entry, pin));
+                    break;
+                }
+                let Some(found) = lookup(registry, name, None)? else {
                     continue;
                 };
-                if used.contains(&(stage.language.clone(), name.clone())) {
-                    continue;
+                if found.name != *name || found.ecosystem != registry {
+                    return Err("registry discovery identity mismatch".into());
                 }
-                let closure = resolve_native_dependencies(
-                    "cpp",
-                    &BTreeMap::from([(name.clone(), format!("= {}", entry.version))]),
-                    &entry.cache,
-                    true,
-                )
-                .map_err(|e| e.to_string())?;
-                if !closure["packages"].as_array().is_some_and(|rows| {
-                    rows.iter()
-                        .any(|row| row["name"] == *name && row["version"] == entry.version)
-                }) {
-                    return Err("pkg-config reviewed release mismatch".into());
-                }
-                let found = RegistryPackage {
-                    name: name.clone(),
-                    version: entry.version.clone(),
-                    ecosystem: "cpp".into(),
-                    description: String::new(),
-                };
-                observed.push(found.clone());
-                choice = Some((entry, found));
-                break;
-            }
-            if registry == "go" {
-                // A repository search hit is not necessarily a published stable
-                // Go module. Only exact reviewed module releases are eligible
-                // for admission; do not let an unrelated @latest (including
-                // pseudo-versions) abort a valid pinned alternative.
+                observed.push(found);
                 let Some(entry) = request
                     .inventory
                     .iter()
@@ -610,39 +644,37 @@ fn match_stages(
                 if pin.name != *name || pin.version != entry.version || pin.ecosystem != registry {
                     return Err("reviewed release metadata mismatch".into());
                 }
-                observed.push(pin.clone());
                 choice = Some((entry, pin));
                 break;
             }
-            let Some(found) = lookup(registry, name, None)? else {
-                continue;
+            if let Some(found) = choice {
+                break found;
+            }
+            attempted.extend(stage.package_candidates.iter().cloned());
+            let exhausted = || {
+                MatchFailure::Exhausted(format!(
+                    "No reviewed registry match for {} in {}. Proposed names: {}. Suggest different real packages for this capability.",
+                    stage.name,
+                    stage.language,
+                    attempted.join(", ")
+                ))
             };
-            if found.name != *name || found.ecosystem != registry {
-                return Err("registry discovery identity mismatch".into());
+            if batches.len() >= 3 {
+                return Err(exhausted());
             }
-            observed.push(found);
-            let Some(entry) = request
-                .inventory
-                .iter()
-                .find(|e| e.package == *name && e.component.language == language)
-            else {
-                continue;
+            let Some(next) = recover(&stage, &attempted)? else {
+                return Err(exhausted());
             };
-            if used.contains(&(stage.language.clone(), name.clone())) {
-                continue;
+            if !(1..=3).contains(&next.len())
+                || next.iter().collect::<BTreeSet<_>>().len() != next.len()
+                || next
+                    .iter()
+                    .any(|name| !valid_name(registry, name) || attempted.contains(name))
+            {
+                return Err("invalid or repeated stage recovery candidates".into());
             }
-            let pin = lookup(registry, name, Some(&entry.version))?
-                .ok_or("reviewed release missing from registry")?;
-            if pin.name != *name || pin.version != entry.version || pin.ecosystem != registry {
-                return Err("reviewed release metadata mismatch".into());
-            }
-            choice = Some((entry, pin));
-            break;
-        }
-        let (entry, pin) = choice.ok_or_else(|| MatchFailure::Exhausted(format!(
-            "No reviewed registry match for {} in {}. Proposed names: {}. Suggest different real packages for this capability.",
-            stage.name,stage.language,stage.package_candidates.join(", ")
-        )))?;
+            stage.package_candidates = next;
+        };
         used.insert((stage.language.clone(), entry.package.clone()));
         components.push(entry.component.clone());
         let constraint = match registry {
@@ -660,7 +692,7 @@ fn match_stages(
         });
         discovery.push(
             json!({"stage":stage,"registry_hits":observed,"selected_release":pin,
-            "reviewed_inventory_match":true,"metadata_is_execution_proof":false}),
+            "reviewed_inventory_match":true,"metadata_is_execution_proof":false,"admission_candidate_batches":batches}),
         );
     }
     let options = PolyglotOptions {
@@ -694,7 +726,10 @@ pub fn compose_discovered_polyglot(
         {
             validate_reviewed_request(request).map_err(|e| e.to_string())?;
             let (stages, search_evidence) = recovery::recover(model, &request.requirement, &error)?;
-            let (options, deps, mut report) = match_stages(request, &lookup_registry, stages)
+            let (options, deps, mut report) =
+                match_stages(request, &lookup_registry, stages, |stage, attempted| {
+                    recovery::recover_admission_stage(model, stage, attempted)
+                })
                 .map_err(|e| format!("open discovery: {error}; registry-backed recovery: {e}"))?;
             report["selection_strategy"] = json!("public_registry_search_recovery");
             report["open_discovery_failure"] = json!(error);
@@ -810,6 +845,38 @@ mod tests {
             .is_err()
         );
     }
+    #[test]
+    fn admission_recovery_keeps_successful_stage_and_checks_new_pin() {
+        let r = request();
+        let mut stages = infer(&Model, &r.requirement).unwrap();
+        stages[1].package_candidates = vec!["unreviewed-parity".into()];
+        let first_pins = std::cell::Cell::new(0);
+        let recoveries = std::cell::Cell::new(0);
+        let (_, deps, report) = match_stages(
+            &r,
+            &|registry, name, pin| {
+                if name == "idna" && pin.is_some() {
+                    first_pins.set(first_pins.get() + 1);
+                }
+                fixture(registry, name, pin)
+            },
+            stages,
+            |stage, attempted| {
+                recoveries.set(recoveries.get() + 1);
+                assert_eq!(stage.language, "javascript");
+                assert_eq!(attempted, ["unreviewed-parity"]);
+                Ok(Some(vec!["is-odd".into()]))
+            },
+        )
+        .unwrap();
+        assert_eq!(deps[0].requirements["idna"], "==3.11");
+        assert_eq!(deps[1].requirements["is-odd"], "3.0.1");
+        assert_eq!(report["stages"][1]["selected_release"]["version"], "3.0.1");
+        assert_eq!(report["execution_authorized"], false);
+        assert_eq!(first_pins.get(), 1);
+        assert_eq!(recoveries.get(), 1);
+    }
+
     #[test]
     fn discovery_selects_reviewed_packages_in_inferred_order() {
         let r = request();

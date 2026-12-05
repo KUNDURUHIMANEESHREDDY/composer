@@ -96,6 +96,8 @@ fn structured_schema(system: &str) -> Value {
             "depends_on":{"type":"array","maxItems":MAX_INFERRED_CAPABILITIES-1,"items":{"type":"string"}}}})
     } else if system == crate::registry_polyglot::GRAPH_PACKAGE_SYSTEM {
         crate::registry_polyglot::graph_package_schema()
+    } else if system == crate::registry_polyglot::recovery::STAGE_SEARCH_SYSTEM {
+        crate::registry_polyglot::recovery::stage_search_schema()
     } else if system == crate::registry_polyglot::recovery::PLAN_SYSTEM {
         crate::registry_polyglot::recovery::plan_schema()
     } else if system == crate::registry_polyglot::recovery::RANK_SYSTEM {
@@ -245,7 +247,8 @@ impl CompositionModel for HttpCompositionModel {
     fn complete(&self, system: &str, input: &Value) -> Result<String, String> {
         if matches!(self.provider, ModelProvider::Ollama)
             && (system == crate::registry_polyglot::recovery::RANK_SYSTEM
-                || system == crate::registry_polyglot::recovery::PLAN_SYSTEM)
+                || system == crate::registry_polyglot::recovery::PLAN_SYSTEM
+                || system == crate::registry_polyglot::recovery::STAGE_SEARCH_SYSTEM)
         {
             crate::transport::local_inference(|| self.complete_once(system, input))
         } else {

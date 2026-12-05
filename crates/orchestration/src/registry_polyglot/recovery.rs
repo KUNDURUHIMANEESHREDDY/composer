@@ -484,6 +484,54 @@ fn recover_with(
     Ok((checked, json!(evidence)))
 }
 
+pub(crate) const STAGE_SEARCH_SYSTEM: &str = "Choose one to three precise public package search keywords for the single fixed stage. Preserve the capability and language. Search for direct implementations of the requested operation, not adjacent operations. Avoid earlier exhausted package identities; do not change the stage or infer review permissions. Return only JSON search_terms: short lowercase words or hyphenated package keywords. No code, URLs, versions or tests.";
+
+pub(crate) fn stage_search_schema() -> Value {
+    json!({"type":"object","additionalProperties":false,"required":["search_terms"],"properties":{"search_terms":{"type":"array","minItems":1,"maxItems":3,"uniqueItems":true,"items":{"type":"string","maxLength":80}}}})
+}
+
+pub(super) fn recover_admission_stage(
+    model: &dyn CompositionModel,
+    stage: &Stage,
+    attempted: &[String],
+) -> Result<Option<Vec<String>>, String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Terms {
+        search_terms: Vec<String>,
+    }
+    let terms = retry_json::<Terms, _>(
+        model,
+        STAGE_SEARCH_SYSTEM,
+        json!({"language":stage.language,"purpose":stage.purpose,"exhausted_public_names":attempted}),
+        |terms| {
+            if !(1..=3).contains(&terms.search_terms.len())
+                || terms.search_terms.iter().collect::<BTreeSet<_>>().len()
+                    != terms.search_terms.len()
+                || terms.search_terms.iter().any(|term| !package_name(term))
+            {
+                return Err("invalid bounded stage search keywords".into());
+            }
+            Ok(terms.search_terms)
+        },
+    )?;
+    let public = public_candidates(&PlanStage {
+        name: stage.name.clone(),
+        language: stage.language.clone(),
+        purpose: stage.purpose.clone(),
+        search_terms: terms,
+    })?;
+    let remaining = public
+        .into_iter()
+        .filter(|candidate| !attempted.contains(&candidate.name))
+        .collect::<Vec<_>>();
+    if remaining.is_empty() {
+        return Ok(None);
+    }
+    let selected = rank_public_candidates(model, &stage.language, &stage.purpose, &remaining)?;
+    Ok((!selected.is_empty()).then_some(selected))
+}
+
 pub(super) fn recover(
     model: &dyn CompositionModel,
     requirement: &str,
