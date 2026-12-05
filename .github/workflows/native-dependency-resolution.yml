@@ -6,6 +6,8 @@ on:
     branches: [main]
     paths:
       - scripts/resolve-native-dependencies.py
+      - scripts/provision-discovered-manifest.py
+      - tests/test_static_manifest_admission.py
       - tests/test_native_dependency_resolution.py
       - crates/integration/src/native_resolution.rs
       - crates/orchestration/src/model.rs
@@ -30,6 +32,8 @@ jobs:
           npm --version
           go version
           pkg-config --version
+      - name: Reject ambiguous static manifest dependency declarations
+        run: python3 -u tests/test_static_manifest_admission.py -v
       - name: Exercise native solvers with transitive constraints and negative controls
         env:
           COMPOSER_NPM_LIVE: '1'

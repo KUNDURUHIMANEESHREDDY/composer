@@ -33,9 +33,21 @@ def static_requirements(ecosystem,root):
     elif ecosystem=="python":
         if (root/"pyproject.toml").exists():
             raw,evidence=read("pyproject.toml")
-            project=tomllib.loads(raw.decode("utf-8")).get("project")
-            p.require(isinstance(project,dict) and "dependencies" not in project.get("dynamic",[]),
-                      "static PEP 621 dependencies required")
+            document=tomllib.loads(raw.decode("utf-8"))
+            project=document.get("project")
+            p.require(isinstance(project,dict),"static PEP 621 dependencies required")
+            dynamic=project.get("dynamic",[])
+            p.require(isinstance(dynamic,list) and "dependencies" not in dynamic,
+                      "dynamic project dependencies refused")
+            tool=document.get("tool",{})
+            p.require(isinstance(tool,dict),"invalid build-tool metadata")
+            setuptools=tool.get("setuptools",{})
+            p.require(isinstance(setuptools,dict),"invalid setuptools metadata")
+            backend_dynamic=setuptools.get("dynamic",{})
+            # A backend can reference a dependency file even when project.dependencies
+            # looks empty. Such conflicting declarations are not a static closure.
+            p.require(isinstance(backend_dynamic,dict) and "dependencies" not in backend_dynamic,
+                      "dynamic setuptools dependencies refused")
             lines=project.get("dependencies",[])
         else:
             raw,evidence=read("requirements.txt")
