@@ -109,6 +109,7 @@ pub fn analyze_repository(repository_root: &Path) -> Result<RepositoryGraph, Ana
 
     let source_file_set: HashSet<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
     let go_modules = discover_go_modules(&root, &source_file_set);
+    let python_roots = discover_python_package_roots(&root, &source_file_set);
 
     let mut imports = Vec::new();
     for (source_file, language, file_imports) in raw_imports {
@@ -122,6 +123,17 @@ pub fn analyze_repository(repository_root: &Path) -> Result<RepositoryGraph, Ana
                 &source_file_set,
                 &go_modules,
             );
+            let (resolution, resolved_files) = if language == SourceLanguage::Python {
+                resolve_python_workspace_import(
+                    &import.target,
+                    resolution,
+                    resolved_files,
+                    &python_roots,
+                    &source_file_set,
+                )
+            } else {
+                (resolution, resolved_files)
+            };
             // Importing a member of a local package may load a submodule.
             // Retain the base initializer and add only actual inventory matches.
             // Ordinary attributes stay represented by the base package edge.
@@ -471,6 +483,74 @@ fn javascript_candidates(source_file: &Path, target: &str) -> Vec<PathBuf> {
     }
 
     candidates
+}
+
+// Discover conventional flat and src-layout roots from analyzed Python files
+// with a nearby project manifest. This is static evidence, not an import hook
+// or a build-backend invocation. Distinct modules with the same name remain
+// ambiguous instead of guessing an installation order.
+fn discover_python_package_roots(root: &Path, source_files: &HashSet<PathBuf>) -> Vec<PathBuf> {
+    let mut roots = BTreeSet::new();
+    let mut seen = HashMap::<PathBuf, bool>::new();
+    for file in source_files
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "py"))
+    {
+        for dir in file.parent().into_iter().flat_map(Path::ancestors) {
+            let has_manifest = *seen.entry(dir.to_path_buf()).or_insert_with(|| {
+                ["pyproject.toml", "setup.cfg", "setup.py"]
+                    .iter()
+                    .any(|name| {
+                        fs::symlink_metadata(root.join(dir).join(name))
+                            .is_ok_and(|meta| meta.file_type().is_file())
+                    })
+            });
+            if has_manifest {
+                let src = dir.join("src");
+                roots.insert(if file.starts_with(&src) {
+                    src
+                } else {
+                    dir.to_path_buf()
+                });
+                break;
+            }
+        }
+    }
+    roots.into_iter().collect()
+}
+
+fn resolve_python_workspace_import(
+    target: &str,
+    resolution: ImportResolution,
+    resolved: Vec<PathBuf>,
+    roots: &[PathBuf],
+    source_files: &HashSet<PathBuf>,
+) -> (ImportResolution, Vec<PathBuf>) {
+    if target.starts_with('.') || target.is_empty() || resolution == ImportResolution::Ambiguous {
+        return (resolution, resolved);
+    }
+    // Only literal dotted identifiers can become module paths.
+    if !target
+        .split('.')
+        .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+    {
+        return (resolution, resolved);
+    }
+    let module = target.replace('.', "/");
+    let mut matches = resolved.into_iter().collect::<BTreeSet<_>>();
+    for root in roots {
+        let base = root.join(&module);
+        for candidate in [base.with_extension("py"), base.join("__init__.py")] {
+            if source_files.contains(&candidate) {
+                matches.insert(candidate);
+            }
+        }
+    }
+    match matches.len() {
+        0 => (ImportResolution::UnresolvedOrExternal, Vec::new()),
+        1 => (ImportResolution::Local, matches.into_iter().collect()),
+        _ => (ImportResolution::Ambiguous, Vec::new()),
+    }
 }
 
 fn python_candidates(root: &Path, source_file: &Path, target: &str) -> Vec<PathBuf> {

@@ -51,6 +51,19 @@ pub fn recommend_feature_seeds(
 ) -> Vec<FeatureCandidate> {
     let (positive, excluded) = capability_scope(description);
     let terms = capability_terms(capability_id, &positive);
+    let seeks_tests = terms.iter().any(|term| {
+        matches!(
+            term.as_str(),
+            "test"
+                | "tests"
+                | "testing"
+                | "fixtures"
+                | "bench"
+                | "benchmark"
+                | "benchmarks"
+                | "conformance"
+        )
+    });
     if terms.is_empty() || limit == 0 {
         return Vec::new();
     }
@@ -59,6 +72,7 @@ pub fn recommend_feature_seeds(
         .symbols
         .iter()
         .filter(|symbol| !excluded_source_path(symbol, &excluded))
+        .filter(|symbol| seeks_tests || !is_test_source(&symbol.file_path))
         .filter_map(|symbol| score_symbol(symbol, &terms))
         .filter(|candidate| candidate.score > 0)
         .collect::<Vec<_>>();
@@ -374,6 +388,42 @@ fn capability_scope(description: &str) -> (String, Vec<Vec<String>>) {
         }
     }
     (positive.join(" "), excluded)
+}
+
+// Test sources are legitimate when requested, but are not implementation seeds.
+fn is_test_source(path: &std::path::Path) -> bool {
+    let in_test_dir = path.parent().is_some_and(|parent| {
+        parent.components().any(|part| {
+            split_identifier_words(&part.as_os_str().to_string_lossy())
+                .iter()
+                .any(|word| {
+                    matches!(
+                        word.to_ascii_lowercase().as_str(),
+                        "test"
+                            | "tests"
+                            | "spec"
+                            | "specs"
+                            | "fixtures"
+                            | "bench"
+                            | "benches"
+                            | "benchmark"
+                            | "benchmarks"
+                            | "conformance"
+                    )
+                })
+        })
+    });
+    let stem = path
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    in_test_dir
+        || stem.starts_with("test_")
+        || stem.ends_with("_test")
+        || stem.ends_with(".test")
+        || stem.ends_with(".spec")
+        || stem == "conftest"
 }
 
 fn excluded_source_path(symbol: &Symbol, excluded: &[Vec<String>]) -> bool {
