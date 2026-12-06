@@ -12,6 +12,21 @@ fn key(query: &str) -> String {
         .join(" ")
 }
 
+pub(crate) fn recovery_queries_for_slot(
+    inferred_purpose: &str,
+    reviewed_description: &str,
+    queries: Vec<String>,
+) -> Vec<String> {
+    // Architecture-bound model hints stay in the leading slots. Grounded
+    // recovery must retain the original reviewed capability vocabulary.
+    let description = if reviewed_description.trim().is_empty() {
+        inferred_purpose
+    } else {
+        reviewed_description
+    };
+    recovery_queries(description, queries)
+}
+
 pub(crate) fn recovery_queries(purpose: &str, queries: Vec<String>) -> Vec<String> {
     let mut seen = BTreeSet::new();
     let mut result = Vec::new();
@@ -131,6 +146,26 @@ pub(crate) fn description_recovery_query(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn construction_recovery_preserves_reviewed_domain_when_model_paraphrases() {
+        let architecture = "Transform encoded text to plain text";
+        let reviewed = "Decode HTML named and numeric character references";
+        let hints = (0..8).map(|n| format!("hint{n}")).collect();
+        let result = recovery_queries_for_slot(architecture, reviewed, hints);
+        assert!(result.len() <= 8);
+        assert_eq!(result[0], "hint0");
+        assert!(
+            result
+                .iter()
+                .take(7)
+                .any(|q| q == "html entities encoding decoding"),
+            "{result:?}"
+        );
+        let unrelated =
+            recovery_queries_for_slot("Decode references", "Decode JSON references", vec![]);
+        assert!(!unrelated.iter().any(|q| q.contains("html")));
+    }
+
     #[test]
     fn description_recovery_retains_subject_result_and_context() {
         assert_eq!(

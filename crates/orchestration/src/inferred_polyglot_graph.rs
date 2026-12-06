@@ -96,10 +96,11 @@ pub(crate) fn validate_interfaces(interfaces: &[ReviewedProcessInterface]) -> Re
     }
     Ok(())
 }
-pub(crate) fn bind_graph(
+fn bind_graph(
     provider: &dyn CompositionModel,
     plan: &ArchitecturePlan,
     interfaces: &[ReviewedProcessInterface],
+    root_slots: &BTreeSet<usize>,
 ) -> Result<(Vec<PolyglotGraphNode>, BTreeMap<String, usize>), String> {
     plan.validate().map_err(|e| e.to_string())?;
     validate_interfaces(interfaces)?;
@@ -111,6 +112,15 @@ pub(crate) fn bind_graph(
         .collect::<BTreeMap<_, _>>();
     if nodes.len() != interfaces.len() {
         return Err("architecture must cover every reviewed component exactly once".into());
+    }
+    // The independent external input schema identifies the root interfaces.
+    // It cannot add an architecture edge or supply expected output values.
+    let root_count = nodes
+        .values()
+        .filter(|node| !node.depends_on.iter().any(|id| nodes.contains_key(id)))
+        .count();
+    if root_count != root_slots.len() {
+        return Err("architecture root count conflicts with reviewed external inputs".into());
     }
     let mut used = BTreeSet::new();
     let mut assignments = BTreeMap::<String, usize>::new();
@@ -162,6 +172,7 @@ pub(crate) fn bind_graph(
                 .enumerate()
                 .filter(|(i, p)| {
                     !used.contains(i)
+                        && (deps.is_empty() == root_slots.contains(i))
                         && (deps.is_empty()
                             || (!p.input.is_empty()
                                 && p.input.len() >= deps.len()
@@ -233,6 +244,46 @@ pub(crate) fn bind_graph(
     Ok((graph, assignments))
 }
 
+pub(crate) fn bind_graph_for_cases(
+    provider: &dyn CompositionModel,
+    plan: &ArchitecturePlan,
+    interfaces: &[ReviewedProcessInterface],
+    cases: &[composer_integration::PolyglotPipelineCase],
+) -> Result<(Vec<PolyglotGraphNode>, BTreeMap<String, usize>), String> {
+    validate_interfaces(interfaces)?;
+    // Derive only root slot identities from input schemas. No case values,
+    // expected outputs or oracle feedback are sent to the model.
+    let mut reviewed_roots = None;
+    for case in cases {
+        let inputs = case.input.as_object().ok_or("invalid graph input oracle")?;
+        let mut roots = BTreeSet::new();
+        for (key, value) in inputs {
+            let slot = key
+                .parse::<usize>()
+                .map_err(|_| "invalid root slot identity")?;
+            if slot >= interfaces.len() || slot.to_string() != *key {
+                return Err("invalid root slot identity".into());
+            }
+            shape(value, &interfaces[slot].input)?;
+            roots.insert(slot);
+        }
+        if roots.is_empty() {
+            return Err("independent root inputs required".into());
+        }
+        if let Some(prior) = &reviewed_roots {
+            if prior != &roots {
+                return Err("inconsistent reviewed root slots".into());
+            }
+        } else {
+            reviewed_roots = Some(roots);
+        }
+    }
+    let roots = reviewed_roots.ok_or("independent graph oracle required")?;
+    let (graph, assignments) = bind_graph(provider, plan, interfaces, &roots)?;
+    validate_oracles(cases, interfaces, &graph)?;
+    Ok((graph, assignments))
+}
+
 pub(crate) fn validate_oracles(
     cases: &[composer_integration::PolyglotPipelineCase],
     interfaces: &[ReviewedProcessInterface],
@@ -258,7 +309,12 @@ pub(crate) fn validate_oracles(
         if inputs.keys().cloned().collect::<BTreeSet<_>>() != roots
             || outputs.keys().cloned().collect::<BTreeSet<_>>() != all
         {
-            return Err("oracle does not cover every root and node".into());
+            return Err(format!(
+                "oracle does not cover every root and node (inferred roots {roots:?}, input roots {:?}, inferred node count {}, expected node count {})",
+                inputs.keys().collect::<Vec<_>>(),
+                graph.len(),
+                outputs.len()
+            ));
         }
         for n in graph {
             let p = &interfaces[n.component];
@@ -341,7 +397,8 @@ pub(crate) fn construct_inferred_polyglot_graph_with_discovery(
         "inferred-polyglot-graph",
         "polyglot-graph-model.json",
         |root, plan| {
-            let (graph, assignments) = bind_graph(provider, plan, interfaces)?;
+            let (graph, assignments) =
+                bind_graph_for_cases(provider, plan, interfaces, &options.pipeline_cases)?;
             stage_bound_graph(
                 root,
                 options,
@@ -449,12 +506,55 @@ mod tests {
             ],
         )
         .unwrap();
-        let (graph, assignments) = bind_graph(&Picker, &plan, &interfaces()).unwrap();
+        let (graph, assignments) =
+            bind_graph(&Picker, &plan, &interfaces(), &BTreeSet::from([0])).unwrap();
         assert_eq!(assignments["inferred-produce"], 0);
         assert_eq!(assignments["inferred-consume"], 1);
         assert_eq!(graph[1].fields[0].field, "v");
         assert_eq!(graph[1].fields[0].target, "amount");
     }
+    #[test]
+    fn reviewed_external_inputs_constrain_root_selection() {
+        struct LastPicker;
+        impl CompositionModel for LastPicker {
+            fn complete(&self, system: &str, input: &Value) -> Result<String, String> {
+                assert!(!input.to_string().contains("987654321"));
+                if system == crate::unified_construction::SELECT_STAGE {
+                    let candidates = input["input"]["candidates"].as_array().unwrap();
+                    return Ok(
+                        json!({"candidate_id":candidates.last().unwrap()["candidate_id"]})
+                            .to_string(),
+                    );
+                }
+                Picker.complete(system, input)
+            }
+        }
+        let node = |id: &str, depends_on: Vec<String>| composer_core::SubsystemPlan {
+            id: id.into(),
+            title: id.into(),
+            purpose: "Handle quantity".into(),
+            depends_on,
+            risk: composer_core::DecisionRisk::High,
+        };
+        let plan = composer_core::compile_inferred_architecture(
+            "Build a quantity application",
+            &[
+                node("inferred-produce", vec![]),
+                node("inferred-consume", vec!["inferred-produce".into()]),
+            ],
+        )
+        .unwrap();
+        let cases = [composer_integration::PolyglotPipelineCase {
+            input: json!({"0":{"x":1}}),
+            expected_output: json!({"0":{"v":987654321},"1":{"total":987654321}}),
+        }];
+        let (graph, assignments) =
+            bind_graph_for_cases(&LastPicker, &plan, &interfaces(), &cases).unwrap();
+        assert_eq!(assignments["inferred-produce"], 0);
+        assert_eq!(assignments["inferred-consume"], 1);
+        assert_eq!(graph[1].depends_on, vec![0]);
+    }
+
     #[test]
     fn reviewed_shape_rejects_wrong_type_and_unreviewed_fields() {
         let p = interfaces();
@@ -477,16 +577,27 @@ mod tests {
         };
         let python = std::env::var("COMPOSER_PYTHON_IMAGE_ID").unwrap();
         let node = std::env::var("COMPOSER_NODE_IMAGE_ID").unwrap();
-        let root =
-            std::env::temp_dir().join(format!("composer-inferred-graph-{}", std::process::id()));
+        // Only this authored opt-in fixture supports retaining a local bundle.
+        // Normal test runs still clean up on success and failure.
+        let retain = std::env::var_os("COMPOSER_INVENTORY_RETAIN_PARENT").map(PathBuf::from);
+        let parent = match &retain {
+            Some(path) => {
+                assert!(path.is_absolute() && path.is_dir());
+                path.canonicalize().unwrap()
+            }
+            None => std::env::temp_dir(),
+        };
+        let root = parent.join(format!("composer-inferred-graph-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
-        struct Cleanup(PathBuf);
+        struct Cleanup(Option<PathBuf>);
         impl Drop for Cleanup {
             fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
+                if let Some(path) = &self.0 {
+                    let _ = fs::remove_dir_all(path);
+                }
             }
         }
-        let _cleanup = Cleanup(root.clone());
+        let mut cleanup = Cleanup(Some(root.clone()));
         let target = root.join("target");
         fs::create_dir(&target).unwrap();
         fs::write(target.join("README.md"), "original target\n").unwrap();
@@ -604,5 +715,9 @@ mod tests {
             fs::read_to_string(target.join("README.md")).unwrap(),
             "original target\n"
         );
+        if retain.is_some() {
+            cleanup.0 = None;
+            println!("RETAINED_INVENTORY={}", root.display());
+        }
     }
 }

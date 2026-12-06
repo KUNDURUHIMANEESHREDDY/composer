@@ -36,3 +36,6 @@ The targeted live npm resolver recovered jstransformers/jstransformer-escape-htm
 
 ## Candidate HTML lock evidence
 Unapproved, isolated one-package offline lock for escape-html 1.0.3; SHA256 5d1e1f1ca6de40a68af4b258344298d94d85461c92736231ac10c36a10df5a35; cached archive SHA512 verified. TEMP/composer-html-unapproved-closure-wl0yyeu2/evidence.json. No installation or execution, not reviewed. Reviewer must approve exact source and dependency closure before provisioning.
+
+## Owner-authorized development policy update
+The owner selected the LLM-assisted development policy documented in docs/architecture/owner-authorized-development.md. Earlier independent-review requirements remain in force for independent certification and release, but exact owner authorization can admit an isolated development trial after deterministic review. All candidate identities in this packet remain unapproved until an actual owner decision; neither model report supplies authorization. No change to independent expected behavior or release certification.

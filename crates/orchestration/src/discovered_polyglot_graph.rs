@@ -367,6 +367,7 @@ fn discover(
             && slot.interface.output.len() == 1;
 
         let mut query_count = 0usize;
+        let mut attempted_queries = Vec::new();
         let mut seen = BTreeSet::new();
         let mut queries = if let Some(language) = slot.required_language.as_deref() {
             let language = if language == "Python" {
@@ -405,7 +406,11 @@ fn discover(
             }
         }
         if slot.required_language.is_some() {
-            queries = discovery_query_recovery::recovery_queries(purpose, queries);
+            queries = discovery_query_recovery::recovery_queries_for_slot(
+                purpose,
+                &slot.interface.description,
+                queries,
+            );
         } else {
             queries.truncate(7);
         }
@@ -416,7 +421,7 @@ fn discover(
             && slot.interface.output.len() == 1
         {
             discovery_query_recovery::description_recovery_query(
-                purpose,
+                &slot.interface.description,
                 &slot.interface.input[0].name,
                 &slot.interface.output[0].name,
             )
@@ -438,6 +443,7 @@ fn discover(
         for (query, description_search) in attempts {
             query_count += 1;
             let query = query.replace('-', " ");
+            attempted_queries.push(json!({"query":query,"description_search":description_search}));
             if accepts("Python") && !description_search {
                 match discover_pypi_process_git_with_rejections(
                     &query,
@@ -653,7 +659,7 @@ fn discover(
             })
             .collect::<Vec<_>>();
         diagnostics.push(
-            json!({"slot":i,"queries_attempted":query_count,"search_failures":errors,"registry_recovery_attempts":registry_recovery_attempts,"registry_recovered_candidates":registry_recovered_candidates,
+            json!({"slot":i,"inferred_purpose":purpose,"reviewed_description":slot.interface.description,"attempted_queries":attempted_queries,"approved_candidates":pool.iter().filter(|c| approved(c,&r.approved_sources)).count(),"queries_attempted":query_count,"search_failures":errors,"registry_recovery_attempts":registry_recovery_attempts,"registry_recovered_candidates":registry_recovered_candidates,
             "pypi_rejections":pypi_counts,"github_rejections":github_counts,"npm_rejections":npm_counts,"npm_release_tag_review_hints":tag_hints,"semantic_rejections":0,"ranking_method":if advisory_unary {"ast_unary_type_evidence_then_metadata_overlap"} else {"bounded_metadata_term_overlap"},"ranking_evidence":relevance_evidence,
             "graph_protocol_rejections":protocol_rejected,"eligible_candidates":pool.len(),"distinct_repositories":pool.iter().filter_map(|c| normalize_repo(&c.repository).ok()).collect::<BTreeSet<_>>().len()}),
         );
@@ -1046,9 +1052,12 @@ pub fn construct_discovered_polyglot_graph(
         "inferred-polyglot-graph",
         "polyglot-graph-model.json",
         |stage, plan| {
-            let (graph, assignments) =
-                crate::inferred_polyglot_graph::bind_graph(provider, plan, &interfaces)?;
-            crate::inferred_polyglot_graph::validate_oracles(&r.graph_cases, &interfaces, &graph)?;
+            let (graph, assignments) = crate::inferred_polyglot_graph::bind_graph_for_cases(
+                provider,
+                plan,
+                &interfaces,
+                &r.graph_cases,
+            )?;
             // Reject conflicting/missing oracles before discovery or source acquisition.
             let preflight_cases = r
                 .slots
@@ -1115,9 +1124,10 @@ pub fn construct_discovered_polyglot_graph(
                         r,
                     ) {
                         Ok(value) => value,
-                        Err(_) => {
+                        Err(error) => {
                             rejected.insert(candidate_index);
-                            recovery_evidence.push(json!({"slot":i,"attempt":attempt+1,"candidate":chosen,"stage":"materialization","outcome":"rejected"}));
+                            let reason = error.chars().take(512).collect::<String>();
+                            recovery_evidence.push(json!({"slot":i,"attempt":attempt+1,"candidate":chosen,"stage":"materialization","reason":reason,"outcome":"rejected"}));
                             continue;
                         }
                     };
@@ -1143,8 +1153,10 @@ pub fn construct_discovered_polyglot_graph(
                 }
                 if !accepted {
                     return Err(format!(
-                        "slot {i}: approved candidate recovery exhausted; rejected={}",
-                        rejected.len()
+                        "slot {i}: approved candidate recovery exhausted; rejected={}; discovery_diagnostics={}; recovery_evidence={}",
+                        rejected.len(),
+                        diagnostics[i],
+                        json!(recovery_evidence)
                     ));
                 }
             }
@@ -1177,6 +1189,144 @@ pub fn construct_discovered_polyglot_graph(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Exercise the real construction planning seam on unchanged acceptance
+    /// fixtures without acquiring, installing or executing any upstream code.
+    #[test]
+    #[ignore = "requires a real local model; planning-only, not construction acceptance"]
+    fn live_three_benchmark_graph_preflight() {
+        let provider = crate::HttpCompositionModel {
+            provider: crate::ModelProvider::Ollama,
+            model: std::env::var("COMPOSER_GRAPH_MODEL").expect("set a real local model"),
+        };
+        let rows: Value = serde_json::from_str(include_str!(
+            "../../../tests/cross_registry_remaining_cases.json"
+        ))
+        .unwrap();
+        let edges: Value = serde_json::from_str(include_str!(
+            "../../../tests/cross_registry_remaining_component_edges.json"
+        ))
+        .unwrap();
+        let text = |v: &Value| v.as_str().unwrap().to_owned();
+        let obj = |name: &Value, value: &Value| json!({(text(name)):value});
+        let mut failures = Vec::new();
+        let mut completed = 0;
+        for row in rows.as_array().unwrap() {
+            let name = text(&row[0]);
+            if !matches!(
+                name.as_str(),
+                "number-to-words" | "roman-parity" | "entity-escape"
+            ) {
+                continue;
+            }
+            let started = std::time::Instant::now();
+            let result = (|| -> Result<Vec<usize>, String> {
+                let lang = text(&row[1]);
+                let consumer_lang = if lang == "Python" {
+                    "JavaScript"
+                } else {
+                    "Python"
+                };
+                let requirement = format!(
+                    "Build a {lang} producer and a {consumer_lang} consumer. Producer: {}. Consumer: {}. The consumer depends on the producer and uses its result as its input.",
+                    text(&row[2]),
+                    text(&row[3])
+                );
+                let samples = row[8].as_array().unwrap();
+                let mut slots = Vec::new();
+                for i in 0..2 {
+                    let d = text(&row[2 + i]);
+                    let fi = &row[4 + 2 * i];
+                    let fo = &row[5 + 2 * i];
+                    let mut cases = samples
+                        .iter()
+                        .take(3)
+                        .map(|sample| {
+                            json!({
+                                "input":obj(&fi[0],&sample[i]),
+                                "expected_output":obj(&fo[0],&sample[i+1])
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    if let Some(extra) = edges
+                        .get(&name)
+                        .and_then(|v| v.get(i))
+                        .and_then(Value::as_array)
+                    {
+                        cases.extend(extra.iter().cloned());
+                    }
+                    slots.push(serde_json::from_value::<DiscoverySlot>(json!({
+                        "interface":{"description":d,"input":[{"name":fi[0],"kind":fi[1],"description":d}],"output":[{"name":fo[0],"kind":fo[1],"description":format!("Result of: {d}")}]},
+                        "required_language":if i==0 {lang.as_str()} else {consumer_lang},
+                        "contract_cases":cases
+                    })).map_err(|e|e.to_string())?);
+                }
+                let graph_cases = samples.iter().map(|sample| serde_json::from_value::<PolyglotPipelineCase>(json!({
+                    "input":{"0":obj(&row[4][0],&sample[0])},
+                    "expected_output":{"0":obj(&row[5][0],&sample[1]),"1":obj(&row[7][0],&sample[2])}
+                })).map_err(|e|e.to_string())).collect::<Result<Vec<_>,_>>()?;
+                assert_eq!(graph_cases.len(), 5);
+                let interfaces = slots
+                    .iter()
+                    .map(|s| s.interface.clone())
+                    .collect::<Vec<_>>();
+                let plan = crate::infer_architecture(&provider, &requirement)?;
+                let (graph, assignments) = crate::inferred_polyglot_graph::bind_graph_for_cases(
+                    &provider,
+                    &plan,
+                    &interfaces,
+                    &graph_cases,
+                )?;
+                assert_eq!(graph.len(), 2);
+                let child = graph
+                    .iter()
+                    .find(|n| n.component == 1)
+                    .ok_or("missing consumer")?;
+                assert_eq!(child.depends_on, vec![0]);
+                assert_eq!(child.fields.len(), 1);
+                assert_eq!(child.fields[0].field, text(&row[5][0]));
+                assert_eq!(child.fields[0].target, text(&row[6][0]));
+                let purposes = bound_search_purposes(&plan, &assignments, 2)?;
+                assert_eq!(purposes.len(), 2);
+                let counts = (0..2)
+                    .map(|i| {
+                        let node = graph
+                            .iter()
+                            .find(|n| n.component == i)
+                            .ok_or("missing bound node")?;
+                        candidate_preflight_cases(&slots[i], node, &graph_cases).map(|v| v.len())
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                assert_eq!(
+                    counts,
+                    if name == "roman-parity" {
+                        vec![5, 8]
+                    } else {
+                        vec![5, 5]
+                    }
+                );
+                Ok(counts)
+            })();
+            match result {
+                Ok(counts) => {
+                    completed += 1;
+                    println!(
+                        "PREFLIGHT {name} passed component_cases={counts:?} graph_cases=5 elapsed={:.3}s",
+                        started.elapsed().as_secs_f64()
+                    );
+                }
+                Err(e) => {
+                    println!(
+                        "PREFLIGHT {name} failed: {e} elapsed={:.3}s",
+                        started.elapsed().as_secs_f64()
+                    );
+                    failures.push((name, e));
+                }
+            }
+        }
+        assert_eq!(completed + failures.len(), 3);
+        assert!(failures.is_empty(), "{failures:?}");
+    }
 
     #[test]
     fn candidate_preflight_covers_independent_graph_edge_cases() {
@@ -1455,9 +1605,14 @@ mod tests {
         fs::create_dir(&root).unwrap();
         let _cleanup = Scratch(root.clone());
         // Static review only: no adapter generation, installation, import, or execution.
-        let repo =
-            acquire_and_inspect_revision(&c.repository, &root.join("checkouts"), Some(&c.commit))
-                .unwrap();
+        // Exercise the canonical path spelling used by native construction.
+        let canonical = root.canonicalize().unwrap();
+        let repo = acquire_and_inspect_revision(
+            &c.repository,
+            &canonical.join("checkouts"),
+            Some(&c.commit),
+        )
+        .unwrap();
         assert_eq!(repo.commit_sha, c.commit);
         assert!(!repo.inventory_truncated);
         let analysis = analyze_repository(&repo.checkout_path).unwrap();

@@ -108,6 +108,30 @@ pub fn acquire_and_inspect(
     acquire_and_inspect_revision(repository_url, workspace_root, None)
 }
 
+fn git_workspace_path(path: &Path) -> Result<PathBuf, RepositoryError> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use std::path::{Component, Prefix};
+        if matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::VerbatimDisk(_)))
+        {
+            // Git for Windows rejects the canonical extended drive prefix in
+            // clone destinations. Convert only an existing directory that
+            // resolves to the identical canonical target, never arbitrary text.
+            let plain = PathBuf::from(std::ffi::OsString::from_wide(
+                &path.as_os_str().encode_wide().skip(4).collect::<Vec<_>>(),
+            ));
+            if !plain.is_absolute() || plain.canonicalize()? != path.canonicalize()? {
+                return Err(RepositoryError::CloneFailed(
+                    "Git-compatible workspace does not resolve to the canonical directory".into(),
+                ));
+            }
+            return Ok(plain);
+        }
+    }
+    Ok(path.to_path_buf())
+}
+
 /// Acquire a public repository, optionally at an exact 40-hex commit.
 pub fn acquire_and_inspect_revision(
     repository_url: &str,
@@ -121,8 +145,7 @@ pub fn acquire_and_inspect_revision(
     }
     let repository = GitHubRepository::parse(repository_url)?;
     fs::create_dir_all(workspace_root)?;
-
-    // Keep the caller's path spelling; Git on Windows may reject extended canonical paths.
+    let workspace_root = git_workspace_path(workspace_root)?;
     let checkout_path = workspace_root.join(format!(
         "{}-{}",
         repository.name.to_ascii_lowercase(),
@@ -452,6 +475,22 @@ fn is_manifest_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn canonical_native_stage_workspace_uses_git_compatible_disk_path() {
+        let root = std::env::temp_dir().join(format!("composer-git-path-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let canonical = root.canonicalize().unwrap();
+        let compatible = git_workspace_path(&canonical).unwrap();
+        let canonical_same = compatible.canonicalize().unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(canonical_same, canonical);
+        assert!(
+            matches!(compatible.components().next(), Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_))),
+            "{compatible:?}"
+        );
+    }
 
     #[test]
     fn hardened_git_command_blocks_inherited_host_execution_settings() {

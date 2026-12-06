@@ -7,6 +7,13 @@
 - Public metadata/model suggestions are advisory. Never treat them as license review or execution authorization. Pin source identities, check archive integrity, enforce reviewed caches/images, protect credentials, and do not run untrusted upstream build scripts on the host.
 - Independent acceptance contracts remain outside model prompts. Verify exact outputs, failure handling and atomic publication; do not weaken security or acceptance for convenience.
 
+## Current delivery scope (P0)
+- Freeze new language/runtime families, orchestration layers, and feature expansion until the existing Python/JavaScript path delivers three unfamiliar applications with independently specified and verified behavior (development acceptance, not release certification): number-to-words, Roman parity, and HTML entity processing.
+- Work backward from the unchanged end-to-end runner (tests/run_cross_registry_remaining.py). Prioritize actual publication and independent behavior, then diagnose only blockers encountered on that path. Use small authored fixtures to isolate failures; never credit them as unfamiliar-source acceptance.
+- For isolated development trials, permit explicit owner authorization of exact source and dependency identities after LLM-assisted advisory review and deterministic integrity, license, and security checks. Use the acceptance runner's --owner-authorization with externally supplied --reviews and exact reviewed cache digests; never generate approval from a model verdict or invent owner consent. Require immutable runtime IDs, full component contracts, all five graph cases and atomic publication. Do not inject a benchmark-specific candidate catalog or weaken runtime, oracle, dependency or security gates.
+- Independent human source/security certification remains mandatory for production release; owner-authorized development outcomes must never be represented as independent certification. See docs/architecture/owner-authorized-development.md.
+- Track the numerator of verified applications separately from discovery, unit tests, static review, and CI. For an external blocker, record the required owner action once and work on a reproducible delivery-path failure rather than repeatedly expanding discovery. Broader architecture work resumes after the three-app gate.
+
 ## Commands and gates
 - cargo test --workspace --locked --offline
 - cargo fmt --all -- --check

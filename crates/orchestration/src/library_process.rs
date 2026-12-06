@@ -791,8 +791,8 @@ mod tests {
             ("src/garden/unrelated.py", "unused = 1\n"),
         ] {
             fs::write(
-                source.join(if path.starts_with("src/") {
-                    format!("{prefix}{}", &path[4..])
+                source.join(if let Some(relative) = path.strip_prefix("src/") {
+                    format!("{prefix}{relative}")
                 } else {
                     path.to_owned()
                 }),
