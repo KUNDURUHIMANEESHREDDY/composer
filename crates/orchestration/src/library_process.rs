@@ -6,7 +6,11 @@ use composer_intelligence::{CapsuleFile, SourceLanguage};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,12 +41,196 @@ fn kind(k: ApiScalar) -> &'static str {
         ApiScalar::Text => "text",
     }
 }
+// The source inventory is already hash-verified by verify_capsule. Derive
+// conventional flat/src roots from static manifest locations without importing
+// source or executing build metadata.
+#[derive(Debug)]
+struct PythonRoots {
+    roots: Vec<String>,
+    module: String,
+    direct: bool,
+}
+
+fn inventory_path(path: &Path) -> Result<String, String> {
+    let value = path
+        .to_str()
+        .ok_or("invalid Python inventory path")?
+        .replace('\\', "/");
+    if value.split('/').any(|p| {
+        p.is_empty()
+            || matches!(p, "." | "..")
+            || p.ends_with('.')
+            || !p
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    }) {
+        return Err("unsafe Python inventory path".into());
+    }
+    Ok(value)
+}
+
+fn parent_path(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(parent, _)| parent)
+}
+
+fn python_roots(
+    manifest: &composer_intelligence::CapsuleManifest,
+    entry: &str,
+) -> Result<PythonRoots, String> {
+    let mut anchors = BTreeSet::new();
+    let mut sources = BTreeSet::new();
+    for file in &manifest.files {
+        if !matches!(file.file_kind.as_str(), "source" | "dependency_manifest") {
+            continue;
+        }
+        let path = inventory_path(
+            file.source_path
+                .as_deref()
+                .ok_or("missing source identity")?,
+        )?;
+        if file.file_kind == "dependency_manifest" {
+            if matches!(
+                path.rsplit('/').next(),
+                Some("pyproject.toml" | "setup.cfg" | "setup.py")
+            ) {
+                if file.capsule_path.replace('\\', "/") != format!("context/manifests/{path}") {
+                    return Err("unexpected Python manifest artifact path".into());
+                }
+                anchors.insert(parent_path(&path).to_owned());
+            }
+        } else if path.ends_with(".py") {
+            if file.capsule_path.replace('\\', "/") != format!("source/{path}")
+                || !sources.insert(path)
+            {
+                return Err("unexpected or duplicate Python source artifact".into());
+            }
+        }
+    }
+    if !sources.contains(entry) {
+        return Err("missing verified Python entrypoint".into());
+    }
+    let mut roots = BTreeSet::new();
+    let mut modules = BTreeMap::<String, (String, bool)>::new();
+    let mut selected = None;
+    for path in &sources {
+        let mut anchor = parent_path(path);
+        loop {
+            if anchors.contains(anchor) {
+                break;
+            }
+            if anchor.is_empty() {
+                // Preserve the established root/legacy src layout for
+                // capsules without packaging metadata.
+                if !anchors.is_empty() {
+                    return Err("Python source lacks a verified package manifest".into());
+                }
+                break;
+            }
+            anchor = parent_path(anchor);
+        }
+        let rel = if anchor.is_empty() {
+            path.as_str()
+        } else {
+            path.strip_prefix(anchor)
+                .and_then(|p| p.strip_prefix('/'))
+                .ok_or("invalid Python anchor")?
+        };
+        if rel == "setup.py" {
+            continue;
+        }
+        let src_init = if anchor.is_empty() {
+            "src/__init__.py".to_owned()
+        } else {
+            format!("{anchor}/src/__init__.py")
+        };
+        let (root, module_path) = if let Some(rest) = rel
+            .strip_prefix("src/")
+            .filter(|_| !sources.contains(&src_init))
+        {
+            (
+                if anchor.is_empty() {
+                    "src".to_owned()
+                } else {
+                    format!("{anchor}/src")
+                },
+                rest,
+            )
+        } else {
+            (anchor.to_owned(), rel)
+        };
+        let stem = module_path
+            .strip_suffix(".py")
+            .ok_or("invalid Python source")?;
+        let parts = stem.split('/').collect::<Vec<_>>();
+        let package = parts.last() == Some(&"__init__");
+        let names = if package {
+            &parts[..parts.len() - 1]
+        } else {
+            &parts[..]
+        };
+        if names.is_empty()
+            || names.iter().any(|n| {
+                n.is_empty()
+                    || !n.as_bytes()[0].is_ascii_alphabetic() && n.as_bytes()[0] != b'_'
+                    || !n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            })
+        {
+            return Err("unsupported Python module path".into());
+        }
+        let module = names.join(".");
+        if modules
+            .insert(module.clone(), (root.clone(), package))
+            .is_some()
+        {
+            return Err("conflicting Python module identity".into());
+        }
+        roots.insert(root.clone());
+        if path == entry {
+            if package {
+                return Err("package initializer is not a callable entrypoint".into());
+            }
+            for i in 1..names.len() {
+                let parent = names[..i].join("/");
+                let init = if root.is_empty() {
+                    format!("{parent}/__init__.py")
+                } else {
+                    format!("{root}/{parent}/__init__.py")
+                };
+                if !sources.contains(&init) {
+                    return Err("verified nested package initializers required".into());
+                }
+            }
+            selected = Some((module, root.is_empty() && names.len() == 1));
+        }
+    }
+    // Refuse a regular package/module that would hide contributions from a
+    // different import root, or a module that is also a package prefix.
+    for (module, (root, package)) in &modules {
+        let prefix = format!("{module}.");
+        if modules.iter().any(|(other, (other_root, _))| {
+            other.starts_with(&prefix) && (!package || root != other_root)
+        }) {
+            return Err("ambiguous Python package shadowing".into());
+        }
+    }
+    let (module, direct) = selected.ok_or("missing verified callable module")?;
+    Ok(PythonRoots {
+        roots: roots
+            .into_iter()
+            .map(|p| if p.is_empty() { ".".into() } else { p })
+            .collect(),
+        module,
+        direct,
+    })
+}
+
 fn render(
     language: SourceLanguage,
     entry: &str,
     symbol: &str,
     fields: &[(String, ApiScalar)],
     output: &(String, ApiScalar),
+    plan: Option<&PythonRoots>,
 ) -> Result<String, String> {
     let ext = match language {
         SourceLanguage::Python => ".py",
@@ -66,7 +254,21 @@ fn render(
     {
         return Err("invalid scalar library interface".into());
     }
-    let spec = json!({"entry":entry,"symbol":symbol,"fields":fields.iter().map(|(n,k)|json!([n,kind(*k)])).collect::<Vec<_>>(),"output":[output.0,kind(output.1)]});
+    let mut spec = json!({"entry":entry,"symbol":symbol,"fields":fields.iter().map(|(n,k)|json!([n,kind(*k)])).collect::<Vec<_>>(),"output":[output.0,kind(output.1)]});
+    if language == SourceLanguage::Python {
+        if let Some(plan) = plan {
+            spec["python_roots"] = json!(plan.roots);
+            spec["python_module"] = json!(plan.module);
+            spec["python_direct"] = json!(plan.direct);
+        } else if !entry.contains('/') {
+            // Standalone renderer tests use a single file, not a capsule.
+            spec["python_roots"] = json!(["."]);
+            spec["python_module"] = json!(entry.trim_end_matches(".py"));
+            spec["python_direct"] = json!(true);
+        } else {
+            return Err("verified Python package root plan required".into());
+        }
+    }
     // All interpolated data is serialized JSON containing only validated ASCII identifiers.
     let s = serde_json::to_string(&spec.to_string()).map_err(|e| e.to_string())?;
     let code = match language {
@@ -88,16 +290,12 @@ if type(req) is not dict or set(req)!=set(n for n,k in spec["fields"]): raise Va
 if not all(valid(req[n],k) for n,k in spec["fields"]): raise ValueError("wrong types")
 root=pathlib.Path(__file__).resolve().parent
 p=root/spec["entry"]
-parts=spec["entry"][:-3].split("/")
-if len(parts)>=3 and parts[0]=="src":
-    root=root/"src"
-    parts=parts[1:]
-    sys.path.insert(0,str(root))
-if spec["entry"].count("/")>=2:
-    for i in range(1,len(parts)):
-        if not root.joinpath(*parts[:i],"__init__.py").is_file(): raise ValueError("missing package initializer")
-if "/" in spec["entry"]:
-    module=importlib.import_module(".".join(parts))
+for relative in reversed(spec["python_roots"]):
+    candidate=(root/relative).resolve()
+    if not candidate.is_relative_to(root) or not candidate.is_dir(): raise ValueError("invalid verified package root")
+    sys.path.insert(0,str(candidate))
+if not spec["python_direct"]:
+    module=importlib.import_module(spec["python_module"])
     if pathlib.Path(module.__file__).resolve()!=p.resolve(): raise ValueError("unexpected module origin")
 else:
     m=importlib.util.spec_from_file_location("composer_upstream",p)
@@ -278,34 +476,19 @@ pub(crate) fn prepare_library_process(
         let build = || -> Result<PolyglotComponent, String> {
             let (symbol, order) = candidates[i];
             let ordered = order.iter().map(|&i| fields[i].clone()).collect::<Vec<_>>();
-            let code = render(language, entry, symbol, &ordered, &output)?;
+            let verified = verify_capsule(original).map_err(|e| e.to_string())?;
+            let plan = if language == SourceLanguage::Python {
+                Some(python_roots(&verified.manifest, entry)?)
+            } else {
+                None
+            };
+            let code = render(language, entry, symbol, &ordered, &output, plan.as_ref())?;
             let name = if language == SourceLanguage::Python {
                 "composer_library_process.py"
             } else {
                 "composer_library_process.cjs"
             };
-            let verified = verify_capsule(original).map_err(|e| e.to_string())?;
             let mut manifest = verified.manifest.clone();
-            if language == SourceLanguage::Python {
-                let parts = entry.split('/').collect::<Vec<_>>();
-                let first_package = if parts.len() >= 3 && parts[0] == "src" {
-                    2
-                } else {
-                    1
-                };
-                if parts.len() >= 3
-                    && (first_package..parts.len()).any(|i| {
-                        !manifest
-                            .included_source_files
-                            .contains(&std::path::PathBuf::from(format!(
-                                "{}/__init__.py",
-                                parts[..i].join("/")
-                            )))
-                    })
-                {
-                    return Err("verified nested package initializers required".into());
-                }
-            }
             if !manifest.included_source_files.contains(&entry.into())
                 || manifest.files.iter().any(|f| {
                     f.source_path
@@ -467,7 +650,7 @@ mod tests {
             };
             fs::write(
                 dir.join(wrapper),
-                render(lang, entry, symbol, &fields, &output).unwrap(),
+                render(lang, entry, symbol, &fields, &output, None).unwrap(),
             )
             .unwrap();
             let image = std::env::var(image_var).unwrap();
@@ -783,16 +966,28 @@ mod tests {
     #[test]
     #[ignore = "requires immutable local Python Docker image"]
     fn live_src_package_defaulted_callable_preserves_import_closure() {
-        live_nested_package_fixture("src/");
+        live_nested_package_fixture("src/", false);
     }
 
     #[test]
     #[ignore = "requires immutable local Python Docker image"]
     fn live_root_package_defaulted_callable_preserves_import_closure() {
-        live_nested_package_fixture("");
+        live_nested_package_fixture("", false);
     }
 
-    fn live_nested_package_fixture(prefix: &str) {
+    #[test]
+    #[ignore = "requires immutable local Python Docker image"]
+    fn live_workspace_src_package_uses_manifest_root() {
+        live_nested_package_fixture("modules/billing/src/", false);
+    }
+
+    #[test]
+    #[ignore = "requires immutable local Python Docker image"]
+    fn live_split_workspace_packages_use_multiple_manifest_roots() {
+        live_nested_package_fixture("modules/billing/src/", true);
+    }
+
+    fn live_nested_package_fixture(prefix: &str, split: bool) {
         use composer_intelligence::{CapsuleOptions, analyze_repository, create_feature_capsule};
         struct Select;
         impl CompositionModel for Select {
@@ -846,10 +1041,34 @@ mod tests {
             fs::write(
                 source.join(if let Some(relative) = path.strip_prefix("src/") {
                     format!("{prefix}{relative}")
+                } else if path == "pyproject.toml" {
+                    format!(
+                        "{}pyproject.toml",
+                        prefix.strip_suffix("src/").unwrap_or(prefix)
+                    )
                 } else {
                     path.to_owned()
                 }),
                 body,
+            )
+            .unwrap();
+        }
+        if split {
+            fs::create_dir_all(source.join("modules/rates/rates")).unwrap();
+            fs::write(
+                source.join("modules/rates/pyproject.toml"),
+                "[project]\nname='rates-fixture'\nversion='1.0'\ndependencies=[]\n",
+            )
+            .unwrap();
+            fs::write(source.join("modules/rates/rates/__init__.py"), "").unwrap();
+            fs::write(
+                source.join("modules/rates/rates/tax.py"),
+                "def adjusted(n):\n    return n * 3\n",
+            )
+            .unwrap();
+            fs::write(
+                source.join(format!("{prefix}garden/nested/helper.py")),
+                "from rates.tax import adjusted\ndef multiply(n):\n    return adjusted(n)\n",
             )
             .unwrap();
         }
@@ -898,6 +1117,16 @@ mod tests {
                 expected_output: json!({"text":v}),
             })
             .collect::<Vec<_>>();
+        if split {
+            assert!(
+                proof
+                    .manifest
+                    .included_source_files
+                    .contains(&std::path::PathBuf::from("modules/rates/rates/tax.py"))
+            );
+            let plan = python_roots(&proof.manifest, &entry_path).unwrap();
+            assert_eq!(plan.roots, vec!["modules/billing/src", "modules/rates"]);
+        }
         let inventory = composer_integration::inspect_unary_source(
             "Python",
             entry.to_str().unwrap(),
@@ -933,6 +1162,55 @@ mod tests {
     }
 
     #[test]
+    fn verified_python_roots_refuse_shadowing_and_duplicate_modules() {
+        use composer_intelligence::{CapsuleOptions, analyze_repository, create_feature_capsule};
+        let root = std::env::temp_dir().join(format!(
+            "composer-root-conflict-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let source = root.join("source");
+        for (path, body) in [
+            ("a/pyproject.toml", "[project]\nname='a'\nversion='1.0'\n"),
+            ("b/pyproject.toml", "[project]\nname='b'\nversion='1.0'\n"),
+            ("a/shared/__init__.py", ""),
+            ("a/shared/entry.py", "def convert(n):\n    return n\n"),
+            ("b/shared/helper.py", "def helper(n):\n    return n\n"),
+        ] {
+            let file = source.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, body).unwrap();
+        }
+        fs::write(source.join("LICENSE"), "MIT License").unwrap();
+        let graph = analyze_repository(&source).unwrap();
+        let ids = graph
+            .symbols
+            .iter()
+            .filter(|s| matches!(s.name.as_str(), "convert" | "helper"))
+            .map(|s| s.id.clone())
+            .collect();
+        let capsule = create_feature_capsule(
+            &graph,
+            &CapsuleOptions {
+                capability_id: "root-conflict".into(),
+                description: "test conflicting modules".into(),
+                seed_symbol_ids: ids,
+                output_dir: root.join("capsule"),
+            },
+        )
+        .unwrap();
+        let result = python_roots(&capsule.manifest, "a/shared/entry.py");
+        assert!(
+            matches!(result,Err(ref message) if message=="ambiguous Python package shadowing"),
+            "{result:?}"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn adapter_rejects_injection_and_uses_typed_scalar_guards() {
         let fields = vec![("text".into(), ApiScalar::Text)];
         let output = ("length".into(), ApiScalar::Integer);
@@ -941,12 +1219,12 @@ mod tests {
             (SourceLanguage::JavaScript, "index.js"),
         ] {
             assert!(
-                render(lang, entry, "length", &fields, &output)
+                render(lang, entry, "length", &fields, &output, None)
                     .unwrap()
                     .contains("wrong result type")
             );
-            assert!(render(lang, "../evil.py", "length", &fields, &output).is_err());
-            assert!(render(lang, entry, "x;evil", &fields, &output).is_err());
+            assert!(render(lang, "../evil.py", "length", &fields, &output, None).is_err());
+            assert!(render(lang, entry, "x;evil", &fields, &output, None).is_err());
         }
     }
 }
