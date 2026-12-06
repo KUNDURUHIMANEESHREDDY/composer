@@ -1,4 +1,4 @@
-﻿"""Live advisory decomposition pilot. Expected anchors never enter model prompts."""
+"""Live advisory decomposition pilot. Expected anchors never enter model prompts."""
 import argparse
 import hashlib
 import json
@@ -47,7 +47,7 @@ CASES = [
     },
 ]
 
-def run_case(binary, model, case, root):
+def run_case(binary, model, case, root, extra_args=()):
     source = case["source"]
     raw = source.encode("utf-8")
     path = root / (case["id"] + ".txt")
@@ -55,7 +55,7 @@ def run_case(binary, model, case, root):
     start = time.monotonic()
     result = {"id": case["id"], "expected": case["expected"], "source": source}
     try:
-        p = subprocess.run([str(binary), model, str(path)], capture_output=True,
+        p = subprocess.run([str(binary), model, str(path), *extra_args], capture_output=True,
                            encoding="utf-8", timeout=285)
         result["exit_code"] = p.returncode
         if p.returncode:

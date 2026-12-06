@@ -1,4 +1,6 @@
-use composer_orchestration::{HttpCompositionModel, ModelProvider, decompose_requirements};
+use composer_orchestration::{
+    HttpCompositionModel, ModelProvider, decompose_requirements, decompose_requirements_staged,
+};
 use std::{
     error::Error,
     fs,
@@ -7,9 +9,11 @@ use std::{
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if args.len() != 2 {
+    let staged = args.len() == 3 && args[2] == "--staged";
+    if args.len() != 2 && !staged {
         return Err(
-            "usage: composer-decompose-requirements <ollama-model> <requirement.txt>".into(),
+            "usage: composer-decompose-requirements <ollama-model> <requirement.txt> [--staged]"
+                .into(),
         );
     }
     let meta = fs::symlink_metadata(&args[1])?;
@@ -28,7 +32,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         provider: ModelProvider::Ollama,
         model: args[0].clone(),
     };
-    let draft = decompose_requirements(&model, &source).map_err(io::Error::other)?;
+    let draft = if staged {
+        decompose_requirements_staged(&model, &source)
+    } else {
+        decompose_requirements(&model, &source)
+    }
+    .map_err(io::Error::other)?;
     println!("{}", serde_json::to_string_pretty(&draft)?);
     Ok(())
 }

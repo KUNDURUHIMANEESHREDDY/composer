@@ -85,8 +85,12 @@ fn structured_schema(system: &str) -> Value {
                     "description":string,"search_queries":{"type":"array","minItems":1,"maxItems":5,"items":string},
                     "depends_on":{"type":"array","items":string}}}},
                 "glue":string}})
+    } else if system == crate::atomic_requirements::BASELINE_SYSTEM {
+        crate::atomic_requirements::baseline_schema()
     } else if system == crate::atomic_requirements::SYSTEM {
         crate::atomic_requirements::schema()
+    } else if system == crate::atomic_requirements::CLASSIFY_SYSTEM {
+        crate::atomic_requirements::classification_schema()
     } else if system == CAPABILITY_INVENTORY {
         json!({"type":"object","additionalProperties":false,"required":["ids"],
             "properties":{"ids":{"type":"array","minItems":1,"maxItems":MAX_INFERRED_CAPABILITIES,
@@ -398,11 +402,21 @@ impl HttpCompositionModel {
             body["keep_alive"] = json!(0);
         }
         if matches!(self.provider, ModelProvider::Ollama)
-            && system == crate::atomic_requirements::SYSTEM
+            && matches!(
+                system,
+                crate::atomic_requirements::BASELINE_SYSTEM
+                    | crate::atomic_requirements::SYSTEM
+                    | crate::atomic_requirements::CLASSIFY_SYSTEM
+            )
         {
             body["options"]["num_ctx"] = json!(4096);
             body["options"]["temperature"] = json!(0);
             body["keep_alive"] = json!(0);
+        }
+        if matches!(self.provider, ModelProvider::Ollama)
+            && system == crate::atomic_requirements::CLASSIFY_SYSTEM
+        {
+            body["format"] = crate::atomic_requirements::classification_schema_for(input);
         }
         let mut config = format!(
             "url = {}\nheader = \"Content-Type: application/json\"\ndata-binary = {}\n",
