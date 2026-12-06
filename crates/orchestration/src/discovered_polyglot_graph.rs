@@ -1,6 +1,7 @@
 //! Discover reviewed process components without a prebuilt component catalog.
 //! Discovery is read-only; exact source approvals and independent behavioral
 //! contracts are required before isolated execution.
+use crate::capability_gap::{Evidence as GapEvidence, assess as assess_gap};
 use crate::{CompositionModel, ReviewedProcessInterface, inspection_cache::InspectionCache};
 use composer_integration::{
     DiscoveryRejections, PolyglotComponent, PolyglotContractCase, PolyglotOptions,
@@ -519,15 +520,31 @@ fn inspect_protocol(
     )
 }
 
+fn gap_diagnostic(e: GapEvidence) -> Value {
+    json!({"decision": assess_gap(e).label(),
+        "component_preflight_verified": e.verified, "eligible_remaining": e.eligible_remaining,
+        "search_uncertain": e.search_uncertain, "source_review_blocked": e.review_blocked,
+        "dependency_blocked": e.dependency_blocked, "execution_uncertain": e.execution_uncertain,
+        "bounded_search_complete": e.bounded_search_complete,
+        "generation_authorized": false, "global_absence_proven": false})
+}
+
+struct DiscoveryResult {
+    pools: Vec<Vec<ProcessGitCandidate>>,
+    diagnostics: Vec<Value>,
+    gap_evidence: Vec<GapEvidence>,
+}
+
 fn discover(
     provider: &dyn CompositionModel,
     r: &DiscoveredGraphRequest,
     purposes: Option<&[String]>,
     cache: &mut ProtocolCache,
-) -> Result<(Vec<Vec<ProcessGitCandidate>>, Vec<Value>), String> {
+) -> Result<DiscoveryResult, String> {
     validate_request(r)?;
     let mut pools = vec![];
     let mut diagnostics = vec![];
+    let mut gap_evidence = vec![];
     for (i, slot) in r.slots.iter().enumerate() {
         let initial_hits = cache.hits();
         let purpose = purposes
@@ -539,6 +556,7 @@ fn discover(
         // independent cases, licenses, repository pins or expected values.
         let mut pool = vec![];
         let mut errors = 0;
+        let mut incomplete_search = false;
         let mut pypi_counts = DiscoveryRejections::new();
         let mut github_counts = DiscoveryRejections::new();
         let mut npm_counts = DiscoveryRejections::new();
@@ -554,7 +572,15 @@ fn discover(
         let mut query_count = 0usize;
         let mut attempted_queries = Vec::new();
         let mut seen = BTreeSet::new();
-        let mut queries = infer_slot_queries(provider, slot, purpose)?;
+        let mut queries = infer_slot_queries(provider, slot, purpose).map_err(|error| {
+            format!(
+                "slot {i}: discovery query inference failed; gap_diagnostic={}; {error}",
+                gap_diagnostic(GapEvidence {
+                    search_uncertain: true,
+                    ..GapEvidence::default()
+                })
+            )
+        })?;
         // Reserve one of the existing eight recovery attempts for a different
         // search ordering, rather than repeatedly probing broad exact names.
         let description_query = if slot.required_language.as_deref() == Some("Python")
@@ -661,6 +687,8 @@ fn discover(
                 };
                 match report {
                     Ok(report) => {
+                        incomplete_search |=
+                            report.search_incomplete || report.inspection_failures > 0;
                         for candidate in report.candidates {
                             if seen.insert((
                                 candidate.repository.to_ascii_lowercase(),
@@ -826,8 +854,27 @@ fn discover(
                 })
             })
             .collect::<Vec<_>>();
+        let approved_count = pool
+            .iter()
+            .filter(|c| approved(c, &r.approved_sources))
+            .count();
+        let mut gap = GapEvidence {
+            eligible_remaining: approved_count,
+            search_uncertain: incomplete_search || errors > 0 || protocol_rejected > 0,
+            review_blocked: pool.len() > approved_count,
+            bounded_search_complete: query_count > 0 && pool.is_empty(),
+            ..GapEvidence::default()
+        };
+        for (reason, count) in pypi_counts
+            .iter()
+            .chain(github_counts.iter())
+            .chain(npm_counts.iter())
+        {
+            gap.observe_rejection(reason, *count);
+        }
+        gap_evidence.push(gap);
         diagnostics.push(
-            json!({"slot":i,"inferred_purpose":purpose,"reviewed_description":slot.interface.description,"attempted_queries":attempted_queries,"approved_candidates":pool.iter().filter(|c| approved(c,&r.approved_sources)).count(),"queries_attempted":query_count,"search_failures":errors,"registry_recovery_attempts":registry_recovery_attempts,"registry_recovered_candidates":registry_recovered_candidates,
+            json!({"capability_gap":gap_diagnostic(gap),"slot":i,"inferred_purpose":purpose,"reviewed_description":slot.interface.description,"attempted_queries":attempted_queries,"approved_candidates":approved_count,"queries_attempted":query_count,"search_failures":errors,"registry_recovery_attempts":registry_recovery_attempts,"registry_recovered_candidates":registry_recovered_candidates,
             "pypi_rejections":pypi_counts,"github_rejections":github_counts,"npm_rejections":npm_counts,"npm_release_tag_review_hints":tag_hints,"semantic_rejections":0,"ranking_method":if advisory_unary {"ast_unary_type_evidence_then_metadata_overlap"} else {"bounded_metadata_term_overlap"},"ranking_evidence":relevance_evidence,
             "graph_protocol_rejections":protocol_rejected,"protocol_inspection_cache_hits":cache.hits()-initial_hits,"eligible_candidates":pool.len(),"distinct_repositories":pool.iter().filter_map(|c| normalize_repo(&c.repository).ok()).collect::<BTreeSet<_>>().len()}),
         );
@@ -839,14 +886,20 @@ fn discover(
         }
         pools.push(pool);
     }
-    Ok((pools, diagnostics))
+    Ok(DiscoveryResult {
+        pools,
+        diagnostics,
+        gap_evidence,
+    })
 }
 pub fn discover_graph_component_candidates(
     provider: &dyn CompositionModel,
     r: &DiscoveredGraphRequest,
 ) -> Result<Value, String> {
     let mut cache = ProtocolCache::default();
-    let (pools, diagnostics) = crate::construction_timing::measure("discovery", || {
+    let DiscoveryResult {
+        pools, diagnostics, ..
+    } = crate::construction_timing::measure("discovery", || {
         discover(provider, r, None, &mut cache)
     })?;
     Ok(
@@ -939,6 +992,25 @@ fn materialization_seeds(
     Ok((seeds, vec![]))
 }
 
+#[derive(Debug)]
+struct MaterializationFailure {
+    message: String,
+    dependency_stage: bool,
+}
+impl From<String> for MaterializationFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            dependency_stage: false,
+        }
+    }
+}
+impl From<&str> for MaterializationFailure {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
 fn materialize(
     provider: &dyn CompositionModel,
     c: &ProcessGitCandidate,
@@ -947,7 +1019,7 @@ fn materialize(
     r: &DiscoveredGraphRequest,
     preflight_cases: &[PolyglotContractCase],
     cache: &mut ProtocolCache,
-) -> Result<(PolyglotComponent, Option<Value>), String> {
+) -> Result<(PolyglotComponent, Option<Value>), MaterializationFailure> {
     if !approved(c, &r.approved_sources) {
         return Err("source commit not independently approved".into());
     }
@@ -1047,7 +1119,10 @@ fn materialize(
                     base,
                 )
             })
-            .map_err(|e| e.to_string())?,
+            .map_err(|e| MaterializationFailure {
+                message: e.to_string(),
+                dependency_stage: true,
+            })?,
         )
     } else {
         None
@@ -1257,7 +1332,11 @@ pub fn construct_discovered_polyglot_graph(
                 .collect::<Result<Vec<_>, String>>()?;
             let purposes = bound_search_purposes(plan, &assignments, r.slots.len())?;
             let mut cache = ProtocolCache::default();
-            let (pools, diagnostics) = crate::construction_timing::measure("discovery", || {
+            let DiscoveryResult {
+                pools,
+                diagnostics,
+                gap_evidence,
+            } = crate::construction_timing::measure("discovery", || {
                 discover(provider, r, Some(&purposes), &mut cache)
             })?;
             let root = stage.join("discovery-work");
@@ -1271,6 +1350,7 @@ pub fn construct_discovered_polyglot_graph(
             for (i, pool) in pools.iter().enumerate() {
                 let mut rejected = BTreeSet::new();
                 let mut accepted = false;
+                let mut gap = gap_evidence[i];
                 for attempt in 0..3 {
                     let eligible = eligible_candidates(pool, &r.approved_sources, &used, &rejected);
                     if eligible.is_empty() {
@@ -1323,26 +1403,34 @@ pub fn construct_discovered_polyglot_graph(
                         Ok(value) => value,
                         Err(error) => {
                             rejected.insert(candidate_index);
-                            let reason = error.chars().take(512).collect::<String>();
-                            recovery_evidence.push(json!({"slot":i,"attempt":attempt+1,"candidate":chosen,"stage":"materialization","reason":reason,"outcome":"rejected"}));
+                            gap.dependency_blocked |= error.dependency_stage;
+                            gap.execution_uncertain |= !error.dependency_stage;
+                            let reason = error.message.chars().take(512).collect::<String>();
+                            recovery_evidence.push(json!({"slot":i,"attempt":attempt+1,"candidate":chosen,"stage":"materialization","reason":reason,"outcome":"rejected","failure_kind":if error.dependency_stage {"dependency_provisioning"} else {"unresolved_materialization"}}));
                             continue;
                         }
                     };
                     let mut preflight_component = component.clone();
                     preflight_component.contract_cases = preflight_cases[i].clone();
-                    if crate::construction_timing::measure("component_preflight", || {
-                        composer_integration::preflight_verified_process_component(
-                            &preflight_component,
-                            &attempt_root.join("preflight"),
-                        )
-                    })
-                    .is_err()
+                    if let Err(error) =
+                        crate::construction_timing::measure("component_preflight", || {
+                            composer_integration::preflight_verified_process_component(
+                                &preflight_component,
+                                &attempt_root.join("preflight"),
+                            )
+                        })
                     {
                         rejected.insert(candidate_index);
-                        recovery_evidence.push(json!({"slot":i,"attempt":attempt+1,"candidate":chosen,"stage":"independent_component_preflight","contract_cases_required":preflight_cases[i].len(),"outcome":"rejected"}));
+                        let mismatch = matches!(
+                            error,
+                            composer_integration::PolyglotError::OutputMismatch { .. }
+                        );
+                        gap.execution_uncertain |= !mismatch;
+                        recovery_evidence.push(json!({"slot":i,"attempt":attempt+1,"candidate":chosen,"stage":"independent_component_preflight","contract_cases_required":preflight_cases[i].len(),"outcome":"rejected","failure_kind":if mismatch {"independent_output_mismatch"} else {"unresolved_preflight"}}));
                         continue;
                     }
-                    recovery_evidence.push(json!({"slot":i,"attempt":attempt+1,"candidate":chosen,"stage":"independent_component_preflight","contract_cases_required":preflight_cases[i].len(),"outcome":"passed"}));
+                    gap.verified = true;
+                    recovery_evidence.push(json!({"slot":i,"attempt":attempt+1,"candidate":chosen,"stage":"independent_component_preflight","contract_cases_required":preflight_cases[i].len(),"outcome":"passed","capability_gap":gap_diagnostic(gap)}));
                     dependency_evidence.push(provisioning);
                     used.insert(normalize_repo(&chosen.repository)?);
                     selected.push(chosen.clone());
@@ -1351,9 +1439,17 @@ pub fn construct_discovered_polyglot_graph(
                     break;
                 }
                 if !accepted {
+                    gap.eligible_remaining =
+                        eligible_candidates(pool, &r.approved_sources, &used, &rejected).len();
+                    // Distinct-repository policy is not a semantic absence claim.
+                    gap.review_blocked |= pool.iter().any(|c| {
+                        approved(c, &r.approved_sources)
+                            && normalize_repo(&c.repository).is_ok_and(|key| used.contains(&key))
+                    });
                     return Err(format!(
-                        "slot {i}: approved candidate recovery exhausted; rejected={}; discovery_diagnostics={}; recovery_evidence={}",
+                        "slot {i}: approved candidate recovery exhausted; rejected={}; gap_diagnostic={}; discovery_diagnostics={}; recovery_evidence={}",
                         rejected.len(),
+                        gap_diagnostic(gap),
                         diagnostics[i],
                         json!(recovery_evidence)
                     ));

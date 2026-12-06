@@ -98,12 +98,11 @@ pub(crate) fn python_roots(
                 }
                 anchors.insert(parent_path(&path).to_owned());
             }
-        } else if path.ends_with(".py") {
-            if file.capsule_path.replace('\\', "/") != format!("source/{path}")
-                || !sources.insert(path)
-            {
-                return Err("unexpected or duplicate Python source artifact".into());
-            }
+        } else if path.ends_with(".py")
+            && (file.capsule_path.replace('\\', "/") != format!("source/{path}")
+                || !sources.insert(path))
+        {
+            return Err("unexpected or duplicate Python source artifact".into());
         }
     }
     if !sources.contains(entry) {
@@ -425,10 +424,9 @@ pub(crate) fn prepare_library_process(
         let source = fs::read_to_string(verified.root.join(&file.capsule_path))
             .map_err(|e| e.to_string())?;
         if let Some(declared) = composer_intelligence::inspect_js_commonjs_default_binding(&source)
+            && names.remove(&declared)
         {
-            if names.remove(&declared) {
-                names.insert("default".into());
-            }
+            names.insert("default".into());
         }
     }
     if names.iter().any(|name| name.contains('.')) {

@@ -30,3 +30,4 @@
 ## Known boundaries
 - Unified native CLI still requires reviewed stages/catalog. The discovered Python/JavaScript graph route binds an inferred architecture before discovery, provisions reviewed manifest dependencies when enabled, and uses one native publication transaction. Exact source approvals and independent interface/behavior contracts remain mandatory.
 - Native resolvers and CI scans already exist; do not duplicate them. A passing compilation or metadata query is not a verified constructed application.
+- Discovered process graphs emit advisory capability-gap decisions from bounded discovery, exact approval and preflight evidence. Generation is never authorized by these diagnostics; incomplete search, dependency failures and unknown execution failures remain blockers. See docs/validation/capability-gap-decisions-20261206.md.

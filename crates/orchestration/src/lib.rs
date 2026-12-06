@@ -6,6 +6,7 @@
 //! typed bindings supplied in a bounded manifest.
 
 mod application_layout;
+mod capability_gap;
 pub use application_layout::{
     InferredApplicationLayout, infer_application_layout, infer_calibrated_application_layout,
     infer_staged_application_layout,

@@ -49,7 +49,7 @@ fn pinned_langgraph_runtime_selection() {
     assert!(
         hits.iter().any(
             |h| h.file_path.starts_with("libs/langgraph/langgraph/pregel")
-                || h.file_path == PathBuf::from("libs/langgraph/langgraph/graph/state.py")
+                || h.file_path == std::path::Path::new("libs/langgraph/langgraph/graph/state.py")
         ),
         "no core graph execution source in recommendations"
     );
