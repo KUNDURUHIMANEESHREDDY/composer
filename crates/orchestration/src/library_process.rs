@@ -45,9 +45,9 @@ fn kind(k: ApiScalar) -> &'static str {
 // conventional flat/src roots from static manifest locations without importing
 // source or executing build metadata.
 #[derive(Debug)]
-struct PythonRoots {
-    roots: Vec<String>,
-    module: String,
+pub(crate) struct PythonRoots {
+    pub(crate) roots: Vec<String>,
+    pub(crate) module: String,
     direct: bool,
 }
 
@@ -73,7 +73,7 @@ fn parent_path(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
 
-fn python_roots(
+pub(crate) fn python_roots(
     manifest: &composer_intelligence::CapsuleManifest,
     entry: &str,
 ) -> Result<PythonRoots, String> {

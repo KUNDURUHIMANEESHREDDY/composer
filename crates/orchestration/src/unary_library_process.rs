@@ -1,6 +1,9 @@
 //! Typed unary library adapters, derived from the existing reviewed library-process bridge.
 //! The model selects observed callable IDs, never source code, paths or contracts.
-use crate::CompositionModel;
+use crate::{
+    CompositionModel,
+    library_process::{PythonRoots, python_roots},
+};
 use composer_integration::{
     PolyglotComponent, PolyglotContractCase, PolyglotDependencyRequest, verify_capsule,
 };
@@ -84,12 +87,23 @@ fn python_entry(entry: &Path) -> Result<String, String> {
     python_module(&normalized)?;
     Ok(normalized)
 }
-fn python(entry: &str, symbol: &str, i: &LibraryProcessInterface) -> Result<String, String> {
-    let module = python_module(entry)?;
+fn python(
+    entry: &str,
+    symbol: &str,
+    i: &LibraryProcessInterface,
+    plan: Option<&PythonRoots>,
+) -> Result<String, String> {
+    let legacy_module = python_module(entry)?;
+    let (module, roots) = if let Some(plan) = plan {
+        (plan.module.as_str(), plan.roots.clone())
+    } else {
+        // Standalone renderer tests only; production always supplies a verified plan.
+        (legacy_module.as_str(), vec![".".into()])
+    };
     if !ident(symbol) {
         return Err("invalid Python callable".into());
     }
-    let spec = json!({"entry":entry,"module":module,"symbol":symbol,"input":kind(i.input),"output":kind(i.output)});
+    let spec = json!({"entry":entry,"module":module,"roots":roots,"symbol":symbol,"input":kind(i.input),"output":kind(i.output)});
     let spec = serde_json::to_string(&spec.to_string()).map_err(|e| e.to_string())?;
     Ok(format!(
         r#"import json,sys,importlib,pathlib
@@ -102,8 +116,11 @@ req=json.loads(raw)
 if not valid(req,spec["input"]): raise ValueError("wrong input type")
 root=pathlib.Path(__file__).resolve().parent
 p=root/spec["entry"]
-# Only use the verified package path; do not execute a same-name installed module.
-sys.path.insert(0,str(root))
+# Add only roots derived from the verified capsule, not caller PYTHONPATH.
+for relative in reversed(spec["roots"]):
+    candidate=(root/relative).resolve()
+    if not candidate.is_relative_to(root) or not candidate.is_dir(): raise ValueError("invalid verified package root")
+    sys.path.insert(0,str(candidate))
 module=importlib.import_module(spec["module"])
 if pathlib.Path(module.__file__).resolve()!=p.resolve(): raise ValueError("wrong module origin")
 result=getattr(module,spec["symbol"])(req)
@@ -451,6 +468,7 @@ pub(crate) fn prepare_library_process(
     if names.is_empty() || names.len() > 16 {
         return Err("unsupported bounded callable inventory".into());
     }
+    let mut python_plan = None;
     let rust_plan = if language == SourceLanguage::Rust {
         if entry != Path::new("src/lib.rs") {
             return Err("root Rust library required".into());
@@ -468,25 +486,31 @@ pub(crate) fn prepare_library_process(
             .map_err(|e| e.to_string())?;
         Some(rust_manifest(&raw, dep)?)
     } else if language == SourceLanguage::Python {
-        python_entry(entry)?;
-        if let Some(project) = manifest.files.iter().find(|f| {
-            f.source_path.as_deref() == Some(Path::new("pyproject.toml"))
-                && f.file_kind == "dependency_manifest"
-        }) {
-            let raw = fs::read_to_string(verified.root.join(&project.capsule_path))
-                .map_err(|e| e.to_string())?;
-            validate_python_project(&raw, dependency)?;
-        }
-        for parent in entry
-            .ancestors()
-            .skip(1)
-            .filter(|p| !p.as_os_str().is_empty())
+        let path = python_entry(entry)?;
+        python_plan = Some(python_roots(&manifest, &path)?);
+        for project in manifest
+            .files
+            .iter()
+            .filter(|f| f.file_kind == "dependency_manifest")
         {
-            if !manifest
-                .included_source_files
-                .contains(&parent.join("__init__.py"))
+            let Some(path) = project.source_path.as_deref() else {
+                return Err("missing verified dependency manifest identity".into());
+            };
+            let nested = path.parent().is_some_and(|p| !p.as_os_str().is_empty());
+            if path.file_name().and_then(|n| n.to_str()) == Some("pyproject.toml") {
+                let raw = fs::read_to_string(verified.root.join(&project.capsule_path))
+                    .map_err(|e| e.to_string())?;
+                // Existing provisioner supports only the root project closure.
+                // Nested static projects must be dependency-free until a separate
+                // multi-manifest dependency review/provisioner is implemented.
+                validate_python_project(&raw, if nested { None } else { dependency })?;
+            } else if nested
+                && matches!(
+                    path.file_name().and_then(|n| n.to_str()),
+                    Some("setup.py" | "setup.cfg" | "requirements.txt")
+                )
             {
-                return Err("verified regular package initializers required".into());
+                return Err("nested Python dependency manifests require separate review".into());
             }
         }
         None
@@ -547,7 +571,12 @@ pub(crate) fn prepare_library_process(
         }
         None => (
             "composer_library_process.py",
-            python(&python_entry(entry)?, &symbol, interface)?,
+            python(
+                &python_entry(entry)?,
+                &symbol,
+                interface,
+                python_plan.as_ref(),
+            )?,
         ),
     };
     if manifest.files.iter().any(|f| {
@@ -654,17 +683,17 @@ mod tests {
             output: LibraryScalar::Text,
         };
         assert!(
-            python("library.py", "normalize", &i)
+            python("library.py", "normalize", &i, None)
                 .unwrap()
                 .contains("getattr(module,spec")
         );
-        assert!(python("../library.py", "normalize", &i).is_err());
+        assert!(python("../library.py", "normalize", &i, None).is_err());
         assert!(
-            python("package/nested/library.py", "normalize", &i)
+            python("package/nested/library.py", "normalize", &i, None)
                 .unwrap()
                 .contains("importlib.import_module")
         );
-        assert!(python("package/../library.py", "normalize", &i).is_err());
+        assert!(python("package/../library.py", "normalize", &i, None).is_err());
         assert!(
             rust("upstream", "digest", &i, true)
                 .unwrap()
@@ -694,6 +723,124 @@ mod tests {
         );
         assert!(rust_manifest(&format!("{raw}\n[workspace]"), &d).is_err());
     }
+    #[test]
+    #[ignore = "requires immutable local Python Docker image"]
+    fn live_unary_split_workspace_checkout() {
+        use composer_intelligence::{CapsuleOptions, analyze_repository, create_feature_capsule};
+        struct Select;
+        impl CompositionModel for Select {
+            fn complete(&self, _: &str, _: &serde_json::Value) -> Result<String, String> {
+                Ok(r#"{"candidate_id":"call-0"}"#.into())
+            }
+        }
+        let root = std::env::temp_dir().join(format!(
+            "composer-unary-roots-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let source = root.join("source");
+        for (path, body) in [
+            ("LICENSE", "MIT License"),
+            (
+                "modules/cart/pyproject.toml",
+                "[project]\nname='cart'\nversion='1.0'\ndependencies=[]\n",
+            ),
+            ("modules/cart/src/cart/__init__.py", ""),
+            (
+                "modules/cart/src/cart/entry.py",
+                "from .pricing import subtotal\nfrom rates.tax import tax\ndef total(n: int) -> int:\n    return subtotal(n) + tax(subtotal(n))\n",
+            ),
+            (
+                "modules/cart/src/cart/pricing.py",
+                "def subtotal(n):\n    return n * 100 - (50 if n >= 3 else 0)\n",
+            ),
+            (
+                "modules/rates/pyproject.toml",
+                "[project]\nname='rates'\nversion='1.0'\ndependencies=[]\n",
+            ),
+            ("modules/rates/rates/__init__.py", ""),
+            (
+                "modules/rates/rates/tax.py",
+                "def tax(amount):\n    return amount // 10\n",
+            ),
+        ] {
+            let file = source.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, body).unwrap();
+        }
+        let graph = analyze_repository(&source).unwrap();
+        let seed = graph
+            .symbols
+            .iter()
+            .find(|s| s.name == "total")
+            .unwrap()
+            .id
+            .clone();
+        let capsule = root.join("capsule");
+        let proof = create_feature_capsule(
+            &graph,
+            &CapsuleOptions {
+                capability_id: "unary-checkout".into(),
+                description: "Compute checkout total with volume discount and tax".into(),
+                seed_symbol_ids: vec![seed],
+                output_dir: capsule.clone(),
+            },
+        )
+        .unwrap();
+        assert!(
+            proof
+                .manifest
+                .included_source_files
+                .contains(&PathBuf::from("modules/rates/rates/tax.py"))
+        );
+        let image = std::env::var("COMPOSER_PYTHON_IMAGE_ID").unwrap();
+        let cases = [(0, 0), (1, 110), (2, 220), (3, 275), (10, 1045)]
+            .into_iter()
+            .map(|(n, out)| PolyglotContractCase {
+                input: json!(n),
+                expected_output: json!(out),
+            })
+            .collect::<Vec<_>>();
+        let component = prepare_library_process(
+            &Select,
+            UnaryLibraryRequest {
+                original: &capsule,
+                derived: &root.join("derived"),
+                entry: Path::new("modules/cart/src/cart/entry.py"),
+                language: SourceLanguage::Python,
+                symbols: &["total".into()],
+                selected_api: None,
+                interface: &LibraryProcessInterface {
+                    input: LibraryScalar::Integer,
+                    output: LibraryScalar::Integer,
+                },
+                purpose: "Compute checkout total",
+                image: &image,
+                cases: &cases,
+                dependency: None,
+            },
+        )
+        .unwrap();
+        composer_integration::preflight_verified_process_component(
+            &component,
+            &root.join("preflight"),
+        )
+        .unwrap();
+        let mut incorrect = component.clone();
+        incorrect.contract_cases[0].expected_output = json!(1);
+        assert!(matches!(
+            composer_integration::preflight_verified_process_component(
+                &incorrect,
+                &root.join("wrong")
+            ),
+            Err(composer_integration::PolyglotError::OutputMismatch { .. })
+        ));
+        println!("UNARY_FIXTURE={}", root.display());
+    }
+
     #[test]
     fn python_project_constraints_must_match_review() {
         let raw = "[project]\nname='fixture'\nversion='0.1.0'\ndependencies=['requests==2.32.5']\n";
