@@ -283,7 +283,12 @@ pub fn hardened_git_command() -> Command {
         .env_remove("GIT_SSH_COMMAND");
 
     #[cfg(windows)]
-    command.env("GIT_CONFIG_GLOBAL", "NUL");
+    {
+        // Git for Windows needs an explicit opt-in for pack and checkout paths
+        // that exceed MAX_PATH. Keep it process-local: global config stays disabled.
+        command.args(["-c", "core.longpaths=true"]);
+        command.env("GIT_CONFIG_GLOBAL", "NUL");
+    }
 
     #[cfg(not(windows))]
     command.env("GIT_CONFIG_GLOBAL", "/dev/null");
@@ -490,6 +495,41 @@ mod tests {
             matches!(compatible.components().next(), Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_))),
             "{compatible:?}"
         );
+    }
+
+    // Exact approved public source; opt-in because this exercises live Git HTTPS.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires live public GitHub HTTPS"]
+    fn live_deep_windows_checkout_verifies_pinned_revision() {
+        let root = std::env::temp_dir().join(format!("composer-keep-{}", Uuid::new_v4()));
+        // Match H8: 194 UTF-16 code units before the .git/objects/pack suffix.
+        use std::os::windows::ffi::OsStrExt;
+        let prefix_len = root.as_os_str().encode_wide().count();
+        let checkout_suffix =
+            "jstransformer-escape-html-00000000-0000-0000-0000-000000000000".len();
+        let padding = 194usize
+            .checked_sub(prefix_len + checkout_suffix + 2)
+            .expect("short test temp root");
+        let workspace = root.join("x".repeat(padding));
+        fs::create_dir_all(&workspace).unwrap();
+        let canonical = workspace.canonicalize().unwrap();
+        let result = acquire_and_inspect_revision(
+            "https://github.com/jstransformers/jstransformer-escape-html.git",
+            &canonical,
+            Some("0f03a5e07c889b5543442b22e214e0fb50174ae6"),
+        );
+        fs::remove_dir_all(&root).unwrap();
+        let inspected = result.expect("deep checkout must acquire the exact pinned source");
+        assert_eq!(
+            inspected.commit_sha,
+            "0f03a5e07c889b5543442b22e214e0fb50174ae6"
+        );
+        assert_eq!(
+            inspected.tree_sha,
+            "e637d641318a444ceb772c0544953e4c57ab2a3c"
+        );
+        assert!(!inspected.inventory_truncated);
     }
 
     #[test]
