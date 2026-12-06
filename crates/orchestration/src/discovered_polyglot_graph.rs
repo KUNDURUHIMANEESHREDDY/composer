@@ -1519,6 +1519,79 @@ mod tests {
         assert!(failures.is_empty(), "{failures:?}");
     }
 
+    // Exercise the actual four-node binding route with independently frozen
+    // contracts. No approved sources, package installation or execution.
+    #[test]
+    #[ignore = "requires a real local model; graph binding only"]
+    fn live_catalog_intake_graph_binding() {
+        let provider = crate::HttpCompositionModel {
+            provider: crate::ModelProvider::Ollama,
+            model: std::env::var("COMPOSER_GRAPH_MODEL").expect("set a real local model"),
+        };
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../tests/catalog_intake_upstream_cases.json"
+        ))
+        .unwrap();
+        let slots: Vec<DiscoverySlot> = serde_json::from_value(fixture["slots"].clone()).unwrap();
+        let cases: Vec<PolyglotPipelineCase> =
+            serde_json::from_value(fixture["graph_cases"].clone()).unwrap();
+        let interfaces = slots
+            .iter()
+            .map(|s| s.interface.clone())
+            .collect::<Vec<_>>();
+        let started = std::time::Instant::now();
+        let plan =
+            crate::infer_architecture(&provider, fixture["requirement"].as_str().unwrap()).unwrap();
+        let (graph, assignments) = crate::inferred_polyglot_graph::bind_graph_for_cases(
+            &provider,
+            &plan,
+            &interfaces,
+            &cases,
+        )
+        .unwrap();
+        assert_eq!(graph.len(), 4);
+        let expected = json!([
+            {"component":0,"depends_on":[],"fields":[]},
+            {"component":1,"depends_on":[0],"fields":[{"predecessor":0,"field":"decoded","target":"decoded"}]},
+            {"component":2,"depends_on":[1],"fields":[{"predecessor":1,"field":"trimmed","target":"trimmed"}]},
+            {"component":3,"depends_on":[1],"fields":[{"predecessor":1,"field":"trimmed","target":"trimmed"}]}
+        ]);
+        let mut observed = graph.clone();
+        observed.sort_by_key(|n| n.component);
+        println!(
+            "CATALOG_GRAPH {}",
+            serde_json::to_string(&observed).unwrap()
+        );
+        assert_eq!(serde_json::to_value(&observed).unwrap(), expected);
+        let purposes = bound_search_purposes(&plan, &assignments, 4).unwrap();
+        assert_eq!(purposes.len(), 4);
+        let counts = observed
+            .iter()
+            .map(|n| {
+                candidate_preflight_cases(&slots[n.component], n, &cases)
+                    .unwrap()
+                    .len()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(counts, vec![6, 6, 6, 6]);
+        // A missing independently expected branch output must fail closed.
+        let mut incomplete = cases.clone();
+        incomplete[0]
+            .expected_output
+            .as_object_mut()
+            .unwrap()
+            .remove("3");
+        assert!(
+            crate::inferred_polyglot_graph::validate_oracles(&incomplete, &interfaces, &graph)
+                .is_err()
+        );
+        println!(
+            "CATALOG_BINDING_VERIFIED component_cases={counts:?} graph_cases={} elapsed={:.3}s",
+            cases.len(),
+            started.elapsed().as_secs_f64()
+        );
+    }
+
     #[test]
     fn candidate_preflight_covers_independent_graph_edge_cases() {
         let slot: DiscoverySlot = serde_json::from_value(json!({
