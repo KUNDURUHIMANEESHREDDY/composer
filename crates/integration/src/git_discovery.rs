@@ -860,6 +860,43 @@ fn registry_repo(s: &str) -> Option<GitHubRepository> {
     };
     GitHubRepository::parse(s).ok()
 }
+// PyPI's numeric release identifiers need not be three-component SemVer.
+// Keep the existing SemVer-compatible cases and admit only bounded numeric
+// dotted releases in addition, without rewriting the actual release tag.
+fn pypi_release_version(s: &str) -> bool {
+    npm_version(s)
+        || (!s.is_empty()
+            && s.len() <= 64
+            && s.split('.').count() <= 8
+            && s.split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())))
+}
+
+// Legacy registry links are metadata hints, never transport URLs. Upgrade
+// only an exact, ordinary github.com owner/repository identity to HTTPS;
+// the standard repository parser remains the final admission boundary.
+fn pypi_repository(s: &str) -> Option<GitHubRepository> {
+    if let Some(rest) = s.strip_prefix("http://github.com/") {
+        let path = rest.strip_suffix('/').unwrap_or(rest);
+        let mut parts = path.split('/');
+        let owner = parts.next()?;
+        let name = parts.next()?;
+        if parts.next().is_some()
+            || [owner, name].iter().any(|part| {
+                part.is_empty()
+                    || matches!(*part, "." | "..")
+                    || !part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            })
+        {
+            return None;
+        }
+        return GitHubRepository::parse(&format!("https://github.com/{path}")).ok();
+    }
+    registry_repo(s)
+}
+
 #[path = "npm_release_identity.rs"]
 mod npm_release_identity;
 
@@ -1191,6 +1228,64 @@ mod npm_discovery_tests {
     }
 
     #[test]
+    #[ignore = "requires live public PyPI and GitHub metadata"]
+    fn live_pypi_short_release_and_legacy_repository_link() {
+        let mut counts = DiscoveryRejections::new();
+        let candidates =
+            discover_pypi_process_git_with_rejections("python serpente", 3, &[], &mut counts)
+                .unwrap();
+        println!("candidates={candidates:?}, rejections={counts:?}");
+        assert!(
+            candidates.iter().any(|c| c
+                .repository
+                .eq_ignore_ascii_case("https://github.com/jcarbaugh/python-serpente.git")
+                && c.commit == "33f19c7a26a1a71698238278b7d2e3e22f6bb782"
+                && c.entrypoint == "serpente.py"),
+            "exact release candidate absent"
+        );
+    }
+
+    #[test]
+    fn pypi_metadata_normalizes_numeric_release_and_only_safe_legacy_github_urls() {
+        for release in ["2.0", "1", "2026.12.6", "1.2.3", "1.2.3-beta.1"] {
+            assert!(pypi_release_version(release), "{release}");
+        }
+        for release in [
+            "",
+            ".",
+            "1..2",
+            "../2",
+            "1/2",
+            "1.2?ref=x",
+            "1.2#tag",
+            "1.2.3.4.5.6.7.8.9",
+        ] {
+            assert!(!pypi_release_version(release), "{release}");
+        }
+        assert!(!npm_version("2.0"));
+        assert_eq!(
+            pypi_repository("http://github.com/example/project/")
+                .unwrap()
+                .clone_url,
+            "https://github.com/example/project.git"
+        );
+        for url in [
+            "http://github.com.evil.example/example/project",
+            "http://github.com/example/project?ref=x",
+            "http://github.com/example/project#x",
+            "http://github.com/example/../project",
+            "http://github.com/example/%2e%2e/project",
+            "http://github.com/example/project/extra",
+            "http://github.com/example/project\\evil",
+            "http://github.com:80/example/project",
+            "http://user@github.com/example/project",
+        ] {
+            assert!(pypi_repository(url).is_none(), "{url}");
+        }
+        assert!(registry_repo("http://github.com/example/project").is_none());
+    }
+
+    #[test]
     fn registry_inputs_are_bounded() {
         assert!(npm_name("is-even") && npm_name("@scope/package") && npm_version("1.0.0"));
         for bad in ["../x", "foo?bar", "@scope/../x", "a%2fb", "foo/bar", "--x"] {
@@ -1270,7 +1365,7 @@ fn discover_pypi_process_git_for_repository(
             continue;
         };
         let info = &meta["info"];
-        let Some(version) = info["version"].as_str().filter(|v| npm_version(v)) else {
+        let Some(version) = info["version"].as_str().filter(|v| pypi_release_version(v)) else {
             reject(counts, "release_version_invalid");
             continue;
         };
@@ -1294,7 +1389,7 @@ fn discover_pypi_process_git_for_repository(
                     "source" | "source code" | "repository" | "homepage" | "github"
                 )
             })
-            .filter_map(|(_, v)| v.as_str().and_then(registry_repo))
+            .filter_map(|(_, v)| v.as_str().and_then(pypi_repository))
             .next();
         let Some(repo) = repo else {
             reject(counts, "repository_link_missing");
