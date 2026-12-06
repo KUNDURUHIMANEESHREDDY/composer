@@ -269,21 +269,29 @@ fn rank_review_candidates(purpose: &str, pool: &mut Vec<ProcessGitCandidate>) {
     *pool = indices.into_iter().map(|i| pool[i].clone()).collect();
 }
 
-// Registry recovery is advisory and does not change exact approval identities.
-fn recover_registry_candidates(
+#[derive(Default)]
+struct RegistryRecoveryBudget {
+    visited: BTreeSet<String>,
+}
+
+// A single per-slot budget is shared across incremental and final recovery.
+// Only exact already-discovered repository/entrypoint pairs can be recovered.
+fn recover_registry_candidates_scoped(
     purpose: &str,
     pool: &[ProcessGitCandidate],
     approvals: &[ReviewedSourceApproval],
+    budget: &mut RegistryRecoveryBudget,
+    reviewed_only: bool,
     mut lookup: impl FnMut(&str) -> Vec<ProcessGitCandidate>,
-) -> (Vec<ProcessGitCandidate>, usize) {
+) -> Vec<ProcessGitCandidate> {
     let mut ranked = pool.to_vec();
     rank_review_candidates(purpose, &mut ranked);
     // Prioritize registry probes for repositories already discovered whose
     // distinct release revision was explicitly reviewed. This only orders
     // existing metadata: the release must still match the discovered repo,
     // entrypoint, registry evidence and exact admission pin.
-    ranked.sort_by_key(|candidate| {
-        !approvals.iter().any(|approval| {
+    let reviewed_alternate = |candidate: &ProcessGitCandidate| {
+        approvals.iter().any(|approval| {
             approval.license_reviewed
                 && valid_pin(&approval.commit)
                 && !approval.commit.eq_ignore_ascii_case(&candidate.commit)
@@ -292,16 +300,16 @@ fn recover_registry_candidates(
                     .zip(normalize_repo(&candidate.repository).ok())
                     .is_some_and(|(reviewed, discovered)| reviewed == discovered)
         })
-    });
-    let mut visited = BTreeSet::new();
+    };
+    ranked.sort_by_key(|candidate| !reviewed_alternate(candidate));
     let mut seen = pool.iter().map(candidate_identity).collect::<BTreeSet<_>>();
     let mut recovered = Vec::new();
-    let mut attempts = 0;
     for c in ranked {
-        if attempts >= 2 {
+        if budget.visited.len() >= 2 {
             break;
         }
-        if c.language != "JavaScript"
+        if (reviewed_only && !reviewed_alternate(&c))
+            || c.language != "JavaScript"
             || discovery_relevance::match_score(
                 purpose,
                 (&c.repository, &c.entrypoint, &c.description),
@@ -318,11 +326,10 @@ fn recover_registry_candidates(
             || !query
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b' ')
-            || !visited.insert(key.clone())
+            || !budget.visited.insert(key.clone())
         {
             continue;
         }
-        attempts += 1;
         for release in lookup(&query).into_iter().take(3) {
             if release.language == "JavaScript"
                 && valid_pin(&release.commit)
@@ -339,7 +346,51 @@ fn recover_registry_candidates(
             }
         }
     }
-    (recovered, attempts)
+    recovered
+}
+
+#[cfg(test)]
+fn recover_registry_candidates(
+    purpose: &str,
+    pool: &[ProcessGitCandidate],
+    approvals: &[ReviewedSourceApproval],
+    lookup: impl FnMut(&str) -> Vec<ProcessGitCandidate>,
+) -> (Vec<ProcessGitCandidate>, usize) {
+    let mut budget = RegistryRecoveryBudget::default();
+    let recovered =
+        recover_registry_candidates_scoped(purpose, pool, approvals, &mut budget, false, lookup);
+    (recovered, budget.visited.len())
+}
+
+fn lookup_registry_release(
+    query: &str,
+    r: &DiscoveredGraphRequest,
+    counts: &mut DiscoveryRejections,
+    hints: &mut Vec<composer_integration::NpmReleaseTagHint>,
+    errors: &mut usize,
+) -> Vec<ProcessGitCandidate> {
+    discover_npm_process_git_with_reviewed_tags(
+        query,
+        3,
+        &r.excluded_owners,
+        counts,
+        &|repo, pin| {
+            r.approved_sources.iter().any(|a| {
+                a.license_reviewed
+                    && valid_pin(&a.commit)
+                    && a.commit.eq_ignore_ascii_case(pin)
+                    && normalize_repo(&a.repository)
+                        .ok()
+                        .zip(normalize_repo(repo).ok())
+                        .is_some_and(|(a, b)| a == b)
+            })
+        },
+        hints,
+    )
+    .unwrap_or_else(|_| {
+        *errors += 1;
+        vec![]
+    })
 }
 
 fn callable_observations(
@@ -440,6 +491,8 @@ fn discover(
         let mut npm_counts = DiscoveryRejections::new();
         let mut tag_hints = Vec::new();
         let mut protocol_rejected = 0usize;
+        let mut registry_budget = RegistryRecoveryBudget::default();
+        let mut registry_recovered_candidates = 0usize;
         let mut callable_evidence = std::collections::BTreeMap::new();
         let advisory_unary = r.approved_sources.is_empty()
             && slot.interface.input.len() == 1
@@ -627,6 +680,48 @@ fn discover(
                 })
             });
             protocol_rejected += before - pool.len();
+            // Once a relevant reviewed repository is observed, probe its exact
+            // registry release immediately rather than exhaust unrelated queries.
+            // No source is injected from the approval list; all recovery
+            // identities and protocol checks remain mandatory.
+            if accepts("JavaScript")
+                && !r.approved_sources.is_empty()
+                && !pool.iter().any(|c| approved(c, &r.approved_sources))
+            {
+                let recovered = recover_registry_candidates_scoped(
+                    purpose,
+                    &pool,
+                    &r.approved_sources,
+                    &mut registry_budget,
+                    true,
+                    |query| {
+                        lookup_registry_release(
+                            query,
+                            r,
+                            &mut npm_counts,
+                            &mut tag_hints,
+                            &mut errors,
+                        )
+                    },
+                );
+                registry_recovered_candidates += recovered.len();
+                for c in recovered {
+                    if inspect_protocol(cache, &c).is_ok_and(|h| {
+                        h.direct_json_process_hint
+                            || (h.library_export_marker && !h.stdin_marker && !h.stdout_marker)
+                    }) {
+                        if seen.insert((
+                            c.repository.to_ascii_lowercase(),
+                            c.commit.clone(),
+                            c.entrypoint.clone(),
+                        )) {
+                            pool.push(c);
+                        }
+                    } else {
+                        protocol_rejected += 1;
+                    }
+                }
+            }
             // A single hit is not enough to establish a meaningful choice.
             // In the construction phase, search until an approved candidate
             // reappears or the original bounded query inventory is exhausted.
@@ -657,37 +752,22 @@ fn discover(
         }
         // Two additional same-repository registry probes at most. The
         // original Git identities remain available; no approval is transferred.
-        let (recovered, registry_recovery_attempts) = if accepts("JavaScript") {
-            recover_registry_candidates(purpose, &pool, &r.approved_sources, |query| {
-                match discover_npm_process_git_with_reviewed_tags(
-                    query,
-                    3,
-                    &r.excluded_owners,
-                    &mut npm_counts,
-                    &|repo, pin| {
-                        r.approved_sources.iter().any(|a| {
-                            a.license_reviewed
-                                && valid_pin(&a.commit)
-                                && a.commit.eq_ignore_ascii_case(pin)
-                                && normalize_repo(&a.repository)
-                                    .ok()
-                                    .zip(normalize_repo(repo).ok())
-                                    .is_some_and(|(a, b)| a == b)
-                        })
-                    },
-                    &mut tag_hints,
-                ) {
-                    Ok(rows) => rows,
-                    Err(_) => {
-                        errors += 1;
-                        vec![]
-                    }
-                }
-            })
+        let recovered = if accepts("JavaScript") {
+            recover_registry_candidates_scoped(
+                purpose,
+                &pool,
+                &r.approved_sources,
+                &mut registry_budget,
+                false,
+                |query| {
+                    lookup_registry_release(query, r, &mut npm_counts, &mut tag_hints, &mut errors)
+                },
+            )
         } else {
-            (vec![], 0)
+            vec![]
         };
-        let registry_recovered_candidates = recovered.len();
+        let registry_recovery_attempts = registry_budget.visited.len();
+        registry_recovered_candidates += recovered.len();
         pool.extend(recovered);
         // Reject obvious script/plugin-shaped candidates unless direct JSON
         // protocol or plausible callable evidence exists. Metadata is advisory.
@@ -2079,6 +2159,101 @@ mod tests {
             normalize_repo(&p.repository).ok() == normalize_repo(&c.repository).ok()
                 && p.entrypoint == c.entrypoint
         })));
+    }
+
+    #[test]
+    fn incremental_registry_recovery_reserves_probes_for_discovered_reviewed_releases() {
+        let make = |name: &str, pin: &str| ProcessGitCandidate {
+            repository: format!("https://github.com/example/{name}.git"),
+            commit: pin.repeat(40),
+            language: "JavaScript".into(),
+            entrypoint: "index.js".into(),
+            description: "Escape text".into(),
+            declared_license: "MIT".into(),
+        };
+        let unrelated = make("escape-other", "a");
+        let head = make("escape-reviewed", "b");
+        let release = make("escape-reviewed", "c");
+        let second = make("escape-second", "d");
+        let second_release = make("escape-second", "e");
+        let approvals = [&release, &second_release]
+            .into_iter()
+            .map(|c| ReviewedSourceApproval {
+                repository: c.repository.clone(),
+                commit: c.commit.clone(),
+                license_reviewed: true,
+            })
+            .collect::<Vec<_>>();
+        let mut budget = RegistryRecoveryBudget::default();
+        let mut queries = vec![];
+        let mut lookup = |q: &str| {
+            queries.push(q.to_owned());
+            if q == "escape reviewed" {
+                vec![make("escape-impostor", "c"), release.clone()]
+            } else if q == "escape second" {
+                vec![second_release.clone()]
+            } else {
+                vec![]
+            }
+        };
+        let early = recover_registry_candidates_scoped(
+            "Escape text",
+            std::slice::from_ref(&unrelated),
+            &approvals,
+            &mut budget,
+            true,
+            &mut lookup,
+        );
+        assert!(early.is_empty());
+        assert!(budget.visited.is_empty());
+        let pool = vec![unrelated.clone(), head.clone()];
+        let found = recover_registry_candidates_scoped(
+            "Escape text",
+            &pool,
+            &approvals,
+            &mut budget,
+            true,
+            &mut lookup,
+        );
+        assert_eq!(found.len(), 1);
+        assert!(approved(&found[0], &approvals));
+        assert_eq!(budget.visited.len(), 1);
+        assert!(
+            recover_registry_candidates_scoped(
+                "Escape text",
+                &pool,
+                &approvals,
+                &mut budget,
+                true,
+                &mut lookup
+            )
+            .is_empty()
+        );
+        let mut pool = pool;
+        pool.push(second);
+        let found = recover_registry_candidates_scoped(
+            "Escape text",
+            &pool,
+            &approvals,
+            &mut budget,
+            true,
+            &mut lookup,
+        );
+        assert_eq!(found.len(), 1);
+        assert!(approved(&found[0], &approvals));
+        assert_eq!(budget.visited.len(), 2);
+        assert!(
+            recover_registry_candidates_scoped(
+                "Escape text",
+                &pool,
+                &approvals,
+                &mut budget,
+                false,
+                &mut lookup
+            )
+            .is_empty()
+        );
+        assert_eq!(queries, vec!["escape reviewed", "escape second"]);
     }
 
     #[test]
