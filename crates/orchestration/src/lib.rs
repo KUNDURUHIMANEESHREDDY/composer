@@ -13,6 +13,10 @@ pub use application_layout::{
 };
 mod application_reference;
 mod assisted;
+mod atomic_requirements;
+pub use atomic_requirements::{
+    AtomicRequirements, RequirementAtom, RequirementKind, decompose_requirements,
+};
 mod autonomous_sources;
 mod discovered_pipeline;
 mod transport;
