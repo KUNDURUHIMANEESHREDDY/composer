@@ -1246,6 +1246,49 @@ mod npm_discovery_tests {
     }
 
     #[test]
+    #[ignore = "requires live public GitHub and npm metadata; no execution"]
+    fn live_nested_word_count_candidate_admission_diagnostic() {
+        let mut counts = DiscoveryRejections::new();
+        let report = discover_public_process_git_with_rejections(
+            "eleventy plugin wordcount extended",
+            "JavaScript",
+            5,
+            &[],
+            &mut counts,
+        )
+        .unwrap();
+        println!(
+            "WORD_COUNT_GITHUB_REPORT {}",
+            serde_json::to_string(&report).unwrap()
+        );
+        println!("WORD_COUNT_GITHUB_REJECTIONS {counts:?}");
+        let mut npm_counts = DiscoveryRejections::new();
+        let candidates = discover_npm_process_git_with_rejections(
+            "eleventy plugin wordcount extended",
+            5,
+            &[],
+            &mut npm_counts,
+        )
+        .unwrap();
+        println!(
+            "WORD_COUNT_NPM_REPORT {}",
+            serde_json::to_string(&candidates).unwrap()
+        );
+        println!("WORD_COUNT_NPM_REJECTIONS {npm_counts:?}");
+        // The expected identity is used only for independent validation.
+        assert!(
+            report.candidates.iter().chain(candidates.iter()).any(|c| c
+                .repository
+                .eq_ignore_ascii_case(
+                    "https://github.com/tenheadedlion/eleventy-plugin-wordcount-extended.git"
+                )
+                && c.commit == "8aaf74859a8d7546c12d6d3ede226781d17ac195"
+                && c.entrypoint == "src/wordcount.js"),
+            "nested scalar callable absent from native discovery"
+        );
+    }
+
+    #[test]
     fn pypi_metadata_normalizes_numeric_release_and_only_safe_legacy_github_urls() {
         for release in ["2.0", "1", "2026.12.6", "1.2.3", "1.2.3-beta.1"] {
             assert!(pypi_release_version(release), "{release}");
