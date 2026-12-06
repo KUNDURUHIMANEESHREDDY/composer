@@ -128,6 +128,23 @@ pub(crate) fn description_recovery_query(
     let boundary = words
         .iter()
         .position(|w| matches!(w.as_str(), "to" | "into"))?;
+    // Multiword input representations often appear in library descriptions
+    // alongside encoder/decoder terminology. Preserve the literal subject
+    // from the requirement, not just the scalar field name, in the same
+    // reserved search slot. No package identity or reviewed pin is consulted.
+    if words.first().is_some_and(|w| w == "convert")
+        && let Some(start) = words[..boundary]
+            .iter()
+            .position(|w| w.eq_ignore_ascii_case(input))
+    {
+        let subject = &words[start..boundary];
+        if (2..=4).contains(&subject.len()) {
+            let alternative = format!("{} encoder decoder", subject.join(" "));
+            if alternative.len() <= 64 {
+                return Some(alternative);
+            }
+        }
+    }
     let context = words[boundary + 1..].iter().find(|w| {
         (3..=24).contains(&w.len())
             && !w.eq_ignore_ascii_case(input)
@@ -164,6 +181,60 @@ mod tests {
         let unrelated =
             recovery_queries_for_slot("Decode references", "Decode JSON references", vec![]);
         assert!(!unrelated.iter().any(|q| q.contains("html")));
+    }
+
+    #[test]
+    fn description_recovery_retains_multiword_conversion_subject() {
+        for (description, input, output, expected) in [
+            (
+                "Convert a valid Roman numeral to an integer",
+                "roman",
+                "number",
+                "roman numeral encoder decoder",
+            ),
+            (
+                "Convert an escaped Unicode sequence to text",
+                "unicode",
+                "text",
+                "unicode sequence encoder decoder",
+            ),
+        ] {
+            assert_eq!(
+                description_recovery_query(description, input, output).as_deref(),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires live public GitHub and PyPI metadata"]
+    fn live_requirement_description_recovers_exact_roman_parser() {
+        let query = description_recovery_query(
+            "Convert a valid Roman numeral to an integer",
+            "roman",
+            "number",
+        )
+        .unwrap();
+        let mut counts = composer_integration::DiscoveryRejections::new();
+        let report = composer_integration::discover_recent_python_description_git(
+            &query,
+            3,
+            &[],
+            &mut counts,
+        )
+        .unwrap();
+        println!(
+            "query={query}, candidates={:?}, rejections={counts:?}",
+            report.candidates
+        );
+        assert!(
+            report.candidates.iter().any(|c| c
+                .repository
+                .eq_ignore_ascii_case("https://github.com/jcarbaugh/python-serpente.git")
+                && c.commit == "33f19c7a26a1a71698238278b7d2e3e22f6bb782"
+                && c.entrypoint == "serpente.py"),
+            "exact reviewed release absent from requirement-driven discovery"
+        );
     }
 
     #[test]
