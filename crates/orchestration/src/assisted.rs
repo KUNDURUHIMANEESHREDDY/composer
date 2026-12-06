@@ -883,18 +883,19 @@ pub(crate) fn explicit_dependency_edges(
         else {
             continue;
         };
-        let left_words = tokens(left);
-        let right_words = tokens(right);
-        // Only treat concise affirmative named clauses as hard constraints.
-        // Generic, coordinated or complex prose is not parsed as a named edge.
-        if left_words.is_empty()
-            || right_words.is_empty()
-            || left_words.len() > 3
-            || right_words.len() > 3
-            || left
-                .split_whitespace()
-                .chain(right.split_whitespace())
-                .any(|w| {
+        // A conjunction of concise affirmative endpoints denotes each
+        // stated prerequisite independently. Do not infer OR, negation,
+        // or dependencies from unrestricted prose.
+        let left_parts = left.split(" and ").collect::<Vec<_>>();
+        let right_parts = right.split(" and ").collect::<Vec<_>>();
+        if left_parts.len() > 16 || right_parts.len() > 16 {
+            return Err("explicit dependency conjunction exceeds bound".into());
+        }
+        let concise = |part: &&str| {
+            let words = tokens(part);
+            !words.is_empty()
+                && words.len() <= 3
+                && !part.split_whitespace().any(|w| {
                     matches!(
                         w,
                         "build"
@@ -904,29 +905,38 @@ pub(crate) fn explicit_dependency_edges(
                             | "which"
                             | "not"
                             | "never"
-                            | "and"
                             | "or"
+                            | "if"
+                            | "unless"
+                            | "may"
+                            | "might"
+                            | "optionally"
+                            | "both"
+                            | "either"
+                            | "neither"
                     )
                 })
-        {
+        };
+        if !left_parts.iter().chain(&right_parts).all(concise) {
             continue;
         }
-        let source = unique_match(left.trim(), intent)?;
-        let target = unique_match(right.trim(), intent)?;
-        let (source, target) = match (source, target) {
-            (Some(source), Some(target)) => (source, target),
-            _ => {
-                return Err(format!(
-                    "explicit dependency has an unmatched endpoint: {} depends on {}; use capability IDs that preserve the stated names",
-                    left.trim(),
-                    right.trim()
-                ));
-            }
+        let resolve = |parts: &[&str]| -> Result<Vec<String>, String> {
+            parts.iter().map(|part| {
+                unique_match(part.trim(), intent)?
+                    .map(|c| c.id.clone())
+                    .ok_or_else(|| format!("explicit dependency has an unmatched endpoint: {}; use capability IDs that preserve the stated names", part.trim()))
+            }).collect()
         };
-        if source.id == target.id {
-            return Err("explicit dependency endpoints collapsed to one capability".into());
+        let sources = resolve(&left_parts)?;
+        let targets = resolve(&right_parts)?;
+        for source in &sources {
+            for target in &targets {
+                if source == target {
+                    return Err("explicit dependency endpoints collapsed to one capability".into());
+                }
+                edges.insert((source.clone(), target.clone()));
+            }
         }
-        edges.insert((source.id.clone(), target.id.clone()));
     }
     Ok(edges)
 }
@@ -1057,7 +1067,7 @@ pub(crate) fn fully_declared_dependency_graph(requirement: &str, intent: &Intent
         && names.iter().map(String::as_str).collect::<BTreeSet<_>>() == actual
         && clauses.len() > 1
         && clauses.iter().skip(1).all(|c| {
-            !c.contains(',') && explicit_dependency_edges(c, intent).is_ok_and(|e| e.len() == 1)
+            !c.contains(',') && explicit_dependency_edges(c, intent).is_ok_and(|e| !e.is_empty())
         })
 }
 
@@ -2619,6 +2629,139 @@ mod tests {
         plan.validate().unwrap();
         let explicit = "Build a system with a catalog, a scheduler, a registry, a report, a monitor, a parser, a planner, a dashboard, and an archive.";
         assert_eq!(named_capability_list(explicit).len(), 9);
+    }
+
+    #[test]
+    fn compound_explicit_dependencies_preserve_each_required_edge() {
+        struct OmittingModel;
+        impl CompositionModel for OmittingModel {
+            fn complete(&self, system: &str, _: &Value) -> Result<String, String> {
+                if system == NAMED_CAPABILITY {
+                    return Ok(json!({"description":"Product responsibility","search_queries":["processing"],"depends_on":[]}).to_string());
+                }
+                if system == INTENT {
+                    return Ok(json!({"capabilities":[
+                        {"id":"sample-registry","description":"Register samples","search_queries":["registry"],"depends_on":[]},
+                        {"id":"calibration-store","description":"Store calibration","search_queries":["calibration"],"depends_on":[]},
+                        {"id":"quality-report","description":"Report quality","search_queries":["report"],"depends_on":[]},
+                        {"id":"archive-export","description":"Export archive","search_queries":["export"],"depends_on":[]}
+                    ],"glue":"connect"}).to_string());
+                }
+                Err("unexpected inference stage".into())
+            }
+        }
+        let req = "Build a laboratory application with a sample registry, a calibration store, a quality report, and an archive export. The quality report and archive export depend on the sample registry and the calibration store.";
+        let (_, intent, _) = infer_intent_architecture(&OmittingModel, req).unwrap();
+        let expected = BTreeSet::from([
+            ("archive-export", "calibration-store"),
+            ("archive-export", "sample-registry"),
+            ("quality-report", "calibration-store"),
+            ("quality-report", "sample-registry"),
+        ]);
+        let actual = intent
+            .capabilities
+            .iter()
+            .flat_map(|c| {
+                c.depends_on
+                    .iter()
+                    .map(move |d| (c.id.as_str(), d.as_str()))
+            })
+            .collect::<BTreeSet<_>>();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn compound_multistage_graph_is_complete_and_executable_in_dependency_order() {
+        struct Omits;
+        impl CompositionModel for Omits {
+            fn complete(&self, system: &str, _: &Value) -> Result<String, String> {
+                assert_eq!(system, NAMED_CAPABILITY);
+                Ok(json!({"description":"Product responsibility","search_queries":["processing"],"depends_on":[]}).to_string())
+            }
+        }
+        let requirement = "Build a cold chain application with a shipment registry, a sensor registry, a temperature decoder, a route monitor, an excursion detector, a risk report, an audit archive, and a dispatch console. The temperature decoder and route monitor depend on the shipment registry and sensor registry. The excursion detector depends on the temperature decoder and route monitor. The risk report and audit archive depend on the excursion detector and shipment registry. The dispatch console depends on the risk report and audit archive.";
+        let (plan, intent, _) = infer_intent_architecture(&Omits, requirement).unwrap();
+        let expected = BTreeSet::from([
+            ("temperature-decoder", "shipment-registry"),
+            ("temperature-decoder", "sensor-registry"),
+            ("route-monitor", "shipment-registry"),
+            ("route-monitor", "sensor-registry"),
+            ("excursion-detector", "temperature-decoder"),
+            ("excursion-detector", "route-monitor"),
+            ("risk-report", "excursion-detector"),
+            ("risk-report", "shipment-registry"),
+            ("audit-archive", "excursion-detector"),
+            ("audit-archive", "shipment-registry"),
+            ("dispatch-console", "risk-report"),
+            ("dispatch-console", "audit-archive"),
+        ]);
+        let actual = intent
+            .capabilities
+            .iter()
+            .flat_map(|c| {
+                c.depends_on
+                    .iter()
+                    .map(move |d| (c.id.as_str(), d.as_str()))
+            })
+            .collect::<BTreeSet<_>>();
+        assert_eq!(intent.capabilities.len(), 8);
+        assert_eq!(actual, expected);
+        assert_eq!(intent.waves().unwrap().len(), 5);
+        plan.validate().unwrap();
+        assert!(
+            plan.decisions
+                .iter()
+                .all(|d| d.status == composer_core::DecisionStatus::Planned)
+        );
+        let cycle = format!("{requirement} The shipment registry depends on the dispatch console.");
+        assert!(infer_intent_architecture(&Omits, &cycle).is_err());
+    }
+
+    #[test]
+    fn compound_dependency_guard_does_not_treat_alternatives_as_mandatory() {
+        let intent: IntentProposal = serde_json::from_value(json!({
+            "capabilities": [
+                {"id":"risk-report","description":"Report risk","search_queries":["risk"],"depends_on":[]},
+                {"id":"sample-registry","description":"Register samples","search_queries":["samples"],"depends_on":[]},
+                {"id":"audit-archive","description":"Archive events","search_queries":["archive"],"depends_on":[]},
+                {"id":"audit-report","description":"Report audits","search_queries":["audit"],"depends_on":[]}
+            ],
+            "glue":"Connect capabilities"
+        })).unwrap();
+        for clause in [
+            "The risk report depends on the sample registry or audit archive.",
+            "The risk report does not depend on the sample registry and audit archive.",
+            "The risk report depends on the sample registry and optionally audit archive.",
+            "The risk report depends on the sample registry and audit archive if available.",
+        ] {
+            assert!(
+                explicit_dependency_edges(clause, &intent)
+                    .unwrap()
+                    .is_empty(),
+                "{clause}"
+            );
+        }
+        assert!(
+            explicit_dependency_edges(
+                "The risk report depends on the sample registry and missing store.",
+                &intent
+            )
+            .is_err()
+        );
+        assert!(
+            explicit_dependency_edges(
+                "The risk report depends on the sample registry and report.",
+                &intent
+            )
+            .is_err()
+        );
+        assert!(
+            explicit_dependency_edges(
+                "The risk report depends on the sample registry and risk report.",
+                &intent
+            )
+            .is_err()
+        );
     }
 
     #[test]
