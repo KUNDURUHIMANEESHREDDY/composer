@@ -119,7 +119,7 @@ pub use manifest_runtime::provision_verified_manifest;
 mod polyglot_graph;
 pub use git_discovery::{
     DiscoveryRejections, NpmReleaseTagHint, ProcessGitCandidate, ProcessGitDiscovery,
-    discover_npm_process_git, discover_npm_process_git_with_rejections,
+    ProcessProtocolHint, discover_npm_process_git, discover_npm_process_git_with_rejections,
     discover_npm_process_git_with_reviewed_tags, discover_public_process_git,
     discover_public_process_git_with_rejections, discover_pypi_process_git,
     discover_pypi_process_git_with_rejections,

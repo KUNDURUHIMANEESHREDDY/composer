@@ -97,6 +97,29 @@ def retain_verified_bundle(output, report_root, name):
         destination.rmdir()
         raise
 
+STAGE_PREFIX = "COMPOSER_STAGE_TIMING "
+STAGES = {"model_api","architecture_inference","atomic_publication","discovery","graph_binding",
+          "source_acquisition","source_analysis","dependency_provisioning","candidate_selection",
+          "materialization","component_preflight","graph_verification","pinned_source_inspection","callable_preflight"}
+
+def split_stage_timing(stderr):
+    if isinstance(stderr, bytes):
+        stderr=stderr.decode("utf-8",errors="replace")
+    events, other=[], []
+    for line in (stderr or "").splitlines(keepends=True):
+        if line.startswith(STAGE_PREFIX) and len(line)<=256 and len(events)<4096:
+            try:
+                event=json.loads(line[len(STAGE_PREFIX):])
+                if (isinstance(event,dict) and set(event)=={"stage","elapsed_ms","ok"}
+                    and event["stage"] in STAGES and type(event["elapsed_ms"]) is int
+                    and 0<=event["elapsed_ms"]<=86400000 and type(event["ok"]) is bool):
+                    events.append(event)
+                    continue
+            except (ValueError,TypeError):
+                pass
+        other.append(line)
+    return events,"".join(other)
+
 def main():
     ap=argparse.ArgumentParser();ap.add_argument("exe",type=Path);ap.add_argument("output",type=Path)
     ap.add_argument("--reviews",type=Path);ap.add_argument("--case",action="append")
@@ -127,6 +150,7 @@ def main():
         for component,extra in zip(req["slots"],extra_cases):
             component["contract_cases"].extend(extra)
         start=time.monotonic()
+        timing_events=[]
         # Retention moves on the same filesystem after acceptance; default
         # discovery/construction still uses the system temporary directory.
         with tempfile.TemporaryDirectory(prefix="composer-nine-",dir=args.output.resolve() if args.retain_bundles else None) as tmp:
@@ -159,11 +183,12 @@ def main():
                             frozen[key]=str(snapshot)
                         req["manifest_provisioning"]=frozen
                 path=root/"request.json";path.write_text(json.dumps(req),encoding="utf-8")
-                proc=subprocess.run([str(args.exe.resolve()),"discover" if mode=="discover" else "construct","qwen2.5:3b-instruct",str(path)],capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=600)
+                proc=subprocess.run([str(args.exe.resolve()),"discover" if mode=="discover" else "construct","qwen2.5:3b-instruct",str(path)],capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=600,env={**os.environ,"COMPOSER_STAGE_TIMING":"1"})
+                timing_events, non_timing_stderr=split_stage_timing(proc.stderr)
                 if proc.returncode:
                     # Keep bounded failure evidence separately from the short report reason.
-                    (args.output/(name+".stderr.log")).write_text(proc.stderr[:262144],encoding="utf-8")
-                    raise ValueError(proc.stderr[:4000])
+                    (args.output/(name+".stderr.log")).write_text(non_timing_stderr[:262144],encoding="utf-8")
+                    raise ValueError(non_timing_stderr[:4000])
                 result=json.loads(proc.stdout);proof={"result":result}
                 if mode=="discover":
                     assert result["discovery_only"] and not result["execution_authorized"] and not output.exists()
@@ -183,7 +208,11 @@ def main():
                                        "independent_release_certified":False}, f, indent=2)
                     if args.retain_bundles:
                         record["retained_bundle"]=retain_verified_bundle(output,args.output.resolve(),name)
-            except (ValueError,AssertionError,OSError,KeyError,subprocess.TimeoutExpired) as exc:record={"status":"failed","reason":str(exc)[:4000],"output_exists":output.exists()}
+            except (ValueError,AssertionError,OSError,KeyError,subprocess.TimeoutExpired) as exc:
+                if isinstance(exc,subprocess.TimeoutExpired):
+                    timing_events, _ = split_stage_timing(exc.stderr)
+                record={"status":"failed","reason":str(exc)[:4000],"output_exists":output.exists()}
+        record["stage_timing"]={"scope":"completed native spans; inclusive, nested durations are not additive","events":timing_events}
         record["authorization_scope"]=scope
         record["independent_release_certified"]=False
         if authorization:

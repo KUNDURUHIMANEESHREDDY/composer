@@ -245,15 +245,17 @@ fn typed_operation_schema(input: &Value) -> Value {
 
 impl CompositionModel for HttpCompositionModel {
     fn complete(&self, system: &str, input: &Value) -> Result<String, String> {
-        if matches!(self.provider, ModelProvider::Ollama)
-            && (system == crate::registry_polyglot::recovery::RANK_SYSTEM
-                || system == crate::registry_polyglot::recovery::PLAN_SYSTEM
-                || system == crate::registry_polyglot::recovery::STAGE_SEARCH_SYSTEM)
-        {
-            crate::transport::local_inference(|| self.complete_once(system, input))
-        } else {
-            self.complete_once(system, input)
-        }
+        crate::construction_timing::measure("model_api", || {
+            if matches!(self.provider, ModelProvider::Ollama)
+                && (system == crate::registry_polyglot::recovery::RANK_SYSTEM
+                    || system == crate::registry_polyglot::recovery::PLAN_SYSTEM
+                    || system == crate::registry_polyglot::recovery::STAGE_SEARCH_SYSTEM)
+            {
+                crate::transport::local_inference(|| self.complete_once(system, input))
+            } else {
+                self.complete_once(system, input)
+            }
+        })
     }
 }
 

@@ -172,6 +172,7 @@ pub(crate) struct LibraryProcessRequest<'a> {
     pub interface: &'a ReviewedProcessInterface,
     pub runtime_image_id: &'a str,
     pub cases: &'a [PolyglotContractCase],
+    pub preflight_cases: Option<&'a [PolyglotContractCase]>,
 }
 
 pub(crate) fn prepare_library_process(
@@ -187,6 +188,7 @@ pub(crate) fn prepare_library_process(
         interface,
         runtime_image_id,
         cases,
+        preflight_cases,
     } = request;
     if interface.input.len() > 4 || interface.output.len() != 1 || cases.is_empty() {
         return Err("library adapter requires bounded independent scalar contract".into());
@@ -255,90 +257,139 @@ pub(crate) fn prepare_library_process(
     if candidates.len() > 64 {
         return Err("library call candidate budget exceeded".into());
     }
-    let choices=candidates.iter().enumerate().map(|(i,(n,o))|json!({"candidate_id":format!("call-{i}"),"symbol":n,"argument_order":o.iter().map(|&i|&fields[i].0).collect::<Vec<_>>()})).collect::<Vec<_>>();
-    let i=crate::assisted::retry_json::<Choice,_>(provider,crate::unified_construction::SELECT_STAGE,
-        json!({"purpose":interface.description,"input_fields":interface.input,"output_fields":interface.output,"candidates":choices}),
-        |c| match c.candidate_id{None=>Ok(None),Some(id)=>candidates.iter().enumerate().find(|(i,_)|id==format!("call-{i}")).map(|(i,_)|Some(i)).ok_or("invalid library call candidate".into())})?.ok_or("model declined library interface")?;
-    let (symbol, order) = candidates[i];
-    let ordered = order.iter().map(|&i| fields[i].clone()).collect::<Vec<_>>();
-    let code = render(language, entry, symbol, &ordered, &output)?;
-    let name = if language == SourceLanguage::Python {
-        "composer_library_process.py"
-    } else {
-        "composer_library_process.cjs"
-    };
-    let verified = verify_capsule(original).map_err(|e| e.to_string())?;
-    let mut manifest = verified.manifest.clone();
-    if language == SourceLanguage::Python {
-        let parts = entry.split('/').collect::<Vec<_>>();
-        let first_package = if parts.len() >= 3 && parts[0] == "src" {
-            2
-        } else {
-            1
-        };
-        if parts.len() >= 3
-            && (first_package..parts.len()).any(|i| {
-                !manifest
-                    .included_source_files
-                    .contains(&std::path::PathBuf::from(format!(
-                        "{}/__init__.py",
-                        parts[..i].join("/")
-                    )))
-            })
-        {
-            return Err("verified nested package initializers required".into());
+    let mut rejected = BTreeSet::new();
+    let max_attempts = if preflight_cases.is_some() { 3 } else { 1 };
+    let mut last_failure = None;
+    for attempt in 0..max_attempts {
+        let choices = candidates.iter().enumerate().filter(|(i, _)| !rejected.contains(i))
+            .map(|(i,(n,o))|json!({"candidate_id":format!("call-{i}"),"symbol":n,"argument_order":o.iter().map(|&i|&fields[i].0).collect::<Vec<_>>()})).collect::<Vec<_>>();
+        if choices.is_empty() {
+            break;
         }
-    }
-    if !manifest.included_source_files.contains(&entry.into())
-        || manifest.files.iter().any(|f| {
-            f.source_path
-                .as_ref()
-                .is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(name))
-                || f.capsule_path
-                    .eq_ignore_ascii_case(&format!("source/{name}"))
-        })
-    {
-        return Err("unverified entry or generated adapter collision".into());
-    }
-    fs::create_dir(derived).map_err(|e| e.to_string())?;
-    for file in &manifest.files {
-        let dest = derived.join(&file.capsule_path);
-        fs::create_dir_all(dest.parent().ok_or("invalid artifact path")?)
-            .map_err(|e| e.to_string())?;
-        fs::copy(verified.root.join(&file.capsule_path), dest).map_err(|e| e.to_string())?;
-    }
-    let rel = format!("source/{name}");
-    fs::write(derived.join(&rel), &code).map_err(|e| e.to_string())?;
-    let digest = hash(code.as_bytes());
-    manifest.files.push(CapsuleFile {
-        source_path: Some(name.into()),
-        capsule_path: rel,
-        file_kind: "source".into(),
-        size_bytes: code.len() as u64,
-        sha256: digest.clone(),
-    });
-    manifest.included_source_files.push(name.into());
-    manifest.capsule_id = format!(
-        "library-{}",
-        hash(format!("{}{}", verified.verification.manifest_sha256, digest).as_bytes())
-    );
-    manifest.boundary_warnings.push(format!(
+        let i=crate::assisted::retry_json::<Choice,_>(provider,crate::unified_construction::SELECT_STAGE,
+            json!({"purpose":interface.description,"input_fields":interface.input,"output_fields":interface.output,"candidates":choices}),
+            |c| match c.candidate_id{None=>Ok(None),Some(id)=>candidates.iter().enumerate().find(|(i,_)|!rejected.contains(i)&&id==format!("call-{i}")).map(|(i,_)|Some(i)).ok_or("invalid library call candidate".into())})?.ok_or("model declined library interface")?;
+        let retry_path = derived.with_extension(format!("retry-{attempt}"));
+        let derived = if attempt == 0 {
+            derived
+        } else {
+            retry_path.as_path()
+        };
+        let build = || -> Result<PolyglotComponent, String> {
+            let (symbol, order) = candidates[i];
+            let ordered = order.iter().map(|&i| fields[i].clone()).collect::<Vec<_>>();
+            let code = render(language, entry, symbol, &ordered, &output)?;
+            let name = if language == SourceLanguage::Python {
+                "composer_library_process.py"
+            } else {
+                "composer_library_process.cjs"
+            };
+            let verified = verify_capsule(original).map_err(|e| e.to_string())?;
+            let mut manifest = verified.manifest.clone();
+            if language == SourceLanguage::Python {
+                let parts = entry.split('/').collect::<Vec<_>>();
+                let first_package = if parts.len() >= 3 && parts[0] == "src" {
+                    2
+                } else {
+                    1
+                };
+                if parts.len() >= 3
+                    && (first_package..parts.len()).any(|i| {
+                        !manifest
+                            .included_source_files
+                            .contains(&std::path::PathBuf::from(format!(
+                                "{}/__init__.py",
+                                parts[..i].join("/")
+                            )))
+                    })
+                {
+                    return Err("verified nested package initializers required".into());
+                }
+            }
+            if !manifest.included_source_files.contains(&entry.into())
+                || manifest.files.iter().any(|f| {
+                    f.source_path
+                        .as_ref()
+                        .is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(name))
+                        || f.capsule_path
+                            .eq_ignore_ascii_case(&format!("source/{name}"))
+                })
+            {
+                return Err("unverified entry or generated adapter collision".into());
+            }
+            fs::create_dir(derived).map_err(|e| e.to_string())?;
+            for file in &manifest.files {
+                let dest = derived.join(&file.capsule_path);
+                fs::create_dir_all(dest.parent().ok_or("invalid artifact path")?)
+                    .map_err(|e| e.to_string())?;
+                fs::copy(verified.root.join(&file.capsule_path), dest)
+                    .map_err(|e| e.to_string())?;
+            }
+            let rel = format!("source/{name}");
+            fs::write(derived.join(&rel), &code).map_err(|e| e.to_string())?;
+            let digest = hash(code.as_bytes());
+            manifest.files.push(CapsuleFile {
+                source_path: Some(name.into()),
+                capsule_path: rel,
+                file_kind: "source".into(),
+                size_bytes: code.len() as u64,
+                sha256: digest.clone(),
+            });
+            manifest.included_source_files.push(name.into());
+            manifest.capsule_id = format!(
+                "library-{}",
+                hash(format!("{}{}", verified.verification.manifest_sha256, digest).as_bytes())
+            );
+            manifest.boundary_warnings.push(format!(
         "Generated scalar bridge is derived, not upstream commit content; parent manifest {}",
         verified.verification.manifest_sha256
     ));
-    fs::write(
-        derived.join("manifest.json"),
-        serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    verify_capsule(derived).map_err(|e| e.to_string())?;
-    Ok(PolyglotComponent {
-        capsule_root: derived.into(),
-        language,
-        entrypoint: name.into(),
-        runtime_image_id: runtime_image_id.into(),
-        contract_cases: cases.to_vec(),
-    })
+            fs::write(
+                derived.join("manifest.json"),
+                serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+            verify_capsule(derived).map_err(|e| e.to_string())?;
+            Ok(PolyglotComponent {
+                capsule_root: derived.into(),
+                language,
+                entrypoint: name.into(),
+                runtime_image_id: runtime_image_id.into(),
+                contract_cases: cases.to_vec(),
+            })
+        };
+        let component = build()?;
+        if let Some(preflight_cases) = preflight_cases {
+            let mut preflight = component.clone();
+            preflight.contract_cases = preflight_cases.to_vec();
+            match crate::construction_timing::measure("callable_preflight", || {
+                composer_integration::preflight_verified_process_component(
+                    &preflight,
+                    &derived.with_extension(format!("preflight-{attempt}")),
+                )
+            }) {
+                Ok(()) => return Ok(component),
+                Err(composer_integration::PolyglotError::OutputMismatch { case_index, .. }) => {
+                    rejected.insert(i);
+                    last_failure = Some(format!(
+                        "library callable output mismatch at independent case {case_index}"
+                    ));
+                }
+                Err(composer_integration::PolyglotError::ContractFailed { case_index, .. }) => {
+                    rejected.insert(i);
+                    last_failure = Some(format!(
+                        "library callable execution failed at independent case {case_index}"
+                    ));
+                }
+                Err(_) => {
+                    return Err("library preflight infrastructure or integrity failure".into());
+                }
+            }
+        } else {
+            return Ok(component);
+        }
+    }
+    Err(last_failure.unwrap_or_else(|| "bounded library callable recovery exhausted".into()))
 }
 
 #[cfg(test)]
@@ -572,6 +623,7 @@ mod tests {
                 interface: &interface,
                 runtime_image_id: &image,
                 cases: &cases,
+                preflight_cases: None,
             },
         )
         .unwrap();
@@ -694,6 +746,7 @@ mod tests {
                 interface: &interface,
                 runtime_image_id: runtime,
                 cases: &cases,
+                preflight_cases: None,
             },
         )
         .unwrap();
@@ -868,6 +921,7 @@ mod tests {
                 interface: &interface,
                 runtime_image_id: &image,
                 cases: &cases,
+                preflight_cases: None,
             },
         )
         .unwrap();

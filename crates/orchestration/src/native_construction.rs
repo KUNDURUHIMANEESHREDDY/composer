@@ -217,7 +217,9 @@ pub(crate) fn construct_native(
     if acceptance_bytes.len() > 1024 * 1024 || !acceptance.is_object() {
         return Err("invalid independent acceptance contract".into());
     }
-    let mut architecture = infer_architecture(provider, requirement)?;
+    let mut architecture = crate::construction_timing::measure("architecture_inference", || {
+        infer_architecture(provider, requirement)
+    })?;
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|e| e.to_string())?
@@ -261,7 +263,10 @@ pub(crate) fn construct_native(
         if fs::symlink_metadata(&target).is_ok() {
             return Err("destination appeared during construction".into());
         }
-        publish_no_replace(&stage, &target).map_err(|e| e.to_string())?;
+        crate::construction_timing::measure("atomic_publication", || {
+            publish_no_replace(&stage, &target)
+        })
+        .map_err(|e| e.to_string())?;
         Ok(evidence)
     })();
     if stage.exists() {

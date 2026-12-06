@@ -1,12 +1,12 @@
 //! Discover reviewed process components without a prebuilt component catalog.
 //! Discovery is read-only; exact source approvals and independent behavioral
 //! contracts are required before isolated execution.
-use crate::{CompositionModel, ReviewedProcessInterface};
+use crate::{CompositionModel, ReviewedProcessInterface, inspection_cache::InspectionCache};
 use composer_integration::{
     DiscoveryRejections, PolyglotComponent, PolyglotContractCase, PolyglotOptions,
-    PolyglotPipelineCase, ProcessGitCandidate, discover_npm_process_git_with_reviewed_tags,
-    discover_public_process_git_with_rejections, discover_pypi_process_git_with_rejections,
-    verify_capsule,
+    PolyglotPipelineCase, ProcessGitCandidate, ProcessProtocolHint, VerifiedRustError,
+    discover_npm_process_git_with_reviewed_tags, discover_public_process_git_with_rejections,
+    discover_pypi_process_git_with_rejections, verify_capsule,
 };
 use composer_intelligence::{
     CapsuleOptions, SourceLanguage, SymbolKind, analyze_repository, create_feature_capsule,
@@ -115,6 +115,55 @@ fn eligible_candidates<'a>(
         })
         .collect()
 }
+fn choose_eligible_candidate<'a>(
+    provider: &dyn CompositionModel,
+    purpose: &str,
+    eligible: &[(usize, &'a ProcessGitCandidate)],
+    candidates: Vec<Value>,
+) -> Result<((usize, &'a ProcessGitCandidate), bool), String> {
+    crate::candidate_choice::choose_singleton_or_else(
+        eligible,
+        || {
+            let chosen = crate::assisted::retry_json::<Choice, _>(
+                provider,
+                crate::unified_construction::SELECT_STAGE,
+                json!({"purpose":purpose,"candidates":candidates}),
+                |c| match c.candidate_id {
+                    None => Ok(None),
+                    Some(id) => eligible
+                        .iter()
+                        .find(|(j, _)| id == format!("candidate-{j}"))
+                        .copied()
+                        .map(Some)
+                        .ok_or("invalid discovered candidate".into()),
+                },
+            )?;
+            if let Some(chosen) = chosen {
+                return Ok((chosen, false));
+            }
+            // An explicit null is advisory abstention, not an admission decision.
+            // Rank only the exact already-eligible set; deterministic ties preserve
+            // the original discovery index. Caller must still pass materialization
+            // and all independent contracts within the existing three-attempt bound.
+            eligible
+                .iter()
+                .copied()
+                .max_by_key(|(index, c)| {
+                    (
+                        discovery_relevance::match_score(
+                            purpose,
+                            (&c.repository, &c.entrypoint, &c.description),
+                        ),
+                        std::cmp::Reverse(*index),
+                    )
+                })
+                .map(|chosen| (chosen, true))
+                .ok_or("no eligible discovered candidate".into())
+        },
+        "no eligible discovered candidate".into(),
+    )
+}
+
 fn validate_request(r: &DiscoveredGraphRequest) -> Result<(), String> {
     if !(2..=5).contains(&r.slots.len())
         || r.requirement.trim().is_empty()
@@ -224,10 +273,26 @@ fn rank_review_candidates(purpose: &str, pool: &mut Vec<ProcessGitCandidate>) {
 fn recover_registry_candidates(
     purpose: &str,
     pool: &[ProcessGitCandidate],
+    approvals: &[ReviewedSourceApproval],
     mut lookup: impl FnMut(&str) -> Vec<ProcessGitCandidate>,
 ) -> (Vec<ProcessGitCandidate>, usize) {
     let mut ranked = pool.to_vec();
     rank_review_candidates(purpose, &mut ranked);
+    // Prioritize registry probes for repositories already discovered whose
+    // distinct release revision was explicitly reviewed. This only orders
+    // existing metadata: the release must still match the discovered repo,
+    // entrypoint, registry evidence and exact admission pin.
+    ranked.sort_by_key(|candidate| {
+        !approvals.iter().any(|approval| {
+            approval.license_reviewed
+                && valid_pin(&approval.commit)
+                && !approval.commit.eq_ignore_ascii_case(&candidate.commit)
+                && normalize_repo(&approval.repository)
+                    .ok()
+                    .zip(normalize_repo(&candidate.repository).ok())
+                    .is_some_and(|(reviewed, discovered)| reviewed == discovered)
+        })
+    });
     let mut visited = BTreeSet::new();
     let mut seen = pool.iter().map(candidate_identity).collect::<BTreeSet<_>>();
     let mut recovered = Vec::new();
@@ -338,15 +403,29 @@ fn candidate_identity(c: &ProcessGitCandidate) -> (String, String, String) {
     )
 }
 
+type ProtocolCache = InspectionCache<ProcessProtocolHint>;
+
+fn inspect_protocol(
+    cache: &mut ProtocolCache,
+    c: &ProcessGitCandidate,
+) -> Result<ProcessProtocolHint, VerifiedRustError> {
+    cache.inspect(
+        (&c.repository, &c.commit, &c.language, &c.entrypoint),
+        || crate::construction_timing::measure("pinned_source_inspection", || c.inspect_protocol()),
+    )
+}
+
 fn discover(
     provider: &dyn CompositionModel,
     r: &DiscoveredGraphRequest,
     purposes: Option<&[String]>,
+    cache: &mut ProtocolCache,
 ) -> Result<(Vec<Vec<ProcessGitCandidate>>, Vec<Value>), String> {
     validate_request(r)?;
     let mut pools = vec![];
     let mut diagnostics = vec![];
     for (i, slot) in r.slots.iter().enumerate() {
+        let initial_hits = cache.hits();
         let purpose = purposes
             .and_then(|p| p.get(i))
             .map(String::as_str)
@@ -536,7 +615,7 @@ fn discover(
             // Filter before deciding whether search has enough candidates.
             let before = pool.len();
             pool.retain(|c| {
-                c.inspect_protocol().is_ok_and(|h| {
+                inspect_protocol(cache, c).is_ok_and(|h| {
                     if advisory_unary {
                         callable_evidence.insert(
                             candidate_identity(c),
@@ -579,7 +658,7 @@ fn discover(
         // Two additional same-repository registry probes at most. The
         // original Git identities remain available; no approval is transferred.
         let (recovered, registry_recovery_attempts) = if accepts("JavaScript") {
-            recover_registry_candidates(purpose, &pool, |query| {
+            recover_registry_candidates(purpose, &pool, &r.approved_sources, |query| {
                 match discover_npm_process_git_with_reviewed_tags(
                     query,
                     3,
@@ -614,7 +693,7 @@ fn discover(
         // protocol or plausible callable evidence exists. Metadata is advisory.
         let before = pool.len();
         pool.retain(|c| {
-            c.inspect_protocol().is_ok_and(|h| {
+            inspect_protocol(cache, c).is_ok_and(|h| {
                 if advisory_unary {
                     callable_evidence.insert(
                         candidate_identity(c),
@@ -661,7 +740,7 @@ fn discover(
         diagnostics.push(
             json!({"slot":i,"inferred_purpose":purpose,"reviewed_description":slot.interface.description,"attempted_queries":attempted_queries,"approved_candidates":pool.iter().filter(|c| approved(c,&r.approved_sources)).count(),"queries_attempted":query_count,"search_failures":errors,"registry_recovery_attempts":registry_recovery_attempts,"registry_recovered_candidates":registry_recovered_candidates,
             "pypi_rejections":pypi_counts,"github_rejections":github_counts,"npm_rejections":npm_counts,"npm_release_tag_review_hints":tag_hints,"semantic_rejections":0,"ranking_method":if advisory_unary {"ast_unary_type_evidence_then_metadata_overlap"} else {"bounded_metadata_term_overlap"},"ranking_evidence":relevance_evidence,
-            "graph_protocol_rejections":protocol_rejected,"eligible_candidates":pool.len(),"distinct_repositories":pool.iter().filter_map(|c| normalize_repo(&c.repository).ok()).collect::<BTreeSet<_>>().len()}),
+            "graph_protocol_rejections":protocol_rejected,"protocol_inspection_cache_hits":cache.hits()-initial_hits,"eligible_candidates":pool.len(),"distinct_repositories":pool.iter().filter_map(|c| normalize_repo(&c.repository).ok()).collect::<BTreeSet<_>>().len()}),
         );
         if pool.is_empty() {
             return Err(format!(
@@ -677,14 +756,17 @@ pub fn discover_graph_component_candidates(
     provider: &dyn CompositionModel,
     r: &DiscoveredGraphRequest,
 ) -> Result<Value, String> {
-    let (pools, diagnostics) = discover(provider, r, None)?;
+    let mut cache = ProtocolCache::default();
+    let (pools, diagnostics) = crate::construction_timing::measure("discovery", || {
+        discover(provider, r, None, &mut cache)
+    })?;
     Ok(
         json!({"discovery_only":true,"execution_authorized":false,"behavior_verified":false,
         "source_license_review_required":true,"discovery_diagnostics":diagnostics,"slots":pools.iter().enumerate().map(|(i,p)|json!({
             "slot":i,"description":r.slots[i].interface.description,"candidates":p,
             "protocol_preflight":p.iter().map(|c|json!({
                 "repository":c.repository,"commit":c.commit,"entrypoint":c.entrypoint,
-                "hint":c.inspect_protocol().ok(),
+                "hint":inspect_protocol(&mut cache, c).ok(),
                 "behavior_verified":false
             })).collect::<Vec<_>>()
         })).collect::<Vec<_>>(),
@@ -774,6 +856,8 @@ fn materialize(
     slot: usize,
     root: &Path,
     r: &DiscoveredGraphRequest,
+    preflight_cases: &[PolyglotContractCase],
+    cache: &mut ProtocolCache,
 ) -> Result<(PolyglotComponent, Option<Value>), String> {
     if !approved(c, &r.approved_sources) {
         return Err("source commit not independently approved".into());
@@ -795,13 +879,17 @@ fn materialize(
     if !valid_entry || SourceLanguage::from_path(&entry) != Some(language) {
         return Err("invalid process entrypoint".into());
     }
-    let repo =
+    let repo = crate::construction_timing::measure("source_acquisition", || {
         acquire_and_inspect_revision(&c.repository, &root.join("checkouts"), Some(&c.commit))
-            .map_err(|e| e.to_string())?;
+    })
+    .map_err(|e| e.to_string())?;
     if !repo.commit_sha.eq_ignore_ascii_case(&c.commit) || repo.inventory_truncated {
         return Err("incomplete pinned checkout".into());
     }
-    let analysis = analyze_repository(&repo.checkout_path).map_err(|e| e.to_string())?;
+    let analysis = crate::construction_timing::measure("source_analysis", || {
+        analyze_repository(&repo.checkout_path)
+    })
+    .map_err(|e| e.to_string())?;
     if !analysis
         .files
         .iter()
@@ -860,13 +948,15 @@ fn materialize(
             ("npm", &config.npm_cache)
         };
         Some(
-            composer_integration::provision_verified_manifest(
-                &capsule,
-                &root.join(format!("provision-{slot}")),
-                ecosystem,
-                cache,
-                base,
-            )
+            crate::construction_timing::measure("dependency_provisioning", || {
+                composer_integration::provision_verified_manifest(
+                    &capsule,
+                    &root.join(format!("provision-{slot}")),
+                    ecosystem,
+                    cache,
+                    base,
+                )
+            })
             .map_err(|e| e.to_string())?,
         )
     } else {
@@ -876,7 +966,7 @@ fn materialize(
         .as_ref()
         .and_then(|p| p["runtime_image_id"].as_str())
         .unwrap_or(base);
-    if c.inspect_protocol()
+    if inspect_protocol(cache, c)
         .is_ok_and(|h| !h.direct_json_process_hint && h.library_export_marker)
     {
         let mut symbols = analysis
@@ -922,6 +1012,7 @@ fn materialize(
                 interface: &r.slots[slot].interface,
                 runtime_image_id: runtime,
                 cases: &r.slots[slot].contract_cases,
+                preflight_cases: Some(preflight_cases),
             },
         )?;
         return Ok((component, provisioning));
@@ -1052,12 +1143,15 @@ pub fn construct_discovered_polyglot_graph(
         "inferred-polyglot-graph",
         "polyglot-graph-model.json",
         |stage, plan| {
-            let (graph, assignments) = crate::inferred_polyglot_graph::bind_graph_for_cases(
-                provider,
-                plan,
-                &interfaces,
-                &r.graph_cases,
-            )?;
+            let (graph, assignments) =
+                crate::construction_timing::measure("graph_binding", || {
+                    crate::inferred_polyglot_graph::bind_graph_for_cases(
+                        provider,
+                        plan,
+                        &interfaces,
+                        &r.graph_cases,
+                    )
+                })?;
             // Reject conflicting/missing oracles before discovery or source acquisition.
             let preflight_cases = r
                 .slots
@@ -1072,7 +1166,10 @@ pub fn construct_discovered_polyglot_graph(
                 })
                 .collect::<Result<Vec<_>, String>>()?;
             let purposes = bound_search_purposes(plan, &assignments, r.slots.len())?;
-            let (pools, diagnostics) = discover(provider, r, Some(&purposes))?;
+            let mut cache = ProtocolCache::default();
+            let (pools, diagnostics) = crate::construction_timing::measure("discovery", || {
+                discover(provider, r, Some(&purposes), &mut cache)
+            })?;
             let root = stage.join("discovery-work");
             fs::create_dir(&root).map_err(|e| e.to_string())?;
             let scratch = Scratch(root);
@@ -1090,38 +1187,48 @@ pub fn construct_discovered_polyglot_graph(
                         break;
                     }
                     provider.construction_scope(&format!("public-process-selection:{i}"));
-                    let candidates = eligible
+                    let singleton = eligible.len() == 1;
+                    let candidates = if singleton {
+                        vec![]
+                    } else {
+                        eligible
             .iter()
             .map(|(j, c)| {
                 json!({"candidate_id":format!("candidate-{j}"),
             "description":c.description,"language":c.language,"repository":c.repository,
-            "entrypoint":c.entrypoint,"protocol_hint":c.inspect_protocol().ok(),
+            "entrypoint":c.entrypoint,"protocol_hint":inspect_protocol(&mut cache, c).ok(),
             "builder":"reviewed JSON process; static markers are advisory, independent contracts mandatory"})
             })
-            .collect::<Vec<_>>();
-                    let chosen = crate::assisted::retry_json::<Choice, _>(
-                        provider,
-                        crate::unified_construction::SELECT_STAGE,
-                        json!({"purpose":r.slots[i].interface.description,"candidates":candidates}),
-                        |c| match c.candidate_id {
-                            None => Ok(None),
-                            Some(id) => eligible
-                                .iter()
-                                .find(|(j, _)| id == format!("candidate-{j}"))
-                                .map(|(j, c)| Some((*j, *c)))
-                                .ok_or("invalid discovered candidate".into()),
-                        },
-                    )?
-                    .ok_or("model declined discovered candidate")?;
-                    let (candidate_index, chosen) = chosen;
+            .collect::<Vec<_>>()
+                    };
+                    let ((candidate_index, chosen), fallback) = crate::construction_timing::measure("candidate_selection", || choose_eligible_candidate(
+                        provider, &r.slots[i].interface.description, &eligible, candidates,
+                    )).map_err(|_| format!("slot {i}: candidate selection failed; attempt={}; eligible={}; recovery_evidence={}",
+                        attempt+1, eligible.len(), json!(recovery_evidence)))?;
+                    if singleton {
+                        recovery_evidence.push(json!({"slot":i,"attempt":attempt+1,
+                            "candidate":chosen,"stage":"advisory_candidate_selection",
+                            "outcome":"deterministic_singleton","eligible_count":1}));
+                    } else if fallback {
+                        recovery_evidence.push(json!({"slot":i,"attempt":attempt+1,
+                            "candidate":chosen,"stage":"advisory_candidate_selection",
+                            "outcome":"deterministic_abstention_recovery","eligible_count":eligible.len()}));
+                    }
                     let attempt_root = scratch.0.join(format!("slot-{i}-attempt-{attempt}"));
                     fs::create_dir(&attempt_root).map_err(|e| e.to_string())?;
-                    let (component, provisioning) = match materialize(
-                        provider,
-                        chosen,
-                        i,
-                        &attempt_root,
-                        r,
+                    let (component, provisioning) = match crate::construction_timing::measure(
+                        "materialization",
+                        || {
+                            materialize(
+                                provider,
+                                chosen,
+                                i,
+                                &attempt_root,
+                                r,
+                                &preflight_cases[i],
+                                &mut cache,
+                            )
+                        },
                     ) {
                         Ok(value) => value,
                         Err(error) => {
@@ -1133,10 +1240,12 @@ pub fn construct_discovered_polyglot_graph(
                     };
                     let mut preflight_component = component.clone();
                     preflight_component.contract_cases = preflight_cases[i].clone();
-                    if composer_integration::preflight_verified_process_component(
-                        &preflight_component,
-                        &attempt_root.join("preflight"),
-                    )
+                    if crate::construction_timing::measure("component_preflight", || {
+                        composer_integration::preflight_verified_process_component(
+                            &preflight_component,
+                            &attempt_root.join("preflight"),
+                        )
+                    })
                     .is_err()
                     {
                         rejected.insert(candidate_index);
@@ -1170,16 +1279,18 @@ pub fn construct_discovered_polyglot_graph(
             let discovery = json!({"selected":selected,"discovered_pools":pools,"exact_source_approvals":r.approved_sources,
         "manual_component_catalog_supplied":false,"automatic_license_clearance":false,
         "manifest_provisioning":dependency_evidence,"candidate_recovery":recovery_evidence,
-        "architecture_bound_before_discovery":true,"discovery_purposes":purposes,"discovery_diagnostics":diagnostics});
-            let proof = crate::inferred_polyglot_graph::stage_bound_graph(
-                stage,
-                &options,
-                &interfaces,
-                &graph,
-                &assignments,
-                Some(&discovery),
-                r.allow_single_runtime,
-            )?;
+        "architecture_bound_before_discovery":true,"discovery_purposes":purposes,"discovery_diagnostics":diagnostics,"protocol_inspection_cache_hits":cache.hits()});
+            let proof = crate::construction_timing::measure("graph_verification", || {
+                crate::inferred_polyglot_graph::stage_bound_graph(
+                    stage,
+                    &options,
+                    &interfaces,
+                    &graph,
+                    &assignments,
+                    Some(&discovery),
+                    r.allow_single_runtime,
+                )
+            })?;
             // The publication bundle must never include acquired source/cache workspaces.
             fs::remove_dir_all(&scratch.0).map_err(|e| e.to_string())?;
             Ok(proof)
@@ -1555,6 +1666,76 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires exact owner-authorized HTML request, reviewed caches, Docker and public Git"]
+    fn live_authorized_html_decoder_preflight() {
+        struct SelectDecode(std::cell::Cell<usize>);
+        impl CompositionModel for SelectDecode {
+            fn complete(&self, _: &str, input: &Value) -> Result<String, String> {
+                let candidates = input["input"]["candidates"]
+                    .as_array()
+                    .ok_or("missing candidates")?;
+                assert!(!input.to_string().contains("expected_output"));
+                let attempt = self.0.get();
+                self.0.set(attempt + 1);
+                let name = if attempt == 0 { "encode" } else { "decode" };
+                let candidate = candidates
+                    .iter()
+                    .find(|c| c["symbol"] == name)
+                    .ok_or("callable missing")?;
+                if attempt > 0 {
+                    assert!(!candidates.iter().any(|c| c["symbol"] == "encode"));
+                }
+                println!("diagnostic callable={}", candidate["symbol"]);
+                Ok(json!({"candidate_id":candidate["candidate_id"]}).to_string())
+            }
+        }
+        let path = std::env::var("COMPOSER_AUTHORIZED_HTML_REQUEST").unwrap();
+        let r: DiscoveredGraphRequest = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let c = ProcessGitCandidate {
+            repository: "https://github.com/PtechAmanja/codecrafter.git".into(),
+            commit: "57b1c094aa77749e8daeaad918c88b6335e96dde".into(),
+            language: "Python".into(),
+            entrypoint: "codecrafter/modules/html_module.py".into(),
+            description: "HTML entity decoding".into(),
+            declared_license: "MIT".into(),
+        };
+        assert!(approved(&c, &r.approved_sources));
+        let root = std::env::temp_dir().join(format!(
+            "composer-authorized-preflight-{}",
+            std::process::id()
+        ));
+        fs::create_dir(&root).unwrap();
+        let _cleanup = Scratch(root.clone());
+        let root = root.canonicalize().unwrap();
+        let selector = SelectDecode(std::cell::Cell::new(0));
+        let node = composer_integration::PolyglotGraphNode {
+            component: 0,
+            depends_on: vec![],
+            fields: vec![],
+        };
+        let expanded = candidate_preflight_cases(&r.slots[0], &node, &r.graph_cases).unwrap();
+        assert_eq!(expanded.len(), 5);
+        let (mut component, _) = materialize(
+            &selector,
+            &c,
+            0,
+            &root,
+            &r,
+            &expanded,
+            &mut ProtocolCache::default(),
+        )
+        .unwrap();
+        component.contract_cases = expanded;
+        let result = composer_integration::preflight_verified_process_component(
+            &component,
+            &root.join("preflight"),
+        );
+        println!("decoder preflight verdict: {result:?}");
+        result.unwrap();
+        assert_eq!(selector.0.get(), 2);
+    }
+
+    #[test]
     #[ignore = "requires live public GitHub metadata and read-only source acquisition"]
     fn live_html_decoder_retrieval_and_static_capsule() {
         let mut counts = DiscoveryRejections::new();
@@ -1822,6 +2003,7 @@ mod tests {
         let (recovered, attempts) = recover_registry_candidates(
             "Parse a base-ten integer string",
             std::slice::from_ref(&original),
+            &[],
             |query| {
                 discover_npm_process_git_with_reviewed_tags(
                     query,
@@ -1847,6 +2029,59 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires retained discovery metadata and live npm/GitHub; read-only"]
+    fn live_registry_recovery_from_retained_reviewed_pool() {
+        #[derive(Deserialize)]
+        struct Fixture {
+            purpose: String,
+            pool: Vec<ProcessGitCandidate>,
+            approvals: Vec<ReviewedSourceApproval>,
+        }
+        let path = std::env::var("COMPOSER_REGISTRY_RECOVERY_FIXTURE").unwrap();
+        let fixture: Fixture = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert!(!fixture.pool.iter().any(|c| approved(c, &fixture.approvals)));
+        let mut counts = DiscoveryRejections::new();
+        let mut hints = Vec::new();
+        let mut queries = vec![];
+        let (recovered, attempts) = recover_registry_candidates(
+            &fixture.purpose,
+            &fixture.pool,
+            &fixture.approvals,
+            |query| {
+                queries.push(query.to_string());
+                discover_npm_process_git_with_reviewed_tags(
+                    query,
+                    3,
+                    &[],
+                    &mut counts,
+                    &|repo, pin| {
+                        fixture.approvals.iter().any(|a| {
+                            a.license_reviewed
+                                && valid_pin(&a.commit)
+                                && a.commit.eq_ignore_ascii_case(pin)
+                                && normalize_repo(&a.repository)
+                                    .ok()
+                                    .zip(normalize_repo(repo).ok())
+                                    .is_some_and(|(a, b)| a == b)
+                        })
+                    },
+                    &mut hints,
+                )
+                .unwrap()
+            },
+        );
+        println!(
+            "queries={queries:?} attempts={attempts} recovered={recovered:?} rejections={counts:?}"
+        );
+        assert!(attempts <= 2);
+        assert!(recovered.iter().any(|c| approved(c, &fixture.approvals)));
+        assert!(recovered.iter().all(|c| fixture.pool.iter().any(|p| {
+            normalize_repo(&p.repository).ok() == normalize_repo(&c.repository).ok()
+                && p.entrypoint == c.entrypoint
+        })));
+    }
+
+    #[test]
     fn registry_recovery_is_bounded_and_retains_exact_repository_identity() {
         let make = |owner: &str, name: &str, pin: &str, description: &str| ProcessGitCandidate {
             repository: format!("https://github.com/{owner}/{name}.git"),
@@ -1863,17 +2098,18 @@ mod tests {
             make("three", "quantity-reader", "d", "Quantity"),
         ];
         let mut queries = Vec::new();
-        let (recovered, attempts) = recover_registry_candidates("Parse quantity", &pool, |q| {
-            queries.push(q.to_string());
-            if q == "parse quantity" {
-                vec![
-                    make("one", "parse-quantity", "e", "npm release"),
-                    make("impostor", "parse-quantity", "f", "same name"),
-                ]
-            } else {
-                vec![make("two", "quantity-parser", "9", "npm release")]
-            }
-        });
+        let (recovered, attempts) =
+            recover_registry_candidates("Parse quantity", &pool, &[], |q| {
+                queries.push(q.to_string());
+                if q == "parse quantity" {
+                    vec![
+                        make("one", "parse-quantity", "e", "npm release"),
+                        make("impostor", "parse-quantity", "f", "same name"),
+                    ]
+                } else {
+                    vec![make("two", "quantity-parser", "9", "npm release")]
+                }
+            });
         assert_eq!(attempts, 2);
         assert_eq!(queries, vec!["parse quantity", "quantity parser"]);
         assert_eq!(
@@ -1885,6 +2121,52 @@ mod tests {
         );
         assert!(recovered.iter().all(|c| !approved(c, &[])));
         assert_eq!(pool.len(), 4);
+    }
+
+    #[test]
+    fn registry_recovery_prioritizes_discovered_repository_with_reviewed_revision() {
+        let make = |name: &str, description: &str, pin: &str| ProcessGitCandidate {
+            repository: format!("https://github.com/example/{name}.git"),
+            commit: pin.repeat(40),
+            language: "JavaScript".into(),
+            entrypoint: "index.js".into(),
+            description: description.into(),
+            declared_license: "MIT".into(),
+        };
+        let pool = vec![
+            make("parse-quantity", "Parse quantity", "a"),
+            make("quantity-parser", "Parse quantity", "b"),
+            make("conversion", "Quantity utility", "c"),
+        ];
+        let release = make("conversion", "Quantity utility", "d");
+        let approvals = vec![
+            ReviewedSourceApproval {
+                repository: release.repository.clone(),
+                commit: release.commit.clone(),
+                license_reviewed: true,
+            },
+            ReviewedSourceApproval {
+                repository: "https://github.com/example/undiscovered.git".into(),
+                commit: "e".repeat(40),
+                license_reviewed: true,
+            },
+        ];
+        let mut queries = vec![];
+        let (recovered, attempts) =
+            recover_registry_candidates("Parse quantity", &pool, &approvals, |q| {
+                queries.push(q.to_string());
+                if q == "conversion" {
+                    vec![release.clone()]
+                } else {
+                    vec![]
+                }
+            });
+        assert_eq!(attempts, 2);
+        assert_eq!(queries[0], "conversion");
+        assert!(!queries.iter().any(|q| q == "undiscovered"));
+        assert_eq!(recovered.len(), 1);
+        assert!(approved(&recovered[0], &approvals));
+        assert!(!approved(&pool[2], &approvals));
     }
 
     #[test]
@@ -2001,6 +2283,71 @@ mod tests {
         ]);
         assert!(bound_search_purposes(&plan, &duplicate, 2).is_err());
         assert!(bound_search_purposes(&plan, &assignments, 3).is_err());
+    }
+
+    #[test]
+    fn abstention_recovery_uses_only_remaining_exact_approved_candidates() {
+        struct Reply(&'static str);
+        impl CompositionModel for Reply {
+            fn complete(&self, _: &str, input: &Value) -> Result<String, String> {
+                assert!(!input.to_string().contains("expected_output"));
+                Ok(self.0.into())
+            }
+        }
+        let make = |name: &str, pin: &str| ProcessGitCandidate {
+            repository: format!("https://github.com/example/{name}.git"),
+            commit: pin.repeat(40),
+            language: "Python".into(),
+            entrypoint: "main.py".into(),
+            description: name.into(),
+            declared_license: "MIT".into(),
+        };
+        let pool = vec![
+            make("used", "a"),
+            make("rejected", "b"),
+            make("unapproved", "c"),
+            make("normalize-label", "d"),
+            make("normalize-label", "e"),
+            make("other", "f"),
+        ];
+        let approvals = [0, 1, 3, 5]
+            .iter()
+            .map(|&i| ReviewedSourceApproval {
+                repository: pool[i].repository.clone(),
+                commit: pool[i].commit.clone(),
+                license_reviewed: true,
+            })
+            .collect::<Vec<_>>();
+        let used = BTreeSet::from([normalize_repo(&pool[0].repository).unwrap()]);
+        let mut rejected = BTreeSet::from([1]);
+        let reply = Reply(r#"{"candidate_id":null}"#);
+        let pick = |rejected: &BTreeSet<usize>, model: &dyn CompositionModel| {
+            let eligible = eligible_candidates(&pool, &approvals, &used, rejected);
+            let choices = eligible
+                .iter()
+                .map(|(i, _)| json!({"candidate_id":format!("candidate-{i}")}))
+                .collect();
+            choose_eligible_candidate(model, "Normalize label", &eligible, choices)
+        };
+        assert!(pick(&rejected, &Reply(r#"{"candidate_id":"candidate-4"}"#)).is_err());
+        let (first, fallback) = pick(&rejected, &reply).unwrap();
+        assert_eq!(first.0, 3);
+        assert!(fallback);
+        rejected.insert(first.0);
+        let (second, fallback) = pick(&rejected, &reply).unwrap();
+        assert_eq!(second.0, 5);
+        assert!(!fallback);
+        struct NoModel;
+        impl CompositionModel for NoModel {
+            fn complete(&self, _: &str, _: &Value) -> Result<String, String> {
+                panic!("singleton must not invoke model")
+            }
+        }
+        let (chosen, fallback) = pick(&rejected, &NoModel).unwrap();
+        assert_eq!(chosen.0, 5);
+        assert!(!fallback);
+        rejected.insert(second.0);
+        assert!(pick(&rejected, &reply).is_err());
     }
 
     #[test]

@@ -139,6 +139,9 @@ pub use inferred_interfaces::{ComponentInterface, InterfaceDraft, infer_componen
 mod interface_batch;
 pub use interface_batch::compose_interface_batch;
 
+mod candidate_choice;
+mod construction_timing;
+mod inspection_cache;
 mod native_construction;
 pub use native_construction::{construct_verified_relational, construct_verified_tuned_relational};
 
