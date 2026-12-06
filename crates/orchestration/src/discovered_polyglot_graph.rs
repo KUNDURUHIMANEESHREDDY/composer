@@ -211,6 +211,59 @@ fn process_search_queries(inferred: &crate::InferredComponentQuery) -> Vec<Strin
     }
     queries
 }
+fn infer_slot_queries(
+    provider: &dyn CompositionModel,
+    slot: &DiscoverySlot,
+    purpose: &str,
+) -> Result<Vec<String>, String> {
+    let mut queries = if let Some(language) = slot.required_language.as_deref() {
+        let language = if language == "Python" {
+            "python"
+        } else {
+            "javascript"
+        };
+        let mut exact =
+            crate::registry_polyglot::infer_graph_registry_names(provider, language, purpose)
+                .unwrap_or_default();
+        // Preserve the existing descriptive discovery route as a fallback.
+        // An architecture inference failure must not discard exact names.
+        if let Ok(inferred) = crate::infer_reviewed_component_query(provider, purpose) {
+            for q in process_search_queries(&inferred) {
+                if !exact
+                    .iter()
+                    .any(|name| name.replace('-', " ").eq_ignore_ascii_case(&q))
+                {
+                    exact.push(q);
+                }
+            }
+        }
+        exact
+    } else {
+        let inferred = crate::infer_reviewed_component_query(provider, purpose)?;
+        process_search_queries(&inferred)
+    };
+    // Predicate phrasing often corresponds to a registry utility name.
+    // Derived only from an explicit requirement, never an oracle value.
+    if let Some((_, predicate)) = purpose.to_ascii_lowercase().rsplit_once(" is ")
+        && (2..=24).contains(&predicate.len())
+        && predicate.bytes().all(|b| b.is_ascii_alphabetic())
+    {
+        let q = format!("is {predicate}");
+        if !queries.iter().any(|s| s.eq_ignore_ascii_case(&q)) {
+            queries.insert(0, q);
+        }
+    }
+    if slot.required_language.is_some() {
+        queries = discovery_query_recovery::recovery_queries_for_slot(
+            purpose,
+            &slot.interface.description,
+            queries,
+        );
+    } else {
+        queries.truncate(7);
+    }
+    Ok(queries)
+}
 fn bound_search_purposes(
     plan: &composer_core::ArchitecturePlan,
     assignments: &std::collections::BTreeMap<String, usize>,
@@ -501,51 +554,7 @@ fn discover(
         let mut query_count = 0usize;
         let mut attempted_queries = Vec::new();
         let mut seen = BTreeSet::new();
-        let mut queries = if let Some(language) = slot.required_language.as_deref() {
-            let language = if language == "Python" {
-                "python"
-            } else {
-                "javascript"
-            };
-            let mut exact =
-                crate::registry_polyglot::infer_graph_registry_names(provider, language, purpose)?;
-            // Preserve the existing descriptive discovery route as a fallback.
-            // An architecture inference failure must not discard exact names.
-            if let Ok(inferred) = crate::infer_reviewed_component_query(provider, purpose) {
-                for q in process_search_queries(&inferred) {
-                    if !exact
-                        .iter()
-                        .any(|name| name.replace('-', " ").eq_ignore_ascii_case(&q))
-                    {
-                        exact.push(q);
-                    }
-                }
-            }
-            exact
-        } else {
-            let inferred = crate::infer_reviewed_component_query(provider, purpose)?;
-            process_search_queries(&inferred)
-        };
-        // Predicate phrasing often corresponds to a registry utility name.
-        // Derived only from an explicit requirement, never an oracle value.
-        if let Some((_, predicate)) = purpose.to_ascii_lowercase().rsplit_once(" is ")
-            && (2..=24).contains(&predicate.len())
-            && predicate.bytes().all(|b| b.is_ascii_alphabetic())
-        {
-            let q = format!("is {predicate}");
-            if !queries.iter().any(|s| s.eq_ignore_ascii_case(&q)) {
-                queries.insert(0, q);
-            }
-        }
-        if slot.required_language.is_some() {
-            queries = discovery_query_recovery::recovery_queries_for_slot(
-                purpose,
-                &slot.interface.description,
-                queries,
-            );
-        } else {
-            queries.truncate(7);
-        }
+        let mut queries = infer_slot_queries(provider, slot, purpose)?;
         // Reserve one of the existing eight recovery attempts for a different
         // search ordering, rather than repeatedly probing broad exact names.
         let description_query = if slot.required_language.as_deref() == Some("Python")
@@ -1517,6 +1526,34 @@ mod tests {
         }
         assert_eq!(completed + failures.len(), 3);
         assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    #[test]
+    fn rejected_registry_hints_preserve_grounded_search_budget() {
+        struct InvalidHints;
+        impl CompositionModel for InvalidHints {
+            fn complete(&self, system: &str, _: &Value) -> Result<String, String> {
+                if system == crate::registry_polyglot::GRAPH_PACKAGE_SYSTEM {
+                    return Ok(
+                        r#"{"package_candidates":["https://example.invalid/untrusted"]}"#.into(),
+                    );
+                }
+                Err("model unavailable for descriptive inference".into())
+            }
+        }
+        let slot: DiscoverySlot = serde_json::from_value(json!({
+            "interface":{"description":"Trim leading and trailing whitespace",
+                "input":[{"name":"text","kind":"text","description":"input text"}],
+                "output":[{"name":"trimmed","kind":"text","description":"trimmed text"}]},
+            "required_language":"JavaScript",
+            "contract_cases":[{"input":{"text":" a "},"expected_output":{"trimmed":"a"}}]
+        }))
+        .unwrap();
+        let queries =
+            infer_slot_queries(&InvalidHints, &slot, &slot.interface.description).unwrap();
+        assert!(!queries.is_empty() && queries.len() <= 8);
+        assert!(queries.iter().any(|q| q.contains("whitespace")));
+        assert!(queries.iter().all(|q| !q.contains("example.invalid")));
     }
 
     // Exercise the actual four-node binding route with independently frozen

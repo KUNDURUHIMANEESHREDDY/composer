@@ -208,7 +208,7 @@ fn bind_graph(
                 vec![]
             } else {
                 provider.construction_scope(&format!("polyglot-mapping:{id}"));
-                let context = json!({"subsystem":id,"purpose":n.purpose,
+                let context = json!({"requirement":plan.requirement,"subsystem":id,"purpose":n.purpose,
                     "predecessors":n.depends_on,"source_origins":origins,
                     "target_interface":interfaces[picked].description});
                 let mapping = crate::semantic_inference::infer_semantic_projection_with_context(
@@ -513,6 +513,46 @@ mod tests {
         assert_eq!(graph[1].fields[0].field, "v");
         assert_eq!(graph[1].fields[0].target, "amount");
     }
+    #[test]
+    fn graph_mapping_receives_original_dataflow_requirement_without_oracle_values() {
+        const REQUIREMENT: &str = "Produce item quantity. The consumer depends on the producer and consumes its quantity result.";
+        struct ContextPicker;
+        impl CompositionModel for ContextPicker {
+            fn complete(&self, system: &str, input: &Value) -> Result<String, String> {
+                if system == crate::semantic_inference::SYSTEM {
+                    assert!(!input.to_string().contains("987654321"));
+                    if input["input"]["product_context"]["requirement"] != REQUIREMENT {
+                        return Ok(r#"{"candidate_id":null}"#.into());
+                    }
+                }
+                Picker.complete(system, input)
+            }
+        }
+        let node = |id: &str, depends_on: Vec<String>| composer_core::SubsystemPlan {
+            id: id.into(),
+            title: id.into(),
+            purpose: "Handle item quantity".into(),
+            depends_on,
+            risk: composer_core::DecisionRisk::High,
+        };
+        let plan = composer_core::compile_inferred_architecture(
+            REQUIREMENT,
+            &[
+                node("inferred-produce", vec![]),
+                node("inferred-consume", vec!["inferred-produce".into()]),
+            ],
+        )
+        .unwrap();
+        let cases = [composer_integration::PolyglotPipelineCase {
+            input: json!({"0":{"x":1}}),
+            expected_output: json!({"0":{"v":987654321},"1":{"total":987654321}}),
+        }];
+        let (graph, _) =
+            bind_graph_for_cases(&ContextPicker, &plan, &interfaces(), &cases).unwrap();
+        assert_eq!(graph[1].fields[0].field, "v");
+        assert_eq!(graph[1].fields[0].target, "amount");
+    }
+
     #[test]
     fn reviewed_external_inputs_constrain_root_selection() {
         struct LastPicker;
