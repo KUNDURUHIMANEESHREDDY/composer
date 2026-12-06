@@ -139,7 +139,8 @@ pub use structured_native_abi::{
 };
 
 pub use git_discovery::{
-    PublicUnaryApi, inspect_public_unary_apis, inspect_unary_source, valid_python_entry,
+    PublicUnaryApi, inspect_public_unary_apis, inspect_unary_source, valid_javascript_entry,
+    valid_python_entry,
 };
 pub use git_discovery::{RegistryRepositoryHint, registry_repository_hints};
 

@@ -359,6 +359,38 @@ fn variable_kind(node: Node<'_>, source: &[u8]) -> SymbolKind {
     }
 }
 
+// A single literal CommonJS require is a conservative static dependency
+// edge, not evidence that the call will execute or that its module is trusted.
+fn literal_commonjs_require(node: Node<'_>, source: &[u8]) -> Option<String> {
+    if node.kind() != "call_expression"
+        || node
+            .child_by_field_name("function")
+            .filter(|n| n.kind() == "identifier")
+            .and_then(|n| source_text(n, source))
+            != Some("require")
+    {
+        return None;
+    }
+    let args = node.child_by_field_name("arguments")?;
+    let mut cursor = args.walk();
+    let children = args
+        .named_children(&mut cursor)
+        .filter(|n| n.kind() != "comment")
+        .collect::<Vec<_>>();
+    if children.len() != 1 || children[0].kind() != "string" {
+        return None;
+    }
+    let value = unquote(source_text(children[0], source)?);
+    if value.is_empty()
+        || value.len() > 512
+        || value.contains('\\')
+        || value.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some(value)
+}
+
 fn is_import_node(node: Node<'_>, language: SourceLanguage, source: &[u8]) -> bool {
     match language {
         SourceLanguage::Rust => {
@@ -372,6 +404,7 @@ fn is_import_node(node: Node<'_>, language: SourceLanguage, source: &[u8]) -> bo
         }
         SourceLanguage::JavaScript | SourceLanguage::TypeScript | SourceLanguage::Tsx => {
             node.kind() == "import_statement"
+                || literal_commonjs_require(node, source).is_some()
                 || (node.kind() == "export_statement"
                     && node.child_by_field_name("source").is_some())
         }
@@ -501,10 +534,14 @@ fn import_targets(node: Node<'_>, language: SourceLanguage, source: &[u8]) -> Ve
             }
         }
         SourceLanguage::JavaScript | SourceLanguage::TypeScript | SourceLanguage::Tsx => {
-            find_string_literal(node, source)
-                .into_iter()
-                .map(|value| unquote(&value))
-                .collect()
+            if node.kind() == "call_expression" {
+                literal_commonjs_require(node, source).into_iter().collect()
+            } else {
+                find_string_literal(node, source)
+                    .into_iter()
+                    .map(|value| unquote(&value))
+                    .collect()
+            }
         }
         SourceLanguage::C | SourceLanguage::Cpp => node
             .child_by_field_name("path")

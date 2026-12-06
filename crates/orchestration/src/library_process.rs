@@ -242,7 +242,7 @@ fn render(
         (if language == SourceLanguage::Python {
             composer_integration::valid_python_entry(entry)
         } else {
-            parts.len() == 1
+            parts.len() == 1 || composer_integration::valid_javascript_entry(entry)
         }) && parts.iter().all(|s| ident(s))
     });
     if !valid_path
@@ -961,6 +961,124 @@ mod tests {
             serde_json::to_string(&proof).unwrap()
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires immutable local Node Docker image"]
+    fn live_nested_js_scalar_capsule() {
+        use composer_intelligence::{CapsuleOptions, analyze_repository, create_feature_capsule};
+        struct Select;
+        impl CompositionModel for Select {
+            fn complete(&self, _: &str, input: &serde_json::Value) -> Result<String, String> {
+                assert!(!input.to_string().contains("expected_output"));
+                Ok(json!({"candidate_id":"call-0"}).to_string())
+            }
+        }
+        let image = std::env::var("COMPOSER_NODE_IMAGE_ID").unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "composer-nested-js-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let source = root.join("source");
+        fs::create_dir_all(source.join("src")).unwrap();
+        fs::write(source.join("LICENSE"), "MIT License\\n").unwrap();
+        fs::write(
+            source.join("package.json"),
+            r#"{"name":"nested-fixture","version":"1.0.0","dependencies":{}}"#,
+        )
+        .unwrap();
+        fs::write(source.join("src/count.js"),r#"const {tokens}=require("./tokens.js"); module.exports=function count(text){return tokens(text).length;};"#).unwrap();
+        fs::write(source.join("src/tokens.js"),r#"exports.tokens=function tokens(text){return text.trim().split(/\s+/).filter(Boolean);};"#).unwrap();
+        let graph = analyze_repository(&source).unwrap();
+        let seed = graph
+            .symbols
+            .iter()
+            .find(|s| s.file_path == Path::new("src/count.js") && s.name == "count")
+            .or_else(|| {
+                graph
+                    .symbols
+                    .iter()
+                    .find(|s| s.file_path == Path::new("src/count.js"))
+            })
+            .expect("analyzed nested entry");
+        let capsule = root.join("capsule");
+        create_feature_capsule(
+            &graph,
+            &CapsuleOptions {
+                capability_id: "nested-js".into(),
+                description: "Count whitespace tokens".into(),
+                seed_symbol_ids: vec![seed.id.clone()],
+                output_dir: capsule.clone(),
+            },
+        )
+        .unwrap();
+        let verified = verify_capsule(&capsule).unwrap();
+        assert!(
+            verified
+                .manifest
+                .included_source_files
+                .contains(&Path::new("src/tokens.js").to_path_buf())
+        );
+        let interface:ReviewedProcessInterface=serde_json::from_value(json!({"description":"Count whitespace separated tokens","input":[{"name":"text","kind":"text","description":"text"}],"output":[{"name":"count","kind":"integer","description":"token count"}]})).unwrap();
+        let cases = [
+            ("Tea & Coffee", 3),
+            ("A-B Box", 2),
+            ("", 0),
+            ("  a\t b\n c  ", 3),
+            ("\u{00e9}  beans", 2),
+            ("&", 1),
+        ]
+        .into_iter()
+        .map(|(text, count)| PolyglotContractCase {
+            input: json!({"text":text}),
+            expected_output: json!({"count":count}),
+        })
+        .collect::<Vec<_>>();
+        let cache = root.join("cache");
+        fs::create_dir(&cache).unwrap();
+        let proof = composer_integration::provision_verified_manifest(
+            &capsule,
+            &root.join("provision"),
+            "npm",
+            &cache,
+            &image,
+        )
+        .unwrap();
+        assert_eq!(proof["manifest_requirements"], json!({}));
+        let component = prepare_library_process(
+            &Select,
+            LibraryProcessRequest {
+                original: &capsule,
+                derived: &root.join("derived"),
+                entry: Path::new("src/count.js"),
+                language: SourceLanguage::JavaScript,
+                symbols: &["default".into()],
+                interface: &interface,
+                runtime_image_id: &image,
+                cases: &cases,
+                preflight_cases: None,
+            },
+        )
+        .unwrap();
+        composer_integration::preflight_verified_process_component(
+            &component,
+            &root.join("preflight"),
+        )
+        .unwrap();
+        let mut wrong = component.clone();
+        wrong.contract_cases[0].expected_output = json!({"count":2});
+        assert!(matches!(
+            composer_integration::preflight_verified_process_component(&wrong, &root.join("wrong")),
+            Err(composer_integration::PolyglotError::OutputMismatch { .. })
+        ));
+        println!(
+            "NESTED_JS_FIXTURE={} six actual positive contracts and one wrong-oracle refusal",
+            root.display()
+        );
     }
 
     #[test]

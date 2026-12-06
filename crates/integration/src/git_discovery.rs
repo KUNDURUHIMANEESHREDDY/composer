@@ -487,7 +487,134 @@ fn valid_process_entry(language: &str, entry: &str) -> bool {
         return valid_python_entry(entry);
     }
     process_entrypoints(language).is_ok_and(|names| names.contains(&entry))
+        || (language == "JavaScript" && entry.contains('/') && valid_javascript_entry(entry))
 }
+
+// Only ordinary source paths supported by the repository inventory and scalar
+// bridge. Generated trees, non-runtime code and Windows device names stay out.
+pub fn valid_javascript_entry(entry: &str) -> bool {
+    let Some(stem) = entry.strip_suffix(".js") else {
+        return false;
+    };
+    let parts = stem.split('/').collect::<Vec<_>>();
+    if !(1..=5).contains(&parts.len()) || (parts.len() > 1 && !matches!(parts[0], "src" | "lib")) {
+        return false;
+    }
+    parts.iter().all(|part| {
+        let lower = part.to_ascii_lowercase();
+        let device = matches!(lower.as_str(), "con" | "prn" | "aux" | "nul")
+            || (lower.len() == 4
+                && (lower.starts_with("com") || lower.starts_with("lpt"))
+                && matches!(lower.as_bytes()[3], b'1'..=b'9'));
+        python_module_name(part)
+            && !device
+            && !matches!(
+                lower.as_str(),
+                "test"
+                    | "tests"
+                    | "testing"
+                    | "example"
+                    | "examples"
+                    | "demo"
+                    | "demos"
+                    | "docs"
+                    | "benchmarks"
+                    | "scripts"
+                    | "dist"
+                    | "build"
+                    | "coverage"
+                    | "node_modules"
+                    | "vendor"
+                    | "target"
+                    | "out"
+            )
+            && !lower.starts_with("test_")
+            && !lower.ends_with("_test")
+    })
+}
+
+fn nested_javascript_paths(
+    truncated: bool,
+    entries: &[TreeEntry],
+    query: &str,
+    counts: &mut DiscoveryRejections,
+) -> Vec<String> {
+    if truncated || entries.len() > 256 {
+        reject(
+            counts,
+            if truncated {
+                "tree_truncated"
+            } else {
+                "tree_entry_limit"
+            },
+        );
+        return vec![];
+    }
+    let mut seen = BTreeSet::new();
+    let mut ranked = Vec::new();
+    let terms = query
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| s.len() >= 3)
+        .map(str::to_ascii_lowercase)
+        .collect::<BTreeSet<_>>();
+    for (path, kind, mode, size) in entries {
+        if !path.contains('/') || !valid_javascript_entry(path) {
+            continue;
+        }
+        if !seen.insert(path.to_ascii_lowercase()) {
+            reject(counts, "ambiguous_tree_path");
+            return vec![];
+        }
+        if kind != "blob" || mode != "100644" || *size == 0 || *size > 131072 {
+            reject(counts, "nonregular_or_oversized_js_source");
+            continue;
+        }
+        let lower = path.to_ascii_lowercase();
+        let relevance = terms
+            .iter()
+            .filter(|term| {
+                lower
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .any(|word| word == term.as_str())
+            })
+            .count();
+        ranked.push((std::cmp::Reverse(relevance), path.clone()));
+    }
+    ranked.sort();
+    if ranked.len() > 8 {
+        counts.insert("js_probe_budget", ranked.len() - 8);
+    }
+    ranked.into_iter().take(8).map(|(_, path)| path).collect()
+}
+
+fn javascript_tree_paths(
+    base: &str,
+    pin: &str,
+    query: &str,
+    counts: &mut DiscoveryRejections,
+) -> Result<Vec<String>, VerifiedRustError> {
+    #[derive(Deserialize)]
+    struct Inventory {
+        truncated: bool,
+        entries: Vec<TreeEntry>,
+    }
+    let raw = gh(&[
+        "api",
+        "--hostname",
+        "github.com",
+        &format!("{base}/git/trees/{pin}?recursive=1"),
+        "--jq",
+        "{truncated:.truncated,entries:(.tree[:257]|map([.path,.type,.mode,(.size//0)]))}",
+    ])?;
+    let inventory: Inventory = serde_json::from_str(&raw)?;
+    Ok(nested_javascript_paths(
+        inventory.truncated,
+        &inventory.entries,
+        query,
+        counts,
+    ))
+}
+
 #[path = "python_discovery_paths.rs"]
 mod python_discovery_paths;
 pub use python_discovery_paths::valid_python_entry;
@@ -738,7 +865,7 @@ fn discover_public_process_git_ordered(
             let paths = if language == "Python" {
                 python_tree_paths(&base, pin, query, None, counts)?
             } else {
-                names
+                let conventional = names
                     .iter()
                     .filter(|name| {
                         entries.iter().any(|e| {
@@ -749,7 +876,16 @@ fn discover_public_process_git_ordered(
                         })
                     })
                     .map(|name| (*name).to_owned())
-                    .collect()
+                    .collect::<Vec<_>>();
+                if conventional.is_empty()
+                    && entries
+                        .iter()
+                        .any(|e| e.kind == "dir" && matches!(e.name.as_str(), "src" | "lib"))
+                {
+                    javascript_tree_paths(&base, pin, query, counts)?
+                } else {
+                    conventional
+                }
             };
             if paths.is_empty() {
                 reject(counts, "no_candidate_path");
@@ -766,7 +902,7 @@ fn discover_public_process_git_ordered(
                 };
                 // In Python, do not spend the result budget on a file with
                 // no callable/protocol marker. This is only advisory.
-                if language != "Python"
+                if (language != "Python" && !candidate.entrypoint.contains('/'))
                     || candidate.inspect_protocol().is_ok_and(|h| {
                         h.direct_json_process_hint
                             || (h.library_export_marker && !h.stdin_marker && !h.stdout_marker)
@@ -1285,6 +1421,83 @@ mod npm_discovery_tests {
                 && c.commit == "8aaf74859a8d7546c12d6d3ede226781d17ac195"
                 && c.entrypoint == "src/wordcount.js"),
             "nested scalar callable absent from native discovery"
+        );
+    }
+
+    #[test]
+    fn nested_javascript_source_paths_reject_unsafe_and_generated_entries() {
+        assert!(valid_process_entry("JavaScript", "src/parsing/count.js"));
+        assert!(valid_process_entry("JavaScript", "lib/normalize.js"));
+        assert!(valid_process_entry("JavaScript", "index.js"));
+        for path in [
+            "src/../index.js",
+            "src//count.js",
+            "/src/count.js",
+            "src\\count.js",
+            "src/%2e%2e/count.js",
+            "src/count.js?ref=x",
+            "src/CON.js",
+            "src/NUL/count.js",
+            "src/tests/count.js",
+            "src/test_count.js",
+            "src/count.test.js",
+            "src/examples/count.js",
+            "src/dist/count.js",
+            "dist/index.js",
+            "node_modules/index.js",
+            "src/a/b/c/d/count.js",
+            "src/.hidden/count.js",
+        ] {
+            assert!(!valid_process_entry("JavaScript", path), "{path}");
+        }
+    }
+
+    #[test]
+    fn nested_javascript_inventory_requires_bounded_regular_unambiguous_sources() {
+        let file = |p: &str| (p.to_owned(), "blob".into(), "100644".into(), 24);
+        let entries = vec![
+            file("src/other.js"),
+            file("src/count.js"),
+            file("src/tests/count.js"),
+            file("dist/count.js"),
+            ("src/link.js".into(), "blob".into(), "120000".into(), 24),
+            (
+                "src/large.js".into(),
+                "blob".into(),
+                "100644".into(),
+                131073,
+            ),
+        ];
+        let mut counts = DiscoveryRejections::new();
+        assert_eq!(
+            nested_javascript_paths(false, &entries, "count words", &mut counts),
+            vec!["src/count.js", "src/other.js"]
+        );
+        assert!(nested_javascript_paths(true, &entries, "count", &mut counts).is_empty());
+        assert!(
+            nested_javascript_paths(
+                false,
+                &vec![file("src/count.js"); 257],
+                "count",
+                &mut counts
+            )
+            .is_empty()
+        );
+        assert!(
+            nested_javascript_paths(
+                false,
+                &[file("src/count.js"), file("src/Count.js")],
+                "count",
+                &mut counts
+            )
+            .is_empty()
+        );
+        let many = (0..12)
+            .map(|i| file(&format!("src/mod{i}.js")))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            nested_javascript_paths(false, &many, "count", &mut counts).len(),
+            8
         );
     }
 

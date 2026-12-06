@@ -964,6 +964,7 @@ fn materialize(
             composer_integration::valid_python_entry(&c.entrypoint)
         } else {
             entry.components().count() == 1
+                || composer_integration::valid_javascript_entry(&c.entrypoint)
         };
     if !valid_entry || SourceLanguage::from_path(&entry) != Some(language) {
         return Err("invalid process entrypoint".into());
