@@ -49,7 +49,8 @@ pub fn recommend_feature_seeds(
     description: &str,
     limit: usize,
 ) -> Vec<FeatureCandidate> {
-    let terms = capability_terms(capability_id, description);
+    let (positive, excluded) = capability_scope(description);
+    let terms = capability_terms(capability_id, &positive);
     if terms.is_empty() || limit == 0 {
         return Vec::new();
     }
@@ -57,6 +58,7 @@ pub fn recommend_feature_seeds(
     let candidates = graph
         .symbols
         .iter()
+        .filter(|symbol| !excluded_source_path(symbol, &excluded))
         .filter_map(|symbol| score_symbol(symbol, &terms))
         .filter(|candidate| candidate.score > 0)
         .collect::<Vec<_>>();
@@ -350,6 +352,42 @@ impl Symbol {
             SymbolKind::Macro => "macro",
         }
     }
+}
+
+fn capability_scope(description: &str) -> (String, Vec<Vec<String>>) {
+    // Only interpret explicit, sentence-level exclusion lists. Do not guess
+    // at the meaning of arbitrary negation embedded in a capability.
+    let mut positive = Vec::new();
+    let mut excluded = Vec::new();
+    for clause in description.split(['.', ';', '!', '?']) {
+        let clause = clause.trim();
+        let lower = clause.to_ascii_lowercase();
+        if let Some(scopes) = lower.strip_prefix("exclude ") {
+            for scope in scopes.replace(" and ", ",").split(',') {
+                let words = split_identifier_words(scope);
+                if !words.is_empty() {
+                    excluded.push(words);
+                }
+            }
+        } else {
+            positive.push(clause);
+        }
+    }
+    (positive.join(" "), excluded)
+}
+
+fn excluded_source_path(symbol: &Symbol, excluded: &[Vec<String>]) -> bool {
+    if excluded.is_empty() {
+        return false;
+    }
+    let path = split_identifier_words(&symbol.file_path.to_string_lossy())
+        .into_iter()
+        .map(|word| word.to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    excluded.iter().any(|scope| {
+        path.windows(scope.len())
+            .any(|part| part == scope.as_slice())
+    })
 }
 
 fn capability_terms(capability_id: &str, description: &str) -> Vec<String> {
