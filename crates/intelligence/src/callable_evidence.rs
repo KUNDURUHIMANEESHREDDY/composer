@@ -203,9 +203,103 @@ pub fn inspect_js_unary_callables(source: &str) -> Vec<JsUnaryCallable> {
     result
 }
 
+/// Identify a direct, top-level CommonJS default export of a uniquely
+/// declared function. This is export identity evidence, not arity, type,
+/// purity, security, or behavior evidence. Independent contracts still apply.
+pub fn inspect_js_commonjs_default_binding(source: &str) -> Option<String> {
+    if source.len() > 128 * 1024 {
+        return None;
+    }
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&crate::SourceLanguage::JavaScript.grammar())
+        .ok()?;
+    let tree = parser.parse(source, None)?;
+    let root = tree.root_node();
+    if root.has_error() {
+        return None;
+    }
+    let mut cursor = root.walk();
+    let top = root.named_children(&mut cursor).collect::<Vec<_>>();
+    if top.len() > 512 {
+        return None;
+    }
+    let mut binding = None;
+    for node in &top {
+        if node.kind() != "expression_statement" {
+            continue;
+        }
+        let Some(assign) = node
+            .named_child(0)
+            .filter(|n| n.kind() == "assignment_expression")
+        else {
+            continue;
+        };
+        let left = assign
+            .child_by_field_name("left")?
+            .utf8_text(source.as_bytes())
+            .ok()?;
+        if left != "module.exports" {
+            continue;
+        }
+        if binding.is_some() {
+            return None;
+        }
+        let right = assign.child_by_field_name("right")?;
+        if right.kind() != "identifier" {
+            return None;
+        }
+        let name = right.utf8_text(source.as_bytes()).ok()?;
+        if name.is_empty()
+            || name.len() > 64
+            || !name.as_bytes()[0].is_ascii_alphabetic()
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            || matches!(name, "constructor" | "prototype" | "main")
+        {
+            return None;
+        }
+        binding = Some(name);
+    }
+    let name = binding?;
+    let count = top
+        .iter()
+        .filter(|n| {
+            n.kind() == "function_declaration"
+                && n.child_by_field_name("name")
+                    .and_then(|x| x.utf8_text(source.as_bytes()).ok())
+                    == Some(name)
+        })
+        .count();
+    (count == 1).then(|| name.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn direct_commonjs_default_binding_is_not_an_arity_claim() {
+        assert_eq!(
+            inspect_js_commonjs_default_binding(
+                "module.exports = normalize; function normalize(text, start, end) { return text; }"
+            ),
+            Some("normalize".into())
+        );
+        for source in [
+            "// module.exports = normalize;\nfunction normalize(text) { return text; }",
+            "module.exports = f; module.exports = g; function f(x) { return x; } function g(x) { return x; }",
+            "module.exports = missing; function other(x) { return x; }",
+            "module.exports = f; function f(x) { return x; } function f(x) { return x; }",
+            "module.exports = f; function f( {",
+            "function setup() { module.exports = f; } function f(x) { return x; }",
+        ] {
+            assert_eq!(
+                inspect_js_commonjs_default_binding(source),
+                None,
+                "{source}"
+            );
+        }
+    }
+
     #[test]
     fn observes_exported_unary_functions_not_comments_or_private_helpers() {
         let src = r#"

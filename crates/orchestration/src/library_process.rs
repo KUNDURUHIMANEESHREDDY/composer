@@ -414,6 +414,23 @@ pub(crate) fn prepare_library_process(
     {
         names.insert("default".into());
     }
+    if language == SourceLanguage::JavaScript {
+        let verified = verify_capsule(original).map_err(|e| e.to_string())?;
+        let file = verified
+            .manifest
+            .files
+            .iter()
+            .find(|f| f.file_kind == "source" && f.source_path.as_deref() == Some(Path::new(entry)))
+            .ok_or("missing verified callable source")?;
+        let source = fs::read_to_string(verified.root.join(&file.capsule_path))
+            .map_err(|e| e.to_string())?;
+        if let Some(declared) = composer_intelligence::inspect_js_commonjs_default_binding(&source)
+        {
+            if names.remove(&declared) {
+                names.insert("default".into());
+            }
+        }
+    }
     if names.iter().any(|name| name.contains('.')) {
         let verified = verify_capsule(original).map_err(|e| e.to_string())?;
         let file = verified
@@ -961,6 +978,101 @@ mod tests {
             serde_json::to_string(&proof).unwrap()
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires exact reviewed source and cache, immutable local Node image, explicit owner diagnostic authorization"]
+    fn live_reviewed_default_export_with_dependency() {
+        use composer_intelligence::{
+            CapsuleOptions, SymbolKind, analyze_repository, create_feature_capsule,
+        };
+        struct Select;
+        impl CompositionModel for Select {
+            fn complete(&self, _: &str, input: &serde_json::Value) -> Result<String, String> {
+                let choices = input["input"]["candidates"].as_array().unwrap();
+                assert!(!input.to_string().contains("expected_output"));
+                println!("DIAGNOSTIC_CHOICES {}", json!(choices));
+                let choice = choices
+                    .iter()
+                    .find(|c| c["symbol"] == "default")
+                    .or_else(|| choices.iter().find(|c| c["symbol"] == "trimmest"))
+                    .unwrap();
+                Ok(json!({"candidate_id":choice["candidate_id"]}).to_string())
+            }
+        }
+        let root = std::path::PathBuf::from(std::env::var("COMPOSER_TRIM_DIAGNOSTIC").unwrap());
+        let image = std::env::var("COMPOSER_NODE_IMAGE_ID").unwrap();
+        let source = root.join("source");
+        let graph = analyze_repository(&source).unwrap();
+        let entry = Path::new("index.js");
+        let syms = graph
+            .symbols
+            .iter()
+            .filter(|s| {
+                s.file_path == entry
+                    && s.parent_symbol_id.is_none()
+                    && s.kind == SymbolKind::Function
+            })
+            .collect::<Vec<_>>();
+        assert!(!syms.is_empty());
+        let capsule = root.join("capsule");
+        create_feature_capsule(
+            &graph,
+            &CapsuleOptions {
+                capability_id: "trim-diagnostic".into(),
+                description: "Trim surrounding whitespace".into(),
+                seed_symbol_ids: syms.iter().map(|s| s.id.clone()).collect(),
+                output_dir: capsule.clone(),
+            },
+        )
+        .unwrap();
+        let proof = composer_integration::provision_verified_manifest(
+            &capsule,
+            &root.join("provision"),
+            "npm",
+            &root.join("cache"),
+            &image,
+        )
+        .unwrap();
+        println!("DIAGNOSTIC_RUNTIME {}", proof["runtime_image_id"]);
+        assert_eq!(
+            proof["manifest_requirements"],
+            json!({"is-whitespace-code-point":"1.0.1"})
+        );
+        let fixture: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join("fixture.json")).unwrap()).unwrap();
+        let interface: ReviewedProcessInterface =
+            serde_json::from_value(fixture["slots"][1]["interface"].clone()).unwrap();
+        let cases: Vec<PolyglotContractCase> =
+            serde_json::from_value(fixture["slots"][1]["contract_cases"].clone()).unwrap();
+        assert_eq!(cases.len(), 6);
+        let component = prepare_library_process(
+            &Select,
+            LibraryProcessRequest {
+                original: &capsule,
+                derived: &root.join("derived"),
+                entry,
+                language: SourceLanguage::JavaScript,
+                symbols: &syms.iter().map(|s| s.name.clone()).collect::<Vec<_>>(),
+                interface: &interface,
+                runtime_image_id: proof["runtime_image_id"].as_str().unwrap(),
+                cases: &cases,
+                preflight_cases: None,
+            },
+        )
+        .unwrap();
+        composer_integration::preflight_verified_process_component(
+            &component,
+            &root.join("preflight"),
+        )
+        .unwrap();
+        let mut wrong = component.clone();
+        wrong.contract_cases[0].expected_output = json!({"trimmed":"wrong oracle"});
+        assert!(matches!(
+            composer_integration::preflight_verified_process_component(&wrong, &root.join("wrong")),
+            Err(composer_integration::PolyglotError::OutputMismatch { .. })
+        ));
+        println!("TRIM_DIAGNOSTIC six positive contracts and one wrong-oracle refusal");
     }
 
     #[test]
