@@ -1056,10 +1056,9 @@ pub(crate) fn fully_declared_dependency_graph(requirement: &str, intent: &Intent
     !names.is_empty()
         && names.iter().map(String::as_str).collect::<BTreeSet<_>>() == actual
         && clauses.len() > 1
-        && clauses
-            .iter()
-            .skip(1)
-            .all(|c| explicit_dependency_edges(c, intent).is_ok_and(|e| e.len() == 1))
+        && clauses.iter().skip(1).all(|c| {
+            !c.contains(',') && explicit_dependency_edges(c, intent).is_ok_and(|e| e.len() == 1)
+        })
 }
 
 #[derive(Deserialize)]
@@ -1068,6 +1067,21 @@ struct NamedCapabilityDraft {
     description: String,
     search_queries: Vec<String>,
     depends_on: Vec<String>,
+}
+
+fn declared_inventory(names: &[String]) -> IntentProposal {
+    IntentProposal {
+        capabilities: names
+            .iter()
+            .map(|id| IntentCapability {
+                id: id.clone(),
+                description: "Declared subsystem".into(),
+                search_queries: vec!["subsystem".into()],
+                depends_on: vec![],
+            })
+            .collect(),
+        glue: "Explicit dependencies".into(),
+    }
 }
 
 fn infer_named_capabilities(
@@ -1084,18 +1098,7 @@ fn infer_named_capabilities(
     }
     // Extract only the conservative explicit clauses from the original
     // requirement, never from the independent acceptance oracle.
-    let mut fixed = IntentProposal {
-        capabilities: names
-            .iter()
-            .map(|id| IntentCapability {
-                id: id.clone(),
-                description: "Declared subsystem".into(),
-                search_queries: vec!["subsystem".into()],
-                depends_on: vec![],
-            })
-            .collect(),
-        glue: "Explicit dependencies".into(),
-    };
+    let mut fixed = declared_inventory(names);
     let edges = explicit_dependency_edges(requirement, &fixed)?;
     for c in &mut fixed.capabilities {
         c.depends_on = edges
@@ -1108,16 +1111,7 @@ fn infer_named_capabilities(
     // A named inventory followed exclusively by individually recognizable
     // dependency declarations is a complete declarative graph. Never infer
     // additional edges in this grammar. Mixed natural-language prose remains open.
-    let clauses = requirement
-        .split(['.', ';', '\n'])
-        .filter(|s| !s.trim().is_empty())
-        .collect::<Vec<_>>();
-    let declared = named_capability_list(requirement) == names
-        && clauses.len() > 1
-        && clauses
-            .iter()
-            .skip(1)
-            .all(|clause| explicit_dependency_edges(clause, &fixed).is_ok_and(|e| e.len() == 1));
+    let declared = fully_declared_dependency_graph(requirement, &fixed);
     let mut working = fixed.clone();
     let mut capabilities = Vec::new();
     for name in names {
@@ -1229,7 +1223,17 @@ pub(crate) fn infer_intent_architecture(
         Ok((plan, intent, waves))
     };
     let names = named_capability_list(requirement);
-    if !names.is_empty() {
+    // A first-clause list is a lower bound, not a complete inventory, if
+    // additional prose introduces new product responsibilities. Freeze it
+    // only for a standalone list or a fully declared dependency graph.
+    let standalone = requirement
+        .split(['.', ';', '\n'])
+        .filter(|clause| !clause.trim().is_empty())
+        .count()
+        == 1;
+    if !names.is_empty()
+        && (standalone || fully_declared_dependency_graph(requirement, &declared_inventory(&names)))
+    {
         return compile(infer_named_capabilities(model, requirement, &names)?);
     }
     match retry_json::<IntentProposal, _>(
@@ -2615,6 +2619,39 @@ mod tests {
         plan.validate().unwrap();
         let explicit = "Build a system with a catalog, a scheduler, a registry, a report, a monitor, a parser, a planner, a dashboard, and an archive.";
         assert_eq!(named_capability_list(explicit).len(), 9);
+    }
+
+    #[test]
+    fn partial_named_inventory_does_not_drop_later_product_requirements() {
+        struct Model;
+        impl CompositionModel for Model {
+            fn complete(&self, system: &str, input: &Value) -> Result<String, String> {
+                if system == NAMED_CAPABILITY {
+                    return Ok(json!({"description":"Named subsystem","search_queries":["library"],"depends_on":[]}).to_string());
+                }
+                assert_eq!(system, INTENT);
+                assert!(
+                    input["input"]["requirement"]
+                        .as_str()
+                        .unwrap()
+                        .contains("audit export")
+                );
+                Ok(json!({"capabilities":[
+                    {"id":"asset-catalog","description":"Index assets","search_queries":["asset catalog"],"depends_on":[]},
+                    {"id":"checkout-service","description":"Checkout assets","search_queries":["checkout"],"depends_on":["asset-catalog"]},
+                    {"id":"audit-export","description":"Export audit records","search_queries":["audit export"],"depends_on":["checkout-service"]}
+                ],"glue":"Connect the catalog, checkout and audit export"}).to_string())
+            }
+        }
+        let req = "Build an equipment application with an asset catalog and a checkout service. Also provide an audit export. The audit export depends on the checkout service.";
+        let (_, intent, _) = infer_intent_architecture(&Model, req).unwrap();
+        assert_eq!(intent.capabilities.len(), 3);
+        assert!(
+            intent
+                .capabilities
+                .iter()
+                .any(|c| c.id == "audit-export" && c.depends_on == ["checkout-service"])
+        );
     }
 
     #[test]
