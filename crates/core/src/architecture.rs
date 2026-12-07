@@ -1149,6 +1149,7 @@ pub fn compile_architecture(requirement: &str) -> Result<ArchitecturePlan, Archi
     let requirement = requirement.trim();
     validate_requirement(requirement)?;
 
+    reject_exact_scope_conflicts(requirement)?;
     let archetypes = infer_archetypes(requirement);
     let blueprints = collect_blueprints(&archetypes);
     let subsystems = blueprints
@@ -1776,30 +1777,305 @@ fn valid_id(value: &str) -> bool {
     true
 }
 
-fn infer_archetypes(requirement: &str) -> Vec<ApplicationArchetype> {
-    let normalized = requirement.to_ascii_lowercase();
-    let tokens = normalized
-        .split(|character: char| !character.is_ascii_alphanumeric())
-        .filter(|token| !token.is_empty())
-        .collect::<HashSet<_>>();
-    let has = |terms: &[&str]| {
-        terms.iter().any(|term| {
-            if !term.contains([' ', '-']) && term.len() <= 4 {
-                tokens.contains(term)
-            } else {
-                normalized.contains(term)
-            }
-        })
-    };
+// Scope is deliberately conservative: only explicit, local English exclusions
+// are removed. A positive occurrence in another clause remains evidence.
+fn scope_tokens(text: &str) -> Vec<&str> {
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect()
+}
 
-    let browser = has(&[
-        "browser",
-        "webview",
-        "web view",
-        "tab",
-        "navigation",
-        "browse the web",
-    ]);
+fn scope_phrase_at(words: &[&str], index: usize, phrase: &str) -> bool {
+    let phrase = scope_tokens(phrase);
+    words.get(index..index + phrase.len()).is_some_and(|slice| {
+        slice
+            .iter()
+            .zip(phrase)
+            .all(|(word, expected)| *word == expected || word.strip_suffix('s') == Some(expected))
+    })
+}
+
+fn scope_is_deferred(words: &[&str], end: usize) -> bool {
+    let suffixes = [
+        "are out of scope",
+        "is out of scope",
+        "out of scope",
+        "are excluded",
+        "is excluded",
+        "excluded",
+        "maybe later",
+        "may be added later",
+        "can be added later",
+        "later",
+        "are deferred",
+        "is deferred",
+        "deferred",
+        "are not required",
+        "is not required",
+        "not required",
+        "aren t required",
+        "isn t required",
+        "are not needed",
+        "is not needed",
+        "not needed",
+        "aren t needed",
+        "isn t needed",
+    ];
+    let mut coordinated = false;
+    for j in end..=words.len().min(end + 12) {
+        if suffixes.iter().any(|p| scope_phrase_at(words, j, p)) {
+            return true;
+        }
+        let Some(word) = words.get(j) else { break };
+        if matches!(*word, "and" | "or") {
+            coordinated = true;
+        } else if !matches!(
+            *word,
+            "support"
+                | "processing"
+                | "integration"
+                | "infrastructure"
+                | "feature"
+                | "features"
+                | "functionality"
+                | "system"
+                | "systems"
+                | "app"
+                | "apps"
+                | "application"
+                | "applications"
+                | "runtime"
+                | "service"
+                | "services"
+                | "capability"
+                | "capabilities"
+        ) && !(coordinated
+            && matches!(
+                *word,
+                "a" | "an"
+                    | "the"
+                    | "native"
+                    | "online"
+                    | "offline"
+                    | "desktop"
+                    | "mobile"
+                    | "android"
+                    | "ios"
+                    | "web"
+                    | "browser"
+                    | "payments"
+                    | "payment"
+                    | "billing"
+                    | "checkout"
+                    | "login"
+                    | "authentication"
+                    | "auth"
+                    | "account"
+                    | "backend"
+                    | "frontend"
+                    | "website"
+                    | "dashboard"
+                    | "agent"
+                    | "analytics"
+                    | "realtime"
+            ))
+        {
+            break;
+        }
+    }
+    false
+}
+
+// Only exact, unqualified, contradictory standalone directives are refused.
+// This does not attempt to resolve scoped exceptions or arbitrary revisions.
+fn reject_exact_scope_conflicts(requirement: &str) -> Result<(), ArchitectureError> {
+    let normalized = requirement.to_ascii_lowercase();
+    let mut included = BTreeSet::new();
+    let mut excluded = BTreeSet::new();
+    for clause in normalized.split(['.', ';', '!', '?', '\n']) {
+        let words = scope_tokens(clause);
+        for (prefixes, set) in [
+            (
+                &[
+                    "include",
+                    "add",
+                    "require",
+                    "enable",
+                    "implement",
+                    "provide",
+                    "build",
+                ][..],
+                &mut included,
+            ),
+            (
+                &[
+                    "no",
+                    "exclude",
+                    "omit",
+                    "do not include",
+                    "do not add",
+                    "do not implement",
+                    "do not enable",
+                    "do not build",
+                ][..],
+                &mut excluded,
+            ),
+        ] {
+            for prefix in prefixes {
+                if scope_phrase_at(&words, 0, prefix) {
+                    let remaining = &words[scope_tokens(prefix).len()..];
+                    if !remaining.is_empty()
+                        && remaining.len() <= 8
+                        && !remaining.iter().any(|w| {
+                            matches!(
+                                *w,
+                                "for"
+                                    | "when"
+                                    | "if"
+                                    | "unless"
+                                    | "except"
+                                    | "but"
+                                    | "later"
+                                    | "now"
+                            )
+                        })
+                    {
+                        set.insert(remaining.join(" "));
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    if let Some(conflict) = included.intersection(&excluded).next() {
+        return Err(ArchitectureError::InvalidPlan(format!(
+            "conflicting explicit scope directives for {conflict}; clarify inclusion or exclusion"
+        )));
+    }
+    Ok(())
+}
+
+fn explicit_scope_mentions(requirement: &str, terms: &[&str], platform: bool) -> bool {
+    let normalized = requirement.to_ascii_lowercase();
+    for clause in normalized.split(['.', ';', '!', '?', '\n']) {
+        let words = scope_tokens(clause);
+        let mut excluded = false;
+        for (i, word) in words.iter().enumerate() {
+            if matches!(*word, "but" | "however" | "instead") {
+                excluded = false;
+                continue;
+            }
+            if matches!(
+                *word,
+                "no" | "without"
+                    | "exclude"
+                    | "excluding"
+                    | "omit"
+                    | "omitting"
+                    | "skip"
+                    | "except"
+            ) || (*word == "not" && words.get(i + 1) != Some(&"only"))
+            {
+                excluded = true;
+                continue;
+            }
+            if excluded
+                && matches!(
+                    *word,
+                    "include" | "add" | "require" | "provide" | "build" | "implement" | "enable"
+                )
+                && i > 0
+                && !matches!(
+                    words[i - 1],
+                    "not"
+                        | "no"
+                        | "without"
+                        | "exclude"
+                        | "excluding"
+                        | "omit"
+                        | "skip"
+                        | "except"
+                        | "to"
+                        | "do"
+                )
+            {
+                excluded = false;
+            }
+            if excluded {
+                continue;
+            }
+            for term in terms {
+                if !scope_phrase_at(&words, i, term) {
+                    continue;
+                }
+                let end = i + scope_tokens(term).len();
+                if scope_is_deferred(&words, end) {
+                    continue;
+                }
+                // Platform adjectives before a web app/browser/website describe
+                // its audience, not a request for a native app or browser engine.
+                if platform {
+                    let audience = [
+                        "web app",
+                        "web application",
+                        "website",
+                        "web browser",
+                        "browser",
+                    ];
+                    let is_audience = matches!(*term, "desktop" | "mobile")
+                        && (end..words.len().min(end + 4)).any(|j| {
+                            audience.iter().any(|p| scope_phrase_at(&words, j, p))
+                                && words[end..j].iter().all(|w| {
+                                    matches!(
+                                        *w,
+                                        "and"
+                                            | "or"
+                                            | "mobile"
+                                            | "desktop"
+                                            | "responsive"
+                                            | "web"
+                                            | "friendly"
+                                    )
+                                })
+                        });
+                    let browser_audience = *term == "browser"
+                        && ((i > 0 && matches!(words[i - 1], "desktop" | "mobile"))
+                            || (i > 0 && words[i - 1] == "in")
+                            || (i > 0 && words[i - 1] == "on")
+                            || (i > 0 && words[i - 1] == "for")
+                            || words
+                                .get(end)
+                                .is_some_and(|w| matches!(*w, "based" | "compatible")));
+                    let platform_after_web = matches!(*term, "desktop" | "mobile")
+                        && (0..i).any(|j| {
+                            ["website", "web app", "web application"]
+                                .iter()
+                                .any(|p| scope_phrase_at(&words, j, p))
+                        })
+                        && ((i > 0 && matches!(words[i - 1], "on" | "for" | "across" | "in"))
+                            || (i >= 3
+                                && matches!(words[i - 1], "and" | "or")
+                                && matches!(words[i - 2], "desktop" | "mobile")
+                                && matches!(words[i - 3], "on" | "for" | "across" | "in")))
+                        && !words
+                            .get(end)
+                            .is_some_and(|w| matches!(*w, "app" | "application" | "runtime"));
+                    if is_audience || browser_audience || platform_after_web {
+                        continue;
+                    }
+                }
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn infer_archetypes(requirement: &str) -> Vec<ApplicationArchetype> {
+    let has = |terms: &[&str]| explicit_scope_mentions(requirement, terms, false);
+    let platform = |terms: &[&str]| explicit_scope_mentions(requirement, terms, true);
+
+    let browser = platform(&["browser", "webview", "web view", "browse the web"]);
     let agent = has(&[
         "autonomous",
         "agent",
@@ -1809,7 +2085,7 @@ fn infer_archetypes(requirement: &str) -> Vec<ApplicationArchetype> {
         "tool use",
     ]);
     let desktop = browser
-        || has(&[
+        || platform(&[
             "desktop",
             "windows app",
             "macos app",
@@ -1830,13 +2106,22 @@ fn infer_archetypes(requirement: &str) -> Vec<ApplicationArchetype> {
         "frontend",
         "website",
         "web app",
+        "web application",
         "dashboard",
+        "web interface",
         "user interface",
         "ui",
     ]);
-    let mobile = has(&["mobile", "android", "ios", "iphone", "phone app"]);
+    let mobile = platform(&["mobile", "android", "ios", "iphone", "phone app"]);
     let authentication = has(&[
-        "auth", "login", "sign in", "signin", "account", "identity", "session",
+        "auth",
+        "authentication",
+        "login",
+        "sign in",
+        "signin",
+        "account",
+        "identity",
+        "session",
     ]);
     let payments = has(&[
         "payment",
@@ -2616,5 +2901,213 @@ mod tests {
                 .iter()
                 .any(|decision| decision.id == "payment-acceptance-acceptance")
         );
+    }
+}
+
+#[cfg(test)]
+mod scope_regression_tests {
+    use super::*;
+
+    #[test]
+    fn exact_unqualified_contradictions_require_clarification() {
+        for requirement in [
+            "Build a booking website. Include online payments. No online payments.",
+            "Build a dashboard. No login. Add login.",
+        ] {
+            let error = compile_architecture(requirement).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("conflicting explicit scope directives")
+            );
+        }
+        assert!(
+            compile_architecture("Build a website. Include login. No login for guests.").is_ok()
+        );
+    }
+
+    #[test]
+    fn application_scope_regression() {
+        use ApplicationArchetype::*;
+        let cases: &[(&str, &[ApplicationArchetype], &[ApplicationArchetype])] = &[
+            (
+                "Build a desktop and mobile web application where visitors browse upcoming events with client-supplied descriptions and images, reserve available seats without overbooking, and receive booking confirmation emails. Persist reservations across restarts. No online payments or native mobile app. Budget INR 25000.",
+                &[WebFrontend],
+                &[DesktopApplication, MobileApplication, Payments, Browser],
+            ),
+            (
+                "Build a responsive website for desktop and mobile browsers with a backend for clinic appointments. Payments are out of scope.",
+                &[WebFrontend, WebService],
+                &[DesktopApplication, MobileApplication, Browser, Payments],
+            ),
+            (
+                "Build a web service and dashboard for inventory, without login or online payments.",
+                &[WebService, WebFrontend],
+                &[Authentication, Payments],
+            ),
+            (
+                "Build a native Android mobile app with login and payments.",
+                &[MobileApplication, Authentication, Payments],
+                &[DesktopApplication],
+            ),
+            (
+                "Build a desktop application with a web interface and offline billing.",
+                &[DesktopApplication, WebFrontend, Payments],
+                &[MobileApplication],
+            ),
+            (
+                "Build a website without payments, but include login and realtime analytics dashboard.",
+                &[WebFrontend, Authentication, Realtime, DataIntensive],
+                &[Payments],
+            ),
+            (
+                "Build a web service with authentication. Do not include payments or a native mobile app.",
+                &[WebService, Authentication],
+                &[Payments, MobileApplication, DesktopApplication],
+            ),
+            (
+                "Build a browser with an autonomous agent.",
+                &[Browser, DesktopApplication, AutonomousAgent],
+                &[MobileApplication, Payments],
+            ),
+            (
+                "Build a website with login. No login required for public event browsing.",
+                &[WebFrontend, Authentication],
+                &[Browser],
+            ),
+            (
+                "Build a website with real-time event updates and an API service. Payments maybe later.",
+                &[WebFrontend, WebService, Realtime],
+                &[Payments],
+            ),
+            (
+                "Build a web application for mobile browsers. No native app.",
+                &[WebFrontend],
+                &[Browser, MobileApplication, DesktopApplication],
+            ),
+            (
+                "Build an iOS app and a website, with payments handled by the backend.",
+                &[MobileApplication, WebFrontend, Payments, WebService],
+                &[DesktopApplication],
+            ),
+            (
+                "Build a web browser with tab navigation and an autonomous agent.",
+                &[Browser, DesktopApplication, AutonomousAgent],
+                &[MobileApplication],
+            ),
+            (
+                "Build a native app with offline storage.",
+                &[DesktopApplication],
+                &[MobileApplication, Payments],
+            ),
+            (
+                "Build a responsive website that works on desktop and mobile. Payments may be added later.",
+                &[WebFrontend],
+                &[DesktopApplication, MobileApplication, Browser, Payments],
+            ),
+            (
+                "Build a mobile-friendly website with a backend. No login or payments.",
+                &[WebFrontend, WebService],
+                &[
+                    MobileApplication,
+                    DesktopApplication,
+                    Authentication,
+                    Payments,
+                ],
+            ),
+            (
+                "Build not only a website but also a native desktop app with payments.",
+                &[WebFrontend, DesktopApplication, Payments],
+                &[MobileApplication],
+            ),
+            (
+                "Build an event booking website. Payments and native mobile apps are out of scope.",
+                &[WebFrontend],
+                &[Payments, MobileApplication, DesktopApplication],
+            ),
+            (
+                "Build a booking website without online payments, include login and an API service.",
+                &[WebFrontend, Authentication, WebService],
+                &[Payments],
+            ),
+            (
+                "Build a website; login isn't required.",
+                &[WebFrontend],
+                &[Authentication],
+            ),
+            (
+                "Build a dashboard. Do not build a native desktop application or mobile app. Provide a backend and login.",
+                &[WebFrontend, WebService, Authentication],
+                &[DesktopApplication, MobileApplication],
+            ),
+            (
+                "Build a website with customer login. No login for guests.",
+                &[WebFrontend, Authentication],
+                &[Payments],
+            ),
+            (
+                "Build a website with payments deferred until phase two.",
+                &[WebFrontend],
+                &[Payments],
+            ),
+            (
+                "Build a web app with a backend, not a native app, and require login.",
+                &[WebFrontend, WebService, Authentication],
+                &[DesktopApplication],
+            ),
+            (
+                "Build a desktop app with no payment processing, and add a web dashboard.",
+                &[DesktopApplication, WebFrontend],
+                &[Payments],
+            ),
+            (
+                "Build a web application; payments are not required; do include realtime updates and login.",
+                &[WebFrontend, Authentication, Realtime],
+                &[Payments],
+            ),
+            (
+                "Build a browser-based website for event reservations with login.",
+                &[WebFrontend, Authentication],
+                &[Browser, DesktopApplication],
+            ),
+            (
+                "Build a website with navigation tabs and a login.",
+                &[WebFrontend, Authentication],
+                &[Browser, DesktopApplication],
+            ),
+            (
+                "Build a web browser with navigation tabs and an autonomous agent; no payment service.",
+                &[Browser, DesktopApplication, AutonomousAgent],
+                &[Payments],
+            ),
+            (
+                "Build a website with administrator login and no login required for visitors.",
+                &[WebFrontend, Authentication],
+                &[Payments],
+            ),
+            (
+                "Build a mobile app and a desktop app with offline storage; payment support is deferred.",
+                &[MobileApplication, DesktopApplication],
+                &[Payments],
+            ),
+        ];
+        let mut failures = vec![];
+        for (brief, required, forbidden) in cases {
+            let plan = compile_architecture(brief).expect("valid architecture");
+            plan.validate().expect("valid plan graph");
+            assert_eq!(plan.requirement, *brief);
+            assert!(plan.decisions.iter().any(|d| d.id == "security-acceptance"));
+            for item in *required {
+                if !plan.inferred_archetypes.contains(item) {
+                    failures.push(format!("missing {item:?}: {brief}"));
+                }
+            }
+            for item in *forbidden {
+                if plan.inferred_archetypes.contains(item) {
+                    failures.push(format!("unexpected {item:?}: {brief}"));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }
