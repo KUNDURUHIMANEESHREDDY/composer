@@ -727,6 +727,38 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires public GitHub HTTPS; deliberately fails pinned fetch, no source execution"]
+    fn live_failed_pinned_fetch_leaves_no_scoped_workspace() {
+        // Run alone in a dedicated process with a private temp root supplied
+        // by the harness. The clone succeeds, then the impossible pin fails.
+        let root = std::env::temp_dir();
+        assert!(root.join("composer-cleanup-test-marker").is_file());
+        let inventory = || {
+            fs::read_dir(&root)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let before = inventory();
+        let result = acquire_scoped_revision(
+            "https://github.com/NitroBrain/gcd-calculator.git",
+            "0000000000000000000000000000000000000000",
+        );
+        assert!(
+            matches!(
+                &result,
+                Err(RepositoryError::GitMetadataFailed {
+                    command: "fetch pinned commit",
+                    ..
+                })
+            ),
+            "expected pinned fetch failure after clone: {result:?}"
+        );
+        assert_eq!(inventory(), before, "failed fetch leaked a workspace");
+        println!("FAILED_PINNED_FETCH_CLEANUP_VERIFIED");
+    }
+
+    #[test]
     fn hardened_git_command_blocks_inherited_host_execution_settings() {
         use std::ffi::OsStr;
         let command = hardened_git_command();

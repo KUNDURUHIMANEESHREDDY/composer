@@ -1546,6 +1546,89 @@ pub fn construct_discovered_polyglot_graph(
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "requires public HTTPS; static analysis and extraction only"]
+    fn live_scoped_capsules_survive_source_cleanup() {
+        let scratch =
+            std::env::temp_dir().join(format!("composer-capsule-cleanup-{}", std::process::id()));
+        fs::create_dir(&scratch).unwrap();
+        let _guard = Scratch(scratch.clone());
+        for (index, (repository, pin, tree, entry, symbol, count)) in [
+            (
+                "https://github.com/NitroBrain/gcd-calculator.git",
+                "892bcc0189c97f77c231faae8b6401d76864f1b9",
+                "45e87d592f6b5fffee64d62042b67aa8ef423047",
+                "src/gcd_calculator/gcd.py",
+                "gcd",
+                4,
+            ),
+            (
+                "https://github.com/trekhleb/javascript-algorithms.git",
+                "85293e3e2b88f4d2ce330d956b139cf628aa1e82",
+                "3e70a82e1655c0c2ef1659bde094f94cc55eaf4f",
+                "src/algorithms/math/is-power-of-two/isPowerOfTwo.js",
+                "isPowerOfTwo",
+                3,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let acquired = acquire_scoped_revision(repository, pin).unwrap();
+            let checkout = acquired.checkout_path.clone();
+            assert_eq!(acquired.commit_sha, pin);
+            assert_eq!(acquired.tree_sha, tree);
+            assert!(!acquired.inventory_truncated);
+            let graph = analyze_repository(&checkout).unwrap();
+            let seeds = graph
+                .symbols
+                .iter()
+                .filter(|s| s.file_path == Path::new(entry) && s.name == symbol)
+                .map(|s| s.id.clone())
+                .collect::<Vec<_>>();
+            assert_eq!(seeds.len(), 1);
+            let capsule = scratch.join(format!("capsule-{index}"));
+            create_feature_capsule(
+                &graph,
+                &CapsuleOptions {
+                    capability_id: format!("cleanup-control-{index}"),
+                    description: "Static capsule lifetime control".into(),
+                    seed_symbol_ids: seeds,
+                    output_dir: capsule.clone(),
+                },
+            )
+            .unwrap();
+            let before = verify_capsule(&capsule).unwrap();
+            assert_eq!(before.manifest.source_commit_sha.as_deref(), Some(pin));
+            assert_eq!(before.manifest.source_tree_sha.as_deref(), Some(tree));
+            assert_eq!(
+                before.manifest.source_repository_url.as_deref(),
+                Some(repository)
+            );
+            assert_eq!(before.manifest.files.len(), count);
+            let expected = before
+                .manifest
+                .files
+                .iter()
+                .map(|f| {
+                    let source = f.source_path.as_ref().unwrap();
+                    let bytes = fs::read(checkout.join(source)).unwrap();
+                    assert_eq!(bytes, fs::read(capsule.join(&f.capsule_path)).unwrap());
+                    (f.capsule_path.clone(), bytes)
+                })
+                .collect::<Vec<_>>();
+            acquired.close().unwrap();
+            assert!(!checkout.parent().unwrap().exists());
+            let after = verify_capsule(&capsule).unwrap();
+            assert_eq!(after.manifest.source_commit_sha.as_deref(), Some(pin));
+            assert_eq!(after.manifest.source_tree_sha.as_deref(), Some(tree));
+            for (path, bytes) in expected {
+                assert_eq!(fs::read(capsule.join(path)).unwrap(), bytes);
+            }
+            println!("CAPSULE_AFTER_CLEANUP {index} {pin} {tree} {count}");
+        }
+    }
+
     /// Exercise the real construction planning seam on unchanged acceptance
     /// fixtures without acquiring, installing or executing any upstream code.
     #[test]
