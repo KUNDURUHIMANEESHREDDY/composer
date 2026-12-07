@@ -8,7 +8,7 @@
     "orchestration": "Use the recovered description query for JavaScript slots, reserve one of the existing eight discovery attempts for it, and skip npm/generic searches for that attempt. Python behavior is unchanged.",
     "files_sha256": {
       "crates/integration/src/git_discovery.rs": "ad009f3c8b872cb1b5bc7cd12ad74a84ce36451e25cec9d988b7448075b1809a",
-      "crates/integration/src/lib.rs": "9ee91dc7cfb0b1358c5fe4aad2e3d1688c01aca36caccf00be6eddf569a4117",
+      "crates/integration/src/lib.rs": "9ee91dc7cfb0b1358c5fe4aad2e3d1688c01aca36caccf00be6eddff569a4117",
       "crates/orchestration/src/discovered_polyglot_graph.rs": "6c807a4539710377b0dceaf434220be5d1e243983062b2aa3ddebf454eedfb39",
       "crates/orchestration/src/discovery_query_recovery.rs": "a85c90166c7df02ae180167c09204cb905038903d630c797892fe271f9257393"
     }
