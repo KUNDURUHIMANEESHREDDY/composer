@@ -125,6 +125,19 @@ pub(crate) fn description_recovery_query(
         .filter(|w| !w.is_empty())
         .map(str::to_ascii_lowercase)
         .collect::<Vec<_>>();
+    // An operation on a text subject may be advertised as a string utility.
+    // Use the literal operation and grammatical head immediately before
+    // the input relation; do not use repository names or approval pins.
+    if words.len() >= 4
+        && matches!(words[words.len() - 2].as_str(), "in" | "from" | "of")
+        && matches!(words[words.len() - 1].as_str(), "text" | "string")
+    {
+        let operation = &words[0];
+        let subject = &words[words.len() - 3];
+        if role(operation) && role(subject) && operation != subject {
+            return Some(format!("{operation} {subject} string"));
+        }
+    }
     let boundary = words
         .iter()
         .position(|w| matches!(w.as_str(), "to" | "into"))?;
@@ -181,6 +194,71 @@ mod tests {
         let unrelated =
             recovery_queries_for_slot("Decode references", "Decode JSON references", vec![]);
         assert!(!unrelated.iter().any(|q| q.contains("html")));
+    }
+
+    #[test]
+    fn scalar_description_recovery_uses_operation_subject_and_string_vocabulary() {
+        for (description, expected) in [
+            (
+                "Count whitespace separated words in text",
+                "count words string",
+            ),
+            (
+                "Count newline separated lines in text",
+                "count lines string",
+            ),
+            ("Reverse characters in text", "reverse characters string"),
+        ] {
+            assert_eq!(
+                description_recovery_query(description, "value", "result").as_deref(),
+                Some(expected)
+            );
+        }
+        assert_eq!(
+            description_recovery_query("Count items in a database", "value", "result"),
+            None
+        );
+    }
+
+    #[test]
+    #[ignore = "requires live public GitHub metadata and pinned source inspection"]
+    fn live_compact_description_discovery_recovers_sources() {
+        for (description, expected_repo, expected_path) in [
+            (
+                "Count whitespace separated words in text",
+                "tenheadedlion/eleventy-plugin-wordcount-extended",
+                "src/wordcount.js",
+            ),
+            (
+                "Count newline separated lines in text",
+                "jamestalmage/num-lines",
+                "index.js",
+            ),
+            ("Remove accents in text", "tyxla/remove-accents", "index.js"),
+        ] {
+            let query = description_recovery_query(description, "value", "result").unwrap();
+            let mut counts = composer_integration::DiscoveryRejections::new();
+            let report = composer_integration::discover_compact_javascript_description_git(
+                &query,
+                &[],
+                &mut counts,
+            )
+            .unwrap();
+            println!(
+                "query={query}, candidates={:?}, rejections={counts:?}",
+                report.candidates
+            );
+            assert!(
+                report.candidates.iter().any(|c| c
+                    .repository
+                    .eq_ignore_ascii_case(&format!("https://github.com/{expected_repo}.git"))
+                    && c.entrypoint == expected_path
+                    && c.inspect_protocol()
+                        .is_ok_and(|h| h.direct_json_process_hint
+                            || (h.library_export_marker && !h.stdin_marker && !h.stdout_marker))),
+                "source not recovered: {expected_repo}"
+            );
+        }
     }
 
     #[test]

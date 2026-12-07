@@ -690,7 +690,7 @@ pub fn discover_public_process_git_with_rejections(
     excluded: &[String],
     counts: &mut DiscoveryRejections,
 ) -> Result<ProcessGitDiscovery, VerifiedRustError> {
-    discover_public_process_git_ordered(query, language, limit, excluded, counts, false)
+    discover_public_process_git_ordered(query, language, limit, excluded, counts, false, false)
 }
 
 /// One alternative metadata ordering; caller supplies ordinary validated terms,
@@ -702,7 +702,7 @@ pub fn discover_recent_python_description_git(
     counts: &mut DiscoveryRejections,
 ) -> Result<ProcessGitDiscovery, VerifiedRustError> {
     let mut report =
-        discover_public_process_git_ordered(query, "Python", limit, excluded, counts, true)?;
+        discover_public_process_git_ordered(query, "Python", limit, excluded, counts, true, false)?;
     // Resolve at most one registry probe per discovered repository. Never
     // substitute a package from another owner with the same project name.
     let mut releases = std::collections::BTreeMap::<String, Vec<ProcessGitCandidate>>::new();
@@ -737,6 +737,16 @@ pub fn discover_recent_python_description_git(
     Ok(report)
 }
 
+/// A bounded additional retrieval slice, not an admission rule. Existing
+/// general searches still cover other sizes and allowed licenses.
+pub fn discover_compact_javascript_description_git(
+    query: &str,
+    excluded: &[String],
+    counts: &mut DiscoveryRejections,
+) -> Result<ProcessGitDiscovery, VerifiedRustError> {
+    discover_public_process_git_ordered(query, "JavaScript", 8, excluded, counts, false, true)
+}
+
 fn discover_public_process_git_ordered(
     query: &str,
     language: &str,
@@ -744,21 +754,25 @@ fn discover_public_process_git_ordered(
     excluded: &[String],
     counts: &mut DiscoveryRejections,
     recent_description: bool,
+    compact_description: bool,
 ) -> Result<ProcessGitDiscovery, VerifiedRustError> {
     let names = process_entrypoints(language)?;
-    if !valid_query(query) || !(1..=5).contains(&limit) {
+    let max_limit = if compact_description { 8 } else { 5 };
+    if !valid_query(query) || !(1..=max_limit).contains(&limit) {
         return Err(VerifiedRustError::Unsafe(
             "invalid process search query or limit".into(),
         ));
     }
     let search = format!(
-        "{} language:{} is:public size:<=1024{}",
+        "{} language:{} is:public {}",
         query.trim(),
         language,
-        if recent_description {
-            " in:description"
+        if compact_description {
+            "size:<=256 in:description license:mit"
+        } else if recent_description {
+            "size:<=1024 in:description"
         } else {
-            ""
+            "size:<=1024"
         }
     );
     let query_arg = format!("q={search}");

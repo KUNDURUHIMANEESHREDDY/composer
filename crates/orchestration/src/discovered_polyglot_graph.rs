@@ -583,8 +583,10 @@ fn discover(
         })?;
         // Reserve one of the existing eight recovery attempts for a different
         // search ordering, rather than repeatedly probing broad exact names.
-        let description_query = if slot.required_language.as_deref() == Some("Python")
-            && slot.interface.input.len() == 1
+        let description_query = if matches!(
+            slot.required_language.as_deref(),
+            Some("Python" | "JavaScript")
+        ) && slot.interface.input.len() == 1
             && slot.interface.output.len() == 1
         {
             discovery_query_recovery::description_recovery_query(
@@ -632,7 +634,7 @@ fn discover(
                     Err(_) => errors += 1,
                 }
             }
-            if accepts("JavaScript") {
+            if accepts("JavaScript") && !description_search {
                 match discover_npm_process_git_with_reviewed_tags(
                     &query,
                     3,
@@ -669,7 +671,13 @@ fn discover(
                 if !accepts(lang) {
                     continue;
                 }
-                let report = if description_search {
+                let report = if description_search && lang == "JavaScript" {
+                    composer_integration::discover_compact_javascript_description_git(
+                        &query,
+                        &r.excluded_owners,
+                        &mut github_counts,
+                    )
+                } else if description_search {
                     composer_integration::discover_recent_python_description_git(
                         &query,
                         3,
@@ -2175,6 +2183,175 @@ mod tests {
         assert!(
             found,
             "expected independently identified public candidate in live retrieval; no source execution"
+        );
+    }
+
+    /// Exercise the production discovery seam (no construction) against fresh
+    /// JavaScript requirements. The model supplies no hints, so retrieval must
+    /// come from the requirement-grounded recovery query. Live metadata only;
+    /// no source execution and no approval is inferred from discovery.
+    #[test]
+    #[ignore = "requires live public GitHub metadata; search rankings can change"]
+    fn live_native_discovery_recovers_fresh_javascript_sources_and_admission_is_exact() {
+        struct GroundedOnly;
+        impl CompositionModel for GroundedOnly {
+            fn complete(&self, _: &str, _: &Value) -> Result<String, String> {
+                Err("model hints unavailable; requirement-grounded recovery only".into())
+            }
+        }
+        let cases = [
+            (
+                "Count whitespace separated words in text",
+                "value",
+                "count",
+                "count words string",
+                "tenheadedlion/eleventy-plugin-wordcount-extended",
+                "src/wordcount.js",
+            ),
+            (
+                "Count newline separated lines in text",
+                "value",
+                "count",
+                "count lines string",
+                "jamestalmage/num-lines",
+                "index.js",
+            ),
+            (
+                "Remove accents in text",
+                "value",
+                "result",
+                "remove accents string",
+                "tyxla/remove-accents",
+                "index.js",
+            ),
+        ];
+        let root = std::env::temp_dir().join(format!(
+            "composer-native-discovery-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let slots = cases
+            .iter()
+            .map(|(description, input, output, ..)| {
+                serde_json::from_value::<DiscoverySlot>(json!({
+                    "interface":{
+                        "description":description,
+                        "input":[{"name":input,"kind":"text","description":*description}],
+                        "output":[{"name":output,"kind":"text","description":format!("Result of: {description}")}]
+                    },
+                    "required_language":"JavaScript",
+                    "contract_cases":[]
+                }))
+                .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let request = DiscoveredGraphRequest {
+            requirement: "Build a JavaScript text analysis application".into(),
+            slots,
+            graph_cases: vec![],
+            target_root: root.join("target"),
+            output_root: root.join("output"),
+            python_image_id: String::new(),
+            node_image_id: String::new(),
+            approved_sources: vec![],
+            excluded_owners: vec![],
+            allow_single_runtime: true,
+            manifest_provisioning: None,
+        };
+        let started = std::time::Instant::now();
+        let report = discover_graph_component_candidates(&GroundedOnly, &request).unwrap();
+        let slots = report["slots"].as_array().unwrap();
+        assert_eq!(slots.len(), cases.len());
+        for (i, (description, _, _, expected_query, expected_repo, expected_path)) in
+            cases.iter().enumerate()
+        {
+            let attempted = report["discovery_diagnostics"][i]["attempted_queries"]
+                .as_array()
+                .unwrap();
+            assert!(
+                attempted
+                    .iter()
+                    .any(|q| q["query"] == *expected_query && q["description_search"] == true),
+                "slot {i} did not use the grounded description search: {attempted:?}"
+            );
+            let candidates = slots[i]["candidates"].as_array().unwrap();
+            let found = candidates
+                .iter()
+                .find(|c| {
+                    c["repository"].as_str().is_some_and(|r| {
+                        r.eq_ignore_ascii_case(&format!("https://github.com/{expected_repo}.git"))
+                    }) && c["entrypoint"] == *expected_path
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "slot {i} ({description}) did not recover {expected_repo}/{expected_path}: {candidates:?}"
+                    )
+                });
+            let commit = found["commit"].as_str().unwrap();
+            assert!(valid_pin(commit), "slot {i}: invalid pin {commit}");
+            let preflight = slots[i]["protocol_preflight"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| {
+                    p["repository"] == found["repository"] && p["entrypoint"] == found["entrypoint"]
+                })
+                .expect("missing protocol preflight for recovered source");
+            let hint = &preflight["hint"];
+            assert!(
+                hint["direct_json_process_hint"] == true
+                    || (hint["library_export_marker"] == true
+                        && hint["stdin_marker"] == false
+                        && hint["stdout_marker"] == false),
+                "slot {i}: recovered source lacks a callable process contract: {hint}"
+            );
+            // Admission remains exact: discovery never grants review by itself.
+            let candidate = ProcessGitCandidate {
+                repository: found["repository"].as_str().unwrap().into(),
+                commit: commit.into(),
+                language: "JavaScript".into(),
+                entrypoint: found["entrypoint"].as_str().unwrap().into(),
+                description: description.to_string(),
+                declared_license: "MIT".into(),
+            };
+            let approval =
+                |repository: &str, commit: &str, license_reviewed: bool| ReviewedSourceApproval {
+                    repository: repository.into(),
+                    commit: commit.into(),
+                    license_reviewed,
+                };
+            assert!(approved(
+                &candidate,
+                &[approval(&candidate.repository, &candidate.commit, true)]
+            ));
+            assert!(!approved(
+                &candidate,
+                &[approval(&candidate.repository, &"0".repeat(40), true)]
+            ));
+            assert!(!approved(
+                &candidate,
+                &[approval(
+                    "https://github.com/example/other.git",
+                    &candidate.commit,
+                    true
+                )]
+            ));
+            assert!(!approved(
+                &candidate,
+                &[approval(&candidate.repository, &candidate.commit, false)]
+            ));
+            println!(
+                "NATIVE_DISCOVERY slot={i} repo={} pin={} entry={}",
+                candidate.repository, candidate.commit, candidate.entrypoint
+            );
+        }
+        println!(
+            "NATIVE_DISCOVERY_VERIFIED slots={} elapsed={:.3}s",
+            cases.len(),
+            started.elapsed().as_secs_f64()
         );
     }
 
