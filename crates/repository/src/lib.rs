@@ -16,6 +16,10 @@ use uuid::Uuid;
 
 const MAX_INVENTORY_FILES: usize = 20_000;
 const MAX_INVENTORY_DEPTH: usize = 6;
+// Git for Windows helpers can fail before MAX_PATH even with core.longpaths.
+// 194 UTF-16 units is a conservative bound verified by the real Git fixture.
+#[cfg(windows)]
+const MAX_CHECKOUT_PATH_UNITS: usize = 194;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitHubRepository {
@@ -88,6 +92,10 @@ pub enum RepositoryError {
     WorkspaceIo(#[from] std::io::Error),
     #[error("Git is unavailable or could not be started: {0}")]
     GitUnavailable(std::io::Error),
+    #[error(
+        "Git checkout path requires {actual} UTF-16 units (budget {max}); use a short acquisition workspace"
+    )]
+    CheckoutPathTooLong { actual: usize, max: usize },
     #[error("Git clone failed: {0}")]
     CloneFailed(String),
     #[error("Git command '{command}' failed: {stderr}")]
@@ -132,6 +140,80 @@ fn git_workspace_path(path: &Path) -> Result<PathBuf, RepositoryError> {
     Ok(path.to_path_buf())
 }
 
+/// Owns a short-lived source checkout outside the publication transaction.
+/// The inspection is borrowed so callers cannot accidentally serialize a
+/// temporary path as a persistent acquisition result.
+#[derive(Debug)]
+pub struct ScopedRepositoryInspection {
+    inspection: RepositoryInspection,
+    workspace: PathBuf,
+}
+
+impl std::ops::Deref for ScopedRepositoryInspection {
+    type Target = RepositoryInspection;
+    fn deref(&self) -> &Self::Target {
+        &self.inspection
+    }
+}
+
+impl ScopedRepositoryInspection {
+    /// Explicit cleanup on success; failure prevents publication.
+    pub fn close(self) -> Result<(), RepositoryError> {
+        fs::remove_dir_all(&self.workspace)?;
+        Ok(())
+    }
+}
+
+impl Drop for ScopedRepositoryInspection {
+    fn drop(&mut self) {
+        // remove_dir_all does not traverse directory symlinks. This path is an
+        // exclusively created child of the canonical OS temp directory.
+        let _ = fs::remove_dir_all(&self.workspace);
+    }
+}
+
+/// Acquire a pinned public source for static analysis in a bounded OS scratch
+/// directory. All Git transport, revision and inventory policies are shared
+/// with the persistent acquisition API. No source code is executed.
+pub fn acquire_scoped_revision(
+    repository_url: &str,
+    revision: &str,
+) -> Result<ScopedRepositoryInspection, RepositoryError> {
+    GitHubRepository::parse(repository_url)?;
+    let base = git_workspace_path(&std::env::temp_dir().canonicalize()?)?;
+    let workspace = base.join(format!("cg-{}", Uuid::new_v4().simple()));
+    // Reserve a unique directory before cloning; never reuse another checkout.
+    fs::create_dir(&workspace)?;
+    match acquire_and_inspect_revision(repository_url, &workspace, Some(revision)) {
+        Ok(inspection) => Ok(ScopedRepositoryInspection {
+            inspection,
+            workspace,
+        }),
+        Err(error) => {
+            // Report cleanup failure rather than silently leaving a checkout.
+            fs::remove_dir_all(&workspace)?;
+            Err(error)
+        }
+    }
+}
+
+fn validate_checkout_budget(path: &Path) -> Result<(), RepositoryError> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let actual = path.as_os_str().encode_wide().count();
+        if actual > MAX_CHECKOUT_PATH_UNITS {
+            return Err(RepositoryError::CheckoutPathTooLong {
+                actual,
+                max: MAX_CHECKOUT_PATH_UNITS,
+            });
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+    Ok(())
+}
+
 /// Acquire a public repository, optionally at an exact 40-hex commit.
 pub fn acquire_and_inspect_revision(
     repository_url: &str,
@@ -145,12 +227,13 @@ pub fn acquire_and_inspect_revision(
     }
     let repository = GitHubRepository::parse(repository_url)?;
     fs::create_dir_all(workspace_root)?;
-    let workspace_root = git_workspace_path(workspace_root)?;
-    let checkout_path = workspace_root.join(format!(
-        "{}-{}",
-        repository.name.to_ascii_lowercase(),
-        Uuid::new_v4()
-    ));
+    let workspace_root = git_workspace_path(&workspace_root.canonicalize()?)?;
+    // Repository names are provenance, not filesystem names. A fixed-size
+    // UUID prevents a long or Windows-reserved repository name consuming the
+    // path budget. Reserve the destination before any Git operation.
+    let checkout_path = workspace_root.join(format!("r-{}", Uuid::new_v4().simple()));
+    validate_checkout_budget(&checkout_path)?;
+    fs::create_dir(&checkout_path)?;
 
     let clone_output = hardened_git_command()
         .args([
@@ -173,8 +256,14 @@ pub fn acquire_and_inspect_revision(
         ])
         .arg(&repository.clone_url)
         .arg(&checkout_path)
-        .output()
-        .map_err(RepositoryError::GitUnavailable)?;
+        .output();
+    let clone_output = match clone_output {
+        Ok(output) => output,
+        Err(error) => {
+            fs::remove_dir_all(&checkout_path)?;
+            return Err(RepositoryError::GitUnavailable(error));
+        }
+    };
 
     if !clone_output.status.success() {
         let detail = output_detail(&clone_output);
@@ -530,6 +619,111 @@ mod tests {
             "e637d641318a444ceb772c0544953e4c57ab2a3c"
         );
         assert!(!inspected.inventory_truncated);
+    }
+
+    // No network is required: the path budget is checked before spawning Git.
+    #[cfg(windows)]
+    #[test]
+    fn deep_persistent_acquisition_is_refused_before_git() {
+        use std::os::windows::ffi::OsStrExt;
+        let root = std::env::temp_dir().join(format!("composer-path-red-{}", Uuid::new_v4()));
+        let suffix = "gcd-calculator-00000000-0000-0000-0000-000000000000";
+        let count = root.as_os_str().encode_wide().count();
+        let padding = 252usize.checked_sub(count + suffix.len() + 2).unwrap();
+        let workspace = root.join("x".repeat(padding));
+        fs::create_dir_all(&workspace).unwrap();
+        let result = acquire_and_inspect_revision(
+            "https://github.com/NitroBrain/gcd-calculator.git",
+            &workspace.canonicalize().unwrap(),
+            Some("892bcc0189c97f77c231faae8b6401d76864f1b9"),
+        );
+        let cleanup = fs::remove_dir_all(&root);
+        assert!(cleanup.is_ok(), "fixture cleanup failed: {cleanup:?}");
+        assert!(
+            matches!(result, Err(RepositoryError::CheckoutPathTooLong { .. })),
+            "deep persistent workspace must fail before Git: {result:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires live public GitHub HTTPS; static acquisition only"]
+    fn live_scoped_pinned_acquisitions_are_unique_and_cleaned() {
+        use std::os::windows::ffi::OsStrExt;
+        const PY: &str = "https://github.com/NitroBrain/gcd-calculator.git";
+        const PY_PIN: &str = "892bcc0189c97f77c231faae8b6401d76864f1b9";
+        const JS: &str = "https://github.com/trekhleb/javascript-algorithms.git";
+        const JS_PIN: &str = "85293e3e2b88f4d2ce330d956b139cf628aa1e82";
+        let (first, second) = std::thread::scope(|scope| {
+            let a = scope.spawn(|| acquire_scoped_revision(PY, PY_PIN).unwrap());
+            let b = scope.spawn(|| acquire_scoped_revision(PY, PY_PIN).unwrap());
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        let first_path = first.checkout_path.clone();
+        let second_path = second.checkout_path.clone();
+        assert_ne!(first_path, second_path);
+        for acquired in [&first, &second] {
+            assert_eq!(acquired.commit_sha, PY_PIN);
+            assert_eq!(
+                acquired.tree_sha,
+                "45e87d592f6b5fffee64d62042b67aa8ef423047"
+            );
+            assert!(!acquired.inventory_truncated);
+            assert!(
+                acquired.checkout_path.as_os_str().encode_wide().count() <= MAX_CHECKOUT_PATH_UNITS
+            );
+            let bytes = fs::read(acquired.checkout_path.join("src/gcd_calculator/gcd.py")).unwrap();
+            let blob = git_output(
+                &acquired.checkout_path,
+                &["hash-object", "src/gcd_calculator/gcd.py"],
+                "hash fixture",
+            )
+            .unwrap();
+            let expected = git_output(
+                &acquired.checkout_path,
+                &["rev-parse", "HEAD:src/gcd_calculator/gcd.py"],
+                "blob identity",
+            )
+            .unwrap();
+            assert_eq!(blob, expected);
+            assert!(!bytes.is_empty());
+            println!(
+                "PYTHON_PIN {} TREE {} PATH_UNITS {} BLOB {}",
+                acquired.commit_sha,
+                acquired.tree_sha,
+                acquired.checkout_path.as_os_str().encode_wide().count(),
+                blob
+            );
+        }
+        first.close().unwrap();
+        assert!(!first_path.parent().unwrap().exists());
+        assert!(second_path.is_dir());
+        drop(second);
+        assert!(!second_path.parent().unwrap().exists());
+
+        let js = acquire_scoped_revision(JS, JS_PIN).unwrap();
+        let js_path = js.checkout_path.clone();
+        assert_eq!(js.commit_sha, JS_PIN);
+        assert!(!js.inventory_truncated);
+        let entry = "src/algorithms/math/is-power-of-two/isPowerOfTwo.js";
+        let blob = git_output(&js_path, &["hash-object", entry], "hash fixture").unwrap();
+        let expected = git_output(
+            &js_path,
+            &["rev-parse", &format!("HEAD:{entry}")],
+            "blob identity",
+        )
+        .unwrap();
+        assert_eq!(blob, expected);
+        println!(
+            "JAVASCRIPT_PIN {} TREE {} PATH_UNITS {} BLOB {}",
+            js.commit_sha,
+            js.tree_sha,
+            js_path.as_os_str().encode_wide().count(),
+            blob
+        );
+        js.close().unwrap();
+        assert!(!js_path.parent().unwrap().exists());
+        println!("THREE_SCOPED_ACQUISITIONS_AND_CLEANUP_VERIFIED");
     }
 
     #[test]

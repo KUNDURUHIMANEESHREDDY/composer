@@ -12,7 +12,9 @@ use composer_integration::{
 use composer_intelligence::{
     CapsuleOptions, SourceLanguage, SymbolKind, analyze_repository, create_feature_capsule,
 };
-use composer_repository::{GitHubRepository, acquire_and_inspect_revision};
+#[cfg(test)]
+use composer_repository::acquire_and_inspect_revision;
+use composer_repository::{GitHubRepository, acquire_scoped_revision};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -1096,7 +1098,7 @@ fn materialize(
         return Err("invalid process entrypoint".into());
     }
     let repo = crate::construction_timing::measure("source_acquisition", || {
-        acquire_and_inspect_revision(&c.repository, &root.join("checkouts"), Some(&c.commit))
+        acquire_scoped_revision(&c.repository, &c.commit)
     })
     .map_err(|e| e.to_string())?;
     if !repo.commit_sha.eq_ignore_ascii_case(&c.commit) || repo.inventory_truncated {
@@ -1152,6 +1154,9 @@ fn materialize(
     {
         return Err("capsule provenance, license evidence or entrypoint incomplete".into());
     }
+    // The capsule now contains the verified closure and provenance. Remove
+    // acquisition scratch before any dependency provisioning or execution.
+    repo.close().map_err(|e| e.to_string())?;
     let base = if language == SourceLanguage::Python {
         &r.python_image_id
     } else {
