@@ -1,5 +1,6 @@
 use composer_orchestration::{
-    HttpCompositionModel, ModelProvider, decompose_requirements, decompose_requirements_staged,
+    HttpCompositionModel, ModelProvider, decompose_requirements, decompose_requirements_hybrid,
+    decompose_requirements_staged,
 };
 use std::{
     error::Error,
@@ -10,9 +11,10 @@ use std::{
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let staged = args.len() == 3 && args[2] == "--staged";
-    if args.len() != 2 && !staged {
+    let hybrid = args.len() == 3 && args[2] == "--hybrid";
+    if args.len() != 2 && !staged && !hybrid {
         return Err(
-            "usage: composer-decompose-requirements <ollama-model> <requirement.txt> [--staged]"
+            "usage: composer-decompose-requirements <ollama-model> <requirement.txt> [--staged|--hybrid]"
                 .into(),
         );
     }
@@ -32,7 +34,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         provider: ModelProvider::Ollama,
         model: args[0].clone(),
     };
-    let draft = if staged {
+    let draft = if hybrid {
+        decompose_requirements_hybrid(&model, &source)
+    } else if staged {
         decompose_requirements_staged(&model, &source)
     } else {
         decompose_requirements(&model, &source)

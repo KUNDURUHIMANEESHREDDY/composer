@@ -89,6 +89,10 @@ fn structured_schema(system: &str) -> Value {
         crate::atomic_requirements::baseline_schema()
     } else if system == crate::atomic_requirements::SYSTEM {
         crate::atomic_requirements::schema()
+    } else if system == crate::atomic_requirements::BOUNDARY_SYSTEM {
+        crate::atomic_requirements::boundary_schema()
+    } else if system == crate::atomic_requirements::KEYED_CLASSIFY_SYSTEM {
+        crate::atomic_requirements::keyed_schema()
     } else if system == crate::atomic_requirements::CLASSIFY_SYSTEM {
         crate::atomic_requirements::classification_schema()
     } else if system == CAPABILITY_INVENTORY {
@@ -407,6 +411,8 @@ impl HttpCompositionModel {
                 crate::atomic_requirements::BASELINE_SYSTEM
                     | crate::atomic_requirements::SYSTEM
                     | crate::atomic_requirements::CLASSIFY_SYSTEM
+                    | crate::atomic_requirements::BOUNDARY_SYSTEM
+                    | crate::atomic_requirements::KEYED_CLASSIFY_SYSTEM
             )
         {
             body["options"]["num_ctx"] = json!(4096);

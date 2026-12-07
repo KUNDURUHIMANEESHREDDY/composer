@@ -16,7 +16,7 @@ mod assisted;
 mod atomic_requirements;
 pub use atomic_requirements::{
     AtomicRequirements, RequirementAtom, RequirementKind, decompose_requirements,
-    decompose_requirements_staged,
+    decompose_requirements_hybrid, decompose_requirements_staged,
 };
 mod autonomous_sources;
 mod discovered_pipeline;
