@@ -420,3 +420,113 @@ fn resolves_go_module_imports_to_all_files_in_a_local_package() {
 
     let _ = fs::remove_dir_all(workspace);
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_long_checkout_keeps_pinned_git_provenance() {
+    use std::process::Command;
+
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let workspace = temporary_workspace();
+    fs::create_dir_all(&workspace).unwrap();
+    let _cleanup = Cleanup(workspace.clone());
+    let short = workspace.join("short");
+    fs::create_dir(&short).unwrap();
+    let git = |root: &std::path::Path, args: &[&str]| {
+        let result = Command::new("git")
+            .args(["-c", "core.longpaths=true", "-c", "core.hooksPath=NUL"])
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap().trim().to_owned()
+    };
+    git(&short, &["init", "-q", "--object-format=sha1"]);
+    git(&short, &["config", "--local", "core.longpaths", "false"]);
+    git(&short, &["config", "--local", "core.autocrlf", "false"]);
+    git(
+        &short,
+        &["config", "--local", "user.name", "Composer fixture"],
+    );
+    git(
+        &short,
+        &["config", "--local", "user.email", "fixture@example.invalid"],
+    );
+    git(&short, &["config", "--local", "commit.gpgsign", "false"]);
+    git(
+        &short,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/fixture.git",
+        ],
+    );
+    fs::write(
+        short.join("fixture.py"),
+        "def count_words(text):\n    return len(text.split())\n",
+    )
+    .unwrap();
+    fs::write(short.join("LICENSE"), "MIT License\n").unwrap();
+    git(&short, &["add", "--", "fixture.py", "LICENSE"]);
+    git(&short, &["commit", "-q", "-m", "fixture"]);
+    let commit = git(&short, &["rev-parse", "--verify", "HEAD^{commit}"]);
+    let tree = git(&short, &["rev-parse", "--verify", "HEAD^{tree}"]);
+    // Leave the checkout path below MAX_PATH but make the loose object path
+    // exceed it, matching the native construction layout.
+    let parent = workspace.join("discovery-work");
+    fs::create_dir(&parent).unwrap();
+    let parent_length = parent.to_string_lossy().encode_utf16().count();
+    let repository = parent.join("r".repeat(220usize.saturating_sub(parent_length + 1).max(1)));
+    fs::rename(&short, &repository).unwrap();
+    let graph = analyze_repository(&repository).unwrap();
+    let seed = graph
+        .symbols
+        .iter()
+        .find(|s| s.name == "count_words")
+        .unwrap();
+    let result = create_feature_capsule(
+        &graph,
+        &CapsuleOptions {
+            capability_id: "word-count".into(),
+            description: "Count words".into(),
+            seed_symbol_ids: vec![seed.id.clone()],
+            output_dir: workspace.join("capsule"),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        result.manifest.source_commit_sha.as_deref(),
+        Some(commit.as_str())
+    );
+    assert_eq!(
+        result.manifest.source_tree_sha.as_deref(),
+        Some(tree.as_str())
+    );
+    assert_eq!(
+        result.manifest.source_repository_url.as_deref(),
+        Some("https://github.com/example/fixture.git")
+    );
+    assert_eq!(
+        result.manifest.license_evidence_files,
+        vec![PathBuf::from("LICENSE")]
+    );
+    assert!(
+        result
+            .manifest
+            .included_source_files
+            .contains(&PathBuf::from("fixture.py"))
+    );
+}

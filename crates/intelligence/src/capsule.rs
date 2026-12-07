@@ -362,7 +362,12 @@ fn source_git_metadata(root: &Path) -> (Option<String>, Option<String>, Option<S
 }
 
 fn git_output(root: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
+    let mut command = Command::new("git");
+    // Match native repository acquisition: loose Git object paths in nested
+    // construction workspaces can exceed MAX_PATH even if the checkout does not.
+    #[cfg(windows)]
+    command.args(["-c", "core.longpaths=true"]);
+    let output = command
         .arg("-C")
         .arg(root)
         .args(args)
