@@ -27,5 +27,6 @@ pub use model::{
 
 mod callable_evidence;
 pub use callable_evidence::{
-    JsUnaryCallable, inspect_js_commonjs_default_binding, inspect_js_unary_callables,
+    JsUnaryCallable, inspect_js_commonjs_default_binding, inspect_js_esm_default_binding,
+    inspect_js_unary_callables,
 };

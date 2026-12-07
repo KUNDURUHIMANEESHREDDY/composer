@@ -1631,7 +1631,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires pinned local Node image; first-party fixture only"]
-    fn live_nested_default_export_materialization_reproduction() {
+    fn live_nested_default_export_materialization_normalization() {
         struct Select;
         impl CompositionModel for Select {
             fn complete(&self, _: &str, input: &Value) -> Result<String, String> {
@@ -1673,16 +1673,21 @@ mod tests {
             expected_output: json!({"even":even}),
         })
         .collect::<Vec<_>>();
-        for (label, export, should_fail) in [
+        for (label, export, expected_binding) in [
             (
                 "default",
                 "export default function isEvenNumber(n) { return n % 2 === 0; }\n",
-                true,
+                "default",
             ),
             (
                 "named",
                 "export function isEvenNumber(n) { return n % 2 === 0; }\n",
-                false,
+                "isEvenNumber",
+            ),
+            (
+                "commonjs",
+                "function isEvenNumber(n) { return n % 2 === 0; }\nmodule.exports = isEvenNumber;\n",
+                "default",
             ),
         ] {
             let work = root.join(label);
@@ -1758,44 +1763,43 @@ mod tests {
                 )
             };
             let derived = work.join("derived");
-            let result = build(&derived, &symbols);
-            if should_fail {
-                let error = result.unwrap_err();
+            let component = build(&derived, &symbols).unwrap();
+            if label == "named" {
+                // First-party negative control: an absent binding in a
+                // verified capsule must fail without returning raw payload.
+                let missing = build(&work.join("missing"), &["missingExport".into()]).unwrap_err();
                 assert_eq!(
-                    error,
-                    "library callable execution failed at independent case 1"
+                    missing,
+                    "library callable execution failed at independent case 1; advisory_runtime_phase=export_lookup"
                 );
-                let bridge =
-                    fs::read_to_string(derived.join("source/composer_library_process.cjs"))
-                        .unwrap();
-                assert!(bridge.contains("isEvenNumber"));
-                let observed = composer_intelligence::inspect_js_unary_callables(export);
-                assert_eq!(observed.len(), 1);
-                assert_eq!(observed[0].symbol, "default");
-                assert_eq!(observed[0].declared_name.as_deref(), Some("isEvenNumber"));
-                println!(
-                    "REPRODUCED_DEFAULT_EXPORT_FAILURE: {error}; declared=isEvenNumber actual_export=default"
-                );
-                // Diagnostic control only: supply the actual exported identity to
-                // the same unmodified bridge and preflight path. Not a production fix.
-                build(&work.join("control"), &["default".into()]).unwrap();
-                println!(
-                    "EXPLICIT_DEFAULT_CONTROL: {} independent contracts passed",
-                    cases.len()
-                );
-            } else {
-                result.unwrap();
-                println!(
-                    "NAMED_EXPORT_CONTROL: {} independent contracts passed",
-                    cases.len()
-                );
+                println!("MISSING_EXPORT_DIAGNOSTIC_VERIFIED");
             }
+            let bridge = fs::read_to_string(
+                component
+                    .capsule_root
+                    .join("source/composer_library_process.cjs"),
+            )
+            .unwrap();
+            let prefix = "const spec=JSON.parse(";
+            let literal = bridge
+                .lines()
+                .find_map(|line| line.strip_prefix(prefix))
+                .unwrap()
+                .strip_suffix(");")
+                .unwrap();
+            let encoded: String = serde_json::from_str(literal).unwrap();
+            let spec: Value = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(spec["symbol"], expected_binding);
+            println!(
+                "NORMALIZED_EXPORT {label} {expected_binding} {} independent contracts passed",
+                cases.len()
+            );
         }
     }
 
     #[test]
     #[ignore = "requires pinned local Node image; first-party fixture only"]
-    fn live_model_nested_default_export_materialization_reproduction() {
+    fn live_model_nested_default_export_materialization_normalization() {
         struct Select(crate::HttpCompositionModel);
         impl CompositionModel for Select {
             fn complete(&self, stage: &str, input: &Value) -> Result<String, String> {
@@ -1841,16 +1845,21 @@ mod tests {
             expected_output: json!({"even":even}),
         })
         .collect::<Vec<_>>();
-        for (label, export, should_fail) in [
+        for (label, export, expected_binding) in [
             (
                 "default",
                 "export default function isEvenNumber(n) { return n % 2 === 0; }\n",
-                true,
+                "default",
             ),
             (
                 "named",
                 "export function isEvenNumber(n) { return n % 2 === 0; }\n",
-                false,
+                "isEvenNumber",
+            ),
+            (
+                "commonjs",
+                "function isEvenNumber(n) { return n % 2 === 0; }\nmodule.exports = isEvenNumber;\n",
+                "default",
             ),
         ] {
             let work = root.join(label);
@@ -1926,62 +1935,27 @@ mod tests {
                 )
             };
             let derived = work.join("derived");
-            let result = build(&derived, &symbols);
-            if should_fail {
-                let error = result.unwrap_err();
-                assert_eq!(
-                    error,
-                    "library callable execution failed at independent case 1"
-                );
-                let bridge =
-                    fs::read_to_string(derived.join("source/composer_library_process.cjs"))
-                        .unwrap();
-                assert!(bridge.contains("isEvenNumber"));
-                let runtime = derived.with_extension("preflight-0").join("runtime");
-                assert!(runtime.join(entry).is_file());
-                let manifest = verify_capsule(&derived).unwrap();
-                assert!(
-                    manifest
-                        .manifest
-                        .included_source_files
-                        .contains(&entry.to_path_buf())
-                );
-                // First-party diagnostic only: inspect runtime exports without changing
-                // the production adapter or passing any oracle to the model.
-                let output = std::process::Command::new("docker").args([
-                    "run", "--rm", "--pull=never", "--network=none", "--ipc=none",
-                    "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-                    "--pids-limit=32", "--memory=256m", "--cpus=1", "--user", "65534:65534",
-                    "--mount", &format!("type=bind,source={},target=/input,readonly",runtime.display()),
-                    "--entrypoint", "node", &image, "-e",
-                    "import('file:///input/src/math/number-check/isEvenNumber.js').then(m=>console.log(JSON.stringify({named:typeof m.isEvenNumber,default:typeof m.default})))"
-                ]).output().unwrap();
-                assert!(output.status.success());
-                let exports: Value = serde_json::from_slice(&output.stdout).unwrap();
-                assert_eq!(exports, json!({"named":"undefined","default":"function"}));
-                println!("LIVE_RUNTIME_EXPORTS {exports}");
-
-                let observed = composer_intelligence::inspect_js_unary_callables(export);
-                assert_eq!(observed.len(), 1);
-                assert_eq!(observed[0].symbol, "default");
-                assert_eq!(observed[0].declared_name.as_deref(), Some("isEvenNumber"));
-                println!(
-                    "LIVE_MODEL_REPRODUCED_DEFAULT_EXPORT_FAILURE: {error}; declared=isEvenNumber actual_export=default"
-                );
-                // Diagnostic control only: supply the actual exported identity to
-                // the same unmodified bridge and preflight path. Not a production fix.
-                build(&work.join("control"), &["default".into()]).unwrap();
-                println!(
-                    "LIVE_MODEL_EXPLICIT_DEFAULT_CONTROL: {} independent contracts passed",
-                    cases.len()
-                );
-            } else {
-                result.unwrap();
-                println!(
-                    "LIVE_MODEL_NAMED_EXPORT_CONTROL: {} independent contracts passed",
-                    cases.len()
-                );
-            }
+            let component = build(&derived, &symbols).unwrap();
+            let bridge = fs::read_to_string(
+                component
+                    .capsule_root
+                    .join("source/composer_library_process.cjs"),
+            )
+            .unwrap();
+            let prefix = "const spec=JSON.parse(";
+            let literal = bridge
+                .lines()
+                .find_map(|line| line.strip_prefix(prefix))
+                .unwrap()
+                .strip_suffix(");")
+                .unwrap();
+            let encoded: String = serde_json::from_str(literal).unwrap();
+            let spec: Value = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(spec["symbol"], expected_binding);
+            println!(
+                "NORMALIZED_EXPORT {label} {expected_binding} {} independent contracts passed",
+                cases.len()
+            );
         }
     }
 

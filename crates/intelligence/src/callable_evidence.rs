@@ -273,9 +273,93 @@ pub fn inspect_js_commonjs_default_binding(source: &str) -> Option<String> {
     (count == 1).then(|| name.to_owned())
 }
 
+/// Map a direct named ESM default function declaration to its runtime export.
+/// This is syntactic identity evidence only, not an arity or behavior claim.
+/// Re-export clauses are deliberately outside this narrow normalization: a
+/// separate alias could expose a different callable under the declared name.
+pub fn inspect_js_esm_default_binding(source: &str) -> Option<String> {
+    if source.len() > 128 * 1024 {
+        return None;
+    }
+    let mut parser = tree_sitter::Parser::new();
+    parser
+        .set_language(&crate::SourceLanguage::JavaScript.grammar())
+        .ok()?;
+    let tree = parser.parse(source, None)?;
+    let root = tree.root_node();
+    if root.has_error() {
+        return None;
+    }
+    let mut cursor = root.walk();
+    let top = root.named_children(&mut cursor).collect::<Vec<_>>();
+    if top.len() > 512 {
+        return None;
+    }
+    let mut binding = None;
+    for node in top.iter().filter(|n| n.kind() == "export_statement") {
+        let mut cursor = node.walk();
+        let is_default = node.children(&mut cursor).any(|n| n.kind() == "default");
+        let declaration = node.child_by_field_name("declaration")?;
+        if !is_default {
+            continue;
+        }
+        if binding.is_some() || declaration.kind() != "function_declaration" {
+            return None;
+        }
+        let name = declaration
+            .child_by_field_name("name")?
+            .utf8_text(source.as_bytes())
+            .ok()?;
+        if name.is_empty()
+            || name.len() > 64
+            || !name.as_bytes()[0].is_ascii_alphabetic()
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            || matches!(name, "constructor" | "prototype" | "main" | "default")
+        {
+            return None;
+        }
+        binding = Some(name.to_owned());
+    }
+    binding
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn direct_esm_default_binding_uses_ast_not_text_or_arity() {
+        for source in [
+            "export default function transform(n) { return n; }",
+            "export /* comment */ default\nfunction transform(a,b) { return a-b; }",
+            "export function other(n) { return n; } export default function transform(n) { return n; }",
+            "export default async function transform(n) { return n; }",
+        ] {
+            assert_eq!(
+                inspect_js_esm_default_binding(source),
+                Some("transform".into()),
+                "{source}"
+            );
+        }
+        for source in [
+            "export function transform(n) { return n; }",
+            "// export default function transform(n) { return n; }\nfunction transform(n) { return n; }",
+            "const s = 'export default function transform(n) {}';",
+            "export default function (n) { return n; }",
+            "export default class Transform {}",
+            "export default function broken( {",
+            "export default function f(n) { return n; } export default function g(n) { return n; }",
+            "export default function f(n) { return n; } export { other as f } from './other.js';",
+            "module.exports = transform; function transform(n) { return n; }",
+            "export default function constructor(n) { return n; }",
+        ] {
+            assert_eq!(inspect_js_esm_default_binding(source), None, "{source}");
+        }
+        assert_eq!(
+            inspect_js_esm_default_binding(&" ".repeat(128 * 1024 + 1)),
+            None
+        );
+    }
+
     #[test]
     fn direct_commonjs_default_binding_is_not_an_arity_claim() {
         assert_eq!(

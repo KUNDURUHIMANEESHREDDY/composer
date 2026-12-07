@@ -345,20 +345,25 @@ print(out)
             r#"const fs=require("node:fs"),path=require("node:path"),url=require("node:url");
 const spec=JSON.parse({s});
 function valid(v,k){{return k==="integer"?Number.isSafeInteger(v):k==="boolean"?typeof v==="boolean":k==="text"&&typeof v==="string";}}
+let phase="request";
 (async()=>{{
  const raw=fs.readFileSync(0); if(raw.length>1048576) throw Error("request too large");
  const req=JSON.parse(raw);
  if(!req||Array.isArray(req)||typeof req!=="object"||Object.keys(req).length!==spec.fields.length||!spec.fields.every(([n,k])=>Object.hasOwn(req,n)&&valid(req[n],k))) throw Error("wrong request");
+ phase="module_import";
  const module=await import(url.pathToFileURL(path.join(__dirname,spec.entry)).href);
+ phase="export_lookup";
  const fn=spec.symbol==="default"?module.default:(Object.hasOwn(module,spec.symbol)?module[spec.symbol]:(module.default&&Object.hasOwn(module.default,spec.symbol)?module.default[spec.symbol]:undefined));
  if(typeof fn!=="function") throw Error("unsupported export");
+ phase="call";
  const result=await fn(...spec.fields.map(([n])=>req[n]));
+ phase="result_validation";
  const [name,k]=spec.output;
  if(!valid(result,k)) throw Error("wrong result type");
  const out=JSON.stringify({{[name]:result}});
  if(Buffer.byteLength(out)>1048576) throw Error("output too large");
  process.stdout.write(out);
-}})().catch(()=>{{process.exitCode=1;}});
+}})().catch(()=>{{process.stderr.write("COMPOSER_BRIDGE_FAILURE:"+phase+"\n");process.exitCode=1;}});
 "#
         ),
         _ => unreachable!(),
@@ -376,6 +381,27 @@ pub(crate) struct LibraryProcessRequest<'a> {
     pub runtime_image_id: &'a str,
     pub cases: &'a [PolyglotContractCase],
     pub preflight_cases: Option<&'a [PolyglotContractCase]>,
+}
+
+// Only fixed, payload-free categories are surfaced. The sandbox can write
+// arbitrary stderr, so a matching marker is advisory, never acceptance evidence.
+fn bridge_failure_category(reason: &str) -> &'static str {
+    let Some((_, stderr)) = reason.split_once("; stderr=") else {
+        return "unknown";
+    };
+    let stderr = stderr.split_once("; docker=").map_or(stderr, |(s, _)| s);
+    let mut markers = stderr.lines().filter_map(|line| match line.trim() {
+        "COMPOSER_BRIDGE_FAILURE:request" => Some("request"),
+        "COMPOSER_BRIDGE_FAILURE:module_import" => Some("module_import"),
+        "COMPOSER_BRIDGE_FAILURE:export_lookup" => Some("export_lookup"),
+        "COMPOSER_BRIDGE_FAILURE:call" => Some("call"),
+        "COMPOSER_BRIDGE_FAILURE:result_validation" => Some("result_validation"),
+        _ => None,
+    });
+    match (markers.next(), markers.next()) {
+        (Some(category), None) => category,
+        _ => "unknown",
+    }
 }
 
 pub(crate) fn prepare_library_process(
@@ -430,7 +456,8 @@ pub(crate) fn prepare_library_process(
             .ok_or("missing verified callable source")?;
         let source = fs::read_to_string(verified.root.join(&file.capsule_path))
             .map_err(|e| e.to_string())?;
-        if let Some(declared) = composer_intelligence::inspect_js_commonjs_default_binding(&source)
+        if let Some(declared) = composer_intelligence::inspect_js_esm_default_binding(&source)
+            .or_else(|| composer_intelligence::inspect_js_commonjs_default_binding(&source))
             && names.remove(&declared)
         {
             names.insert("default".into());
@@ -597,10 +624,15 @@ pub(crate) fn prepare_library_process(
                         "library callable output mismatch at independent case {case_index}"
                     ));
                 }
-                Err(composer_integration::PolyglotError::ContractFailed { case_index, .. }) => {
+                Err(composer_integration::PolyglotError::ContractFailed {
+                    case_index,
+                    reason,
+                    ..
+                }) => {
                     rejected.insert(i);
                     last_failure = Some(format!(
-                        "library callable execution failed at independent case {case_index}"
+                        "library callable execution failed at independent case {case_index}; advisory_runtime_phase={}",
+                        bridge_failure_category(&reason)
                     ));
                 }
                 Err(_) => {
@@ -617,6 +649,33 @@ pub(crate) fn prepare_library_process(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bridge_diagnostics_never_return_untrusted_payload() {
+        assert_eq!(
+            bridge_failure_category(
+                "component exited; stderr=secret\nCOMPOSER_BRIDGE_FAILURE:call\n; docker=private"
+            ),
+            "call"
+        );
+        assert_eq!(
+            bridge_failure_category(
+                "component exited; stderr=COMPOSER_BRIDGE_FAILURE:token=secret; docker="
+            ),
+            "unknown"
+        );
+        assert_eq!(
+            bridge_failure_category(
+                "component exited; stderr=COMPOSER_BRIDGE_FAILURE:call\nCOMPOSER_BRIDGE_FAILURE:request; docker="
+            ),
+            "unknown"
+        );
+        assert_eq!(
+            bridge_failure_category(
+                "component exited; stderr=none; docker=COMPOSER_BRIDGE_FAILURE:call"
+            ),
+            "unknown"
+        );
+    }
     // Diagnostic uses two separately source-reviewed, blob-verified upstream
     // files prepared by tests/test_live_library_bridge.py. No package install.
     #[test]
