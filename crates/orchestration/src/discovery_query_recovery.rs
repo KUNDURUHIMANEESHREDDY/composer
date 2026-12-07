@@ -17,14 +17,65 @@ pub(crate) fn recovery_queries_for_slot(
     reviewed_description: &str,
     queries: Vec<String>,
 ) -> Vec<String> {
-    // Architecture-bound model hints stay in the leading slots. Grounded
-    // recovery must retain the original reviewed capability vocabulary.
+    // Grounded recovery preserves the reviewed vocabulary alongside
+    // architecture-bound model hints.
     let description = if reviewed_description.trim().is_empty() {
         inferred_purpose
     } else {
         reviewed_description
     };
     recovery_queries(description, queries)
+}
+
+// Preserve a literal multiword operation before broad hints can satisfy the
+// advisory candidate-diversity threshold. This is not a compatibility verdict.
+fn literal_operation_query(purpose: &str) -> Option<String> {
+    let words = purpose
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>();
+    let (mut phrase, predicate) = match words.as_slice() {
+        [verb, rest @ ..] if matches!(verb.as_str(), "compute" | "calculate" | "find") => {
+            let boundary = rest.iter().position(|w| w == "of")?;
+            (&rest[..boundary], false)
+        }
+        [verb, relation, rest @ ..] if verb == "check" && relation == "whether" => {
+            let boundary = rest.iter().position(|w| w == "is")?;
+            let tail = &rest[boundary + 1..];
+            let end = tail
+                .iter()
+                .position(|w| {
+                    matches!(
+                        w.as_str(),
+                        "including" | "excluding" | "using" | "when" | "if"
+                    )
+                })
+                .unwrap_or(tail.len());
+            (&tail[..end], true)
+        }
+        _ => return None,
+    };
+    while phrase
+        .first()
+        .is_some_and(|w| matches!(w.as_str(), "a" | "an" | "the" | "exact"))
+    {
+        phrase = &phrase[1..];
+    }
+    if !(2..=5).contains(&phrase.len())
+        || phrase
+            .iter()
+            .any(|w| !(2..=32).contains(&w.len()) || !w.bytes().all(|b| b.is_ascii_alphabetic()))
+    {
+        return None;
+    }
+    let phrase = phrase.join(" ");
+    let query = if predicate {
+        format!("is {phrase}")
+    } else {
+        phrase
+    };
+    (query.len() <= 64).then_some(query)
 }
 
 pub(crate) fn recovery_queries(purpose: &str, queries: Vec<String>) -> Vec<String> {
@@ -68,7 +119,7 @@ pub(crate) fn recovery_queries(purpose: &str, queries: Vec<String>) -> Vec<Strin
         })
         .take(16)
         .collect();
-    // Keep the leading model hint. HTML character references are commonly
+    // Retain model hints. HTML character references are commonly
     // described as entities, and codec libraries often advertise both
     // directions. Use that standard domain vocabulary only when the
     // requirement explicitly names the domain, subject and operation.
@@ -82,6 +133,9 @@ pub(crate) fn recovery_queries(purpose: &str, queries: Vec<String>) -> Vec<Strin
             || words.windows(2).any(|w| {
                 w[0] == "character" && matches!(w[1].as_str(), "reference" | "references")
             }));
+    if let Some(query) = literal_operation_query(purpose) {
+        append(query);
+    }
     if let Some(query) = queries.first() {
         append(query.clone());
     }
@@ -176,6 +230,49 @@ pub(crate) fn description_recovery_query(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn multiword_operations_survive_broad_model_hints() {
+        for (description, expected) in [
+            (
+                "Compute the greatest common divisor of two positive integers",
+                "greatest common divisor",
+            ),
+            (
+                "Calculate the weighted arithmetic mean of three values",
+                "weighted arithmetic mean",
+            ),
+            (
+                "Find the shortest path of a weighted graph",
+                "shortest path",
+            ),
+            (
+                "Check whether a positive integer is an exact power of two including one",
+                "is power of two",
+            ),
+            (
+                "Check whether a string is a valid email address",
+                "is valid email address",
+            ),
+            (
+                "Check whether a date is a public holiday",
+                "is public holiday",
+            ),
+        ] {
+            let result = recovery_queries_for_slot(
+                "Generic operation",
+                description,
+                (0..8).map(|n| format!("hint{n}")).collect(),
+            );
+            assert_eq!(result.first().map(String::as_str), Some(expected));
+            assert!(result.len() <= 8);
+            assert_eq!(
+                result.iter().map(|q| key(q)).collect::<BTreeSet<_>>().len(),
+                result.len()
+            );
+            assert!(result.iter().any(|q| q == "hint0"));
+        }
+    }
+
     #[test]
     fn construction_recovery_preserves_reviewed_domain_when_model_paraphrases() {
         let architecture = "Transform encoded text to plain text";
