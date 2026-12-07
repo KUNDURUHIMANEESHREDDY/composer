@@ -413,6 +413,7 @@ pub(crate) fn prepare_library_process(
     {
         names.insert("default".into());
     }
+    let mut evidenced_default = false;
     if language == SourceLanguage::JavaScript {
         let verified = verify_capsule(original).map_err(|e| e.to_string())?;
         let file = verified
@@ -427,6 +428,7 @@ pub(crate) fn prepare_library_process(
             && names.remove(&declared)
         {
             names.insert("default".into());
+            evidenced_default = true;
         }
     }
     if names.iter().any(|name| name.contains('.')) {
@@ -479,9 +481,25 @@ pub(crate) fn prepare_library_process(
         if choices.is_empty() {
             break;
         }
-        let i=crate::assisted::retry_json::<Choice,_>(provider,crate::unified_construction::SELECT_STAGE,
+        // After a failed behavioral preflight, reserve a recovery attempt
+        // for a source-evidenced default export with unambiguous argument order.
+        // This is not acceptance: the same independent contracts must pass.
+        let evidenced_retry = if attempt > 0 && evidenced_default && orders.len() == 1 {
+            candidates
+                .iter()
+                .enumerate()
+                .find(|(i, (name, _))| !rejected.contains(i) && name.as_str() == "default")
+                .map(|(i, _)| i)
+        } else {
+            None
+        };
+        let i = if let Some(i) = evidenced_retry {
+            i
+        } else {
+            crate::assisted::retry_json::<Choice,_>(provider,crate::unified_construction::SELECT_STAGE,
             json!({"purpose":interface.description,"input_fields":interface.input,"output_fields":interface.output,"candidates":choices}),
-            |c| match c.candidate_id{None=>Ok(None),Some(id)=>candidates.iter().enumerate().find(|(i,_)|!rejected.contains(i)&&id==format!("call-{i}")).map(|(i,_)|Some(i)).ok_or("invalid library call candidate".into())})?.ok_or("model declined library interface")?;
+            |c| match c.candidate_id{None=>Ok(None),Some(id)=>candidates.iter().enumerate().find(|(i,_)|!rejected.contains(i)&&id==format!("call-{i}")).map(|(i,_)|Some(i)).ok_or("invalid library call candidate".into())})?.ok_or("model declined library interface")?
+        };
         let retry_path = derived.with_extension(format!("retry-{attempt}"));
         let derived = if attempt == 0 {
             derived
@@ -981,15 +999,50 @@ mod tests {
     #[test]
     #[ignore = "requires exact reviewed source and cache, immutable local Node image, explicit owner diagnostic authorization"]
     fn live_reviewed_default_export_with_dependency() {
+        reviewed_default_export_diagnostic("baseline");
+    }
+
+    #[test]
+    #[ignore = "requires exact reviewed source, cache, Docker image and owner diagnostic authorization"]
+    fn live_reviewed_default_export_recovers_from_wrong_selection() {
+        reviewed_default_export_diagnostic("adverse");
+    }
+
+    #[test]
+    #[ignore = "requires real local Ollama, exact reviewed source, cache, Docker image and owner diagnostic authorization"]
+    fn live_reviewed_default_export_model_recovery() {
+        reviewed_default_export_diagnostic("live");
+    }
+
+    fn reviewed_default_export_diagnostic(mode: &str) {
         use composer_intelligence::{
             CapsuleOptions, SymbolKind, analyze_repository, create_feature_capsule,
         };
-        struct Select;
-        impl CompositionModel for Select {
-            fn complete(&self, _: &str, input: &serde_json::Value) -> Result<String, String> {
+        struct Select<'a>(&'a str);
+        impl CompositionModel for Select<'_> {
+            fn complete(&self, system: &str, input: &serde_json::Value) -> Result<String, String> {
                 let choices = input["input"]["candidates"].as_array().unwrap();
                 assert!(!input.to_string().contains("expected_output"));
                 println!("DIAGNOSTIC_CHOICES {}", json!(choices));
+                if self.0 == "live" {
+                    let model = crate::HttpCompositionModel {
+                        provider: crate::ModelProvider::Ollama,
+                        model: "qwen2.5:3b-instruct".into(),
+                    };
+                    let response = model.complete(system, input)?;
+                    let selected: serde_json::Value =
+                        serde_json::from_str(&response).map_err(|_| "invalid model JSON")?;
+                    println!("LIVE_MODEL_SELECTION {}", selected["candidate_id"]);
+                    return Ok(response);
+                }
+                if self.0 == "adverse" {
+                    let choice = ["trimEnd", "trimStart", "startIndex"]
+                        .iter()
+                        .find_map(|name| choices.iter().find(|c| c["symbol"] == *name))
+                        .expect("at least one wrong candidate remains");
+                    println!("ADVERSE_MODEL_SELECTION {}", choice["symbol"]);
+                    return Ok(json!({"candidate_id":choice["candidate_id"]}).to_string());
+                }
                 let choice = choices
                     .iter()
                     .find(|c| c["symbol"] == "default")
@@ -1045,7 +1098,7 @@ mod tests {
             serde_json::from_value(fixture["slots"][1]["contract_cases"].clone()).unwrap();
         assert_eq!(cases.len(), 6);
         let component = prepare_library_process(
-            &Select,
+            &Select(mode),
             LibraryProcessRequest {
                 original: &capsule,
                 derived: &root.join("derived"),
@@ -1055,7 +1108,11 @@ mod tests {
                 interface: &interface,
                 runtime_image_id: proof["runtime_image_id"].as_str().unwrap(),
                 cases: &cases,
-                preflight_cases: None,
+                preflight_cases: if mode == "baseline" {
+                    None
+                } else {
+                    Some(&cases)
+                },
             },
         )
         .unwrap();
