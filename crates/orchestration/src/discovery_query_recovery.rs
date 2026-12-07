@@ -29,7 +29,7 @@ pub(crate) fn recovery_queries_for_slot(
 
 // Preserve a literal multiword operation before broad hints can satisfy the
 // advisory candidate-diversity threshold. This is not a compatibility verdict.
-fn literal_operation_query(purpose: &str) -> Option<String> {
+pub(crate) fn literal_operation_query(purpose: &str) -> Option<String> {
     let words = purpose
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|w| !w.is_empty())

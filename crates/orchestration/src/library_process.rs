@@ -242,7 +242,13 @@ fn render(
             composer_integration::valid_python_entry(entry)
         } else {
             parts.len() == 1 || composer_integration::valid_javascript_entry(entry)
-        }) && parts.iter().all(|s| ident(s))
+        }) && parts.iter().enumerate().all(|(i, s)| {
+            if language == SourceLanguage::JavaScript && i + 1 < parts.len() {
+                s.split('-').all(ident)
+            } else {
+                ident(s)
+            }
+        })
     });
     if !valid_path
         || !callable_ident(language, symbol)
@@ -1496,12 +1502,133 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires pinned local Node Docker image"]
+    fn live_hyphenated_source_adapter_checks_safe_integer_boundaries() {
+        use std::{
+            io::Write,
+            process::{Command, Stdio},
+        };
+        let root = std::env::temp_dir().join(format!(
+            "composer-hyphenated-js-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _scratch = Scratch(root.clone());
+        let entry = "src/math/number-check/isEvenNumber.js";
+        let source = root.join(entry);
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(
+            source,
+            "export default function isEvenNumber(n){return n % 2 === 0;}",
+        )
+        .unwrap();
+        let wrapper = render(
+            SourceLanguage::JavaScript,
+            entry,
+            "default",
+            &[("value".into(), ApiScalar::Integer)],
+            &("even".into(), ApiScalar::Boolean),
+            None,
+        )
+        .unwrap();
+        fs::write(root.join("bridge.cjs"), wrapper).unwrap();
+        let image = std::env::var("COMPOSER_NODE_IMAGE_ID").unwrap();
+        assert!(
+            image.len() == 71
+                && image.starts_with("sha256:")
+                && image[7..]
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        );
+        let inspect = Command::new("docker")
+            .args(["image", "inspect", "--format", "{{.Id}}", &image])
+            .output()
+            .unwrap();
+        assert!(inspect.status.success());
+        assert_eq!(String::from_utf8(inspect.stdout).unwrap().trim(), image);
+        let run = |input: serde_json::Value| {
+            let mut child = Command::new("docker")
+                .args([
+                    "run",
+                    "--rm",
+                    "-i",
+                    "--pull=never",
+                    "--network=none",
+                    "--ipc=none",
+                    "--read-only",
+                    "--cap-drop=ALL",
+                    "--security-opt=no-new-privileges",
+                    "--pids-limit=32",
+                    "--memory=256m",
+                    "--cpus=1",
+                    "--user",
+                    "65534:65534",
+                    "--mount",
+                    &format!("type=bind,source={},target=/input,readonly", root.display()),
+                    "--entrypoint",
+                    "timeout",
+                    &image,
+                    "15",
+                    "node",
+                    "/input/bridge.cjs",
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(input.to_string().as_bytes())
+                .unwrap();
+            child.wait_with_output().unwrap()
+        };
+        for (n, expected) in [
+            (0_i64, true),
+            (3, false),
+            (4294967297, false),
+            (4294967298, true),
+            (9007199254740991, false),
+        ] {
+            let result = run(json!({"value":n}));
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap(),
+                json!({"even":expected})
+            );
+        }
+        assert!(!run(json!({"value":9007199254740992_i64})).status.success());
+        assert!(!run(json!({"value":"2"})).status.success());
+        println!("5 independent safe-integer cases and 2 invalid-input rejections passed");
+    }
+
+    #[test]
     fn adapter_rejects_injection_and_uses_typed_scalar_guards() {
         let fields = vec![("text".into(), ApiScalar::Text)];
         let output = ("length".into(), ApiScalar::Integer);
         for (lang, entry) in [
             (SourceLanguage::Python, "main.py"),
             (SourceLanguage::JavaScript, "index.js"),
+            (
+                SourceLanguage::JavaScript,
+                "src/math/number-check/isEvenNumber.js",
+            ),
         ] {
             assert!(
                 render(lang, entry, "length", &fields, &output, None)

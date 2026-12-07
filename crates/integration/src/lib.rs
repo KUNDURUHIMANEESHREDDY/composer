@@ -145,5 +145,6 @@ pub use git_discovery::{
 pub use git_discovery::{RegistryRepositoryHint, registry_repository_hints};
 
 pub use git_discovery::{
-    discover_compact_javascript_description_git, discover_recent_python_description_git,
+    discover_compact_javascript_description_git, discover_javascript_readme_predicate_git,
+    discover_recent_python_description_git,
 };

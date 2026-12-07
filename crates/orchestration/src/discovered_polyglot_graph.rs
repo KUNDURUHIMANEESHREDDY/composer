@@ -35,6 +35,10 @@ pub struct ReviewedSourceApproval {
     pub repository: String,
     pub commit: String,
     pub license_reviewed: bool,
+    /// Restrict an approval to a single reviewed callable file when supplied.
+    /// Legacy receipts without a path retain their original commit-wide scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entrypoint: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -99,6 +103,9 @@ fn approved(c: &ProcessGitCandidate, approvals: &[ReviewedSourceApproval]) -> bo
             && valid_pin(&a.commit)
             && a.commit.eq_ignore_ascii_case(&c.commit)
             && normalize_repo(&a.repository).is_ok_and(|r| r == repo)
+            && a.entrypoint
+                .as_ref()
+                .is_none_or(|path| path == &c.entrypoint)
     })
 }
 fn eligible_candidates<'a>(
@@ -175,7 +182,14 @@ fn validate_request(r: &DiscoveredGraphRequest) -> Result<(), String> {
         return Err("invalid discovery graph request".into());
     }
     if r.approved_sources.iter().any(|a| {
-        normalize_repo(&a.repository).is_err() || !valid_pin(&a.commit) || !a.license_reviewed
+        normalize_repo(&a.repository).is_err()
+            || !valid_pin(&a.commit)
+            || !a.license_reviewed
+            || a.entrypoint.as_deref().is_some_and(|path| {
+                !composer_integration::valid_python_entry(path)
+                    && !composer_integration::valid_javascript_entry(path)
+                    && !matches!(path, "main.mjs" | "index.mjs")
+            })
     }) {
         return Err("invalid source approval; exact commit and license review required".into());
     }
@@ -597,9 +611,18 @@ fn discover(
         } else {
             None
         };
-        if description_query.is_some() {
-            queries.truncate(7);
-        }
+        let readme_predicate = if slot.required_language.as_deref() == Some("JavaScript")
+            && slot.interface.input.len() == 1
+            && slot.interface.output.len() == 1
+        {
+            discovery_query_recovery::literal_operation_query(&slot.interface.description)
+                .filter(|q| q.starts_with("is "))
+        } else {
+            None
+        };
+        queries.truncate(
+            8 - usize::from(description_query.is_some()) - usize::from(readme_predicate.is_some()),
+        );
         let accepts = |language: &str| {
             slot.required_language
                 .as_deref()
@@ -793,6 +816,29 @@ fn discover(
             };
             if sufficient {
                 break;
+            }
+        }
+        // A named-predicate source slice is reserved independently of
+        // compact-candidate diversity. This never admits an unreviewed pin.
+        if let Some(query) = readme_predicate {
+            query_count += 1;
+            attempted_queries.push(
+                json!({"query":query,"description_search":false,"source_readme_search":true}),
+            );
+            match composer_integration::discover_javascript_readme_predicate_git(
+                &query,
+                &r.excluded_owners,
+                &mut github_counts,
+            ) {
+                Ok(report) => {
+                    incomplete_search |= report.search_incomplete || report.inspection_failures > 0;
+                    for c in report.candidates {
+                        if seen.insert(candidate_identity(&c)) {
+                            pool.push(c);
+                        }
+                    }
+                }
+                Err(_) => errors += 1,
             }
         }
         // Two additional same-repository registry probes at most. The
@@ -2322,6 +2368,7 @@ mod tests {
                     repository: repository.into(),
                     commit: commit.into(),
                     license_reviewed,
+                    entrypoint: None,
                 };
             assert!(approved(
                 &candidate,
@@ -2566,6 +2613,7 @@ mod tests {
                 repository: c.repository.clone(),
                 commit: c.commit.clone(),
                 license_reviewed: true,
+                entrypoint: None,
             })
             .collect::<Vec<_>>();
         let mut budget = RegistryRecoveryBudget::default();
@@ -2703,11 +2751,13 @@ mod tests {
                 repository: release.repository.clone(),
                 commit: release.commit.clone(),
                 license_reviewed: true,
+                entrypoint: None,
             },
             ReviewedSourceApproval {
                 repository: "https://github.com/example/undiscovered.git".into(),
                 commit: "e".repeat(40),
                 license_reviewed: true,
+                entrypoint: None,
             },
         ];
         let mut queries = vec![];
@@ -2875,6 +2925,7 @@ mod tests {
                 repository: pool[i].repository.clone(),
                 commit: pool[i].commit.clone(),
                 license_reviewed: true,
+                entrypoint: None,
             })
             .collect::<Vec<_>>();
         let used = BTreeSet::from([normalize_repo(&pool[0].repository).unwrap()]);
@@ -2930,6 +2981,7 @@ mod tests {
                 repository: c.repository.clone(),
                 commit: c.commit.clone(),
                 license_reviewed: true,
+                entrypoint: None,
             })
             .collect::<Vec<_>>();
         let mut rejected = BTreeSet::new();
@@ -2963,8 +3015,16 @@ mod tests {
             repository: "https://github.com/Example/Project".into(),
             commit: "a".repeat(40),
             license_reviewed: true,
+            entrypoint: None,
         };
         assert!(approved(&c, &[a.clone()]));
+        a.entrypoint = Some("other.py".into());
+        assert!(!approved(&c, &[a.clone()]));
+        a.entrypoint = Some("main.py".into());
+        assert!(approved(&c, &[a.clone()]));
+        let mut sibling = c.clone();
+        sibling.entrypoint = "src/other.py".into();
+        assert!(!approved(&sibling, &[a.clone()]));
         a.license_reviewed = false;
         assert!(!approved(&c, &[a.clone()]));
         a.license_reviewed = true;

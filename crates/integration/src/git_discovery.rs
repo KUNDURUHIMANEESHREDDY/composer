@@ -500,36 +500,43 @@ pub fn valid_javascript_entry(entry: &str) -> bool {
     if !(1..=5).contains(&parts.len()) || (parts.len() > 1 && !matches!(parts[0], "src" | "lib")) {
         return false;
     }
-    parts.iter().all(|part| {
+    let excluded = |lower: &str| {
+        matches!(
+            lower,
+            "test"
+                | "tests"
+                | "testing"
+                | "example"
+                | "examples"
+                | "demo"
+                | "demos"
+                | "docs"
+                | "benchmarks"
+                | "scripts"
+                | "dist"
+                | "build"
+                | "coverage"
+                | "node_modules"
+                | "vendor"
+                | "target"
+                | "out"
+        ) || lower.starts_with("test_")
+            || lower.ends_with("_test")
+    };
+    parts.iter().enumerate().all(|(i, part)| {
         let lower = part.to_ascii_lowercase();
         let device = matches!(lower.as_str(), "con" | "prn" | "aux" | "nul")
             || (lower.len() == 4
                 && (lower.starts_with("com") || lower.starts_with("lpt"))
                 && matches!(lower.as_bytes()[3], b'1'..=b'9'));
-        python_module_name(part)
-            && !device
-            && !matches!(
-                lower.as_str(),
-                "test"
-                    | "tests"
-                    | "testing"
-                    | "example"
-                    | "examples"
-                    | "demo"
-                    | "demos"
-                    | "docs"
-                    | "benchmarks"
-                    | "scripts"
-                    | "dist"
-                    | "build"
-                    | "coverage"
-                    | "node_modules"
-                    | "vendor"
-                    | "target"
-                    | "out"
-            )
-            && !lower.starts_with("test_")
-            && !lower.ends_with("_test")
+        let identifier = if i + 1 == parts.len() {
+            python_module_name(part)
+        } else {
+            part.len() <= 64
+                && part.split('-').all(python_module_name)
+                && !lower.split('-').any(excluded)
+        };
+        identifier && !device && !excluded(&lower)
     })
 }
 
@@ -690,7 +697,14 @@ pub fn discover_public_process_git_with_rejections(
     excluded: &[String],
     counts: &mut DiscoveryRejections,
 ) -> Result<ProcessGitDiscovery, VerifiedRustError> {
-    discover_public_process_git_ordered(query, language, limit, excluded, counts, false, false)
+    discover_public_process_git_ordered(
+        query,
+        language,
+        limit,
+        excluded,
+        counts,
+        ProcessSearchMode::General,
+    )
 }
 
 /// One alternative metadata ordering; caller supplies ordinary validated terms,
@@ -701,8 +715,14 @@ pub fn discover_recent_python_description_git(
     excluded: &[String],
     counts: &mut DiscoveryRejections,
 ) -> Result<ProcessGitDiscovery, VerifiedRustError> {
-    let mut report =
-        discover_public_process_git_ordered(query, "Python", limit, excluded, counts, true, false)?;
+    let mut report = discover_public_process_git_ordered(
+        query,
+        "Python",
+        limit,
+        excluded,
+        counts,
+        ProcessSearchMode::RecentDescription,
+    )?;
     // Resolve at most one registry probe per discovered repository. Never
     // substitute a package from another owner with the same project name.
     let mut releases = std::collections::BTreeMap::<String, Vec<ProcessGitCandidate>>::new();
@@ -744,7 +764,127 @@ pub fn discover_compact_javascript_description_git(
     excluded: &[String],
     counts: &mut DiscoveryRejections,
 ) -> Result<ProcessGitDiscovery, VerifiedRustError> {
-    discover_public_process_git_ordered(query, "JavaScript", 8, excluded, counts, false, true)
+    discover_public_process_git_ordered(
+        query,
+        "JavaScript",
+        8,
+        excluded,
+        counts,
+        ProcessSearchMode::CompactDescription,
+    )
+}
+
+fn predicate_search_terms(query: &str) -> Option<(String, String)> {
+    let phrase = query.strip_prefix("is ")?;
+    let words = phrase.split_whitespace().collect::<Vec<_>>();
+    if !(2..=5).contains(&words.len())
+        || !words
+            .iter()
+            .all(|w| (2..=24).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_lowercase()))
+        || phrase.len() > 61
+    {
+        return None;
+    }
+    Some((words.join(" "), format!("is{}", words.join(""))))
+}
+
+// Separate bounded route for libraries embedded in larger repositories.
+// A matching basename is a retrieval hint, never an admission decision.
+fn predicate_source_paths(
+    truncated: bool,
+    total: usize,
+    entries: &[TreeEntry],
+    symbol: &str,
+    counts: &mut DiscoveryRejections,
+) -> Vec<String> {
+    if truncated || total > 2048 || entries.len() > 16 || entries.len() > total {
+        reject(counts, "tree_entry_limit");
+        return vec![];
+    }
+    let mut seen = BTreeSet::new();
+    let mut paths = Vec::new();
+    for (path, kind, mode, size) in entries {
+        if !seen.insert(path.to_ascii_lowercase()) {
+            reject(counts, "ambiguous_tree_path");
+            return vec![];
+        }
+        let name = path.rsplit('/').next().and_then(|p| p.strip_suffix(".js"));
+        if !path.contains('/')
+            || !valid_javascript_entry(path)
+            || name.is_none_or(|n| n.to_ascii_lowercase().replace('_', "") != symbol)
+            || kind != "blob"
+            || mode != "100644"
+            || !(1..=131072).contains(size)
+        {
+            reject(counts, "nonregular_or_oversized_js_source");
+            continue;
+        }
+        paths.push(path.clone());
+    }
+    paths.sort();
+    paths
+}
+
+fn predicate_tree_paths(
+    base: &str,
+    pin: &str,
+    query: &str,
+    counts: &mut DiscoveryRejections,
+) -> Result<Vec<String>, VerifiedRustError> {
+    #[derive(Deserialize)]
+    struct Inventory {
+        truncated: bool,
+        total: usize,
+        entries: Vec<TreeEntry>,
+    }
+    let (_, symbol) = predicate_search_terms(query)
+        .ok_or_else(|| VerifiedRustError::Unsafe("invalid predicate source query".into()))?;
+    // The symbol contains only lowercase ASCII letters. Keep the filtered
+    // response under the existing metadata byte bound, detecting overflow.
+    let filter = format!(
+        r#"{{truncated:.truncated,total:(.tree|length),entries:([.tree[]|select((.path|endswith(".js")) and ((.path|split("/")|last|sub("\\.js$";"")|ascii_downcase|gsub("_";""))=="{symbol}"))|[.path,.type,.mode,(.size//0)]][:17])}}"#
+    );
+    let raw = gh(&[
+        "api",
+        "--hostname",
+        "github.com",
+        &format!("{base}/git/trees/{pin}?recursive=1"),
+        "--jq",
+        &filter,
+    ])?;
+    let inventory: Inventory = serde_json::from_str(&raw)?;
+    Ok(predicate_source_paths(
+        inventory.truncated,
+        inventory.total,
+        &inventory.entries,
+        &symbol,
+        counts,
+    ))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProcessSearchMode {
+    General,
+    RecentDescription,
+    CompactDescription,
+    ReadmePredicate,
+}
+
+/// One bounded README phrase search for a requirement-grounded named predicate.
+/// Public metadata and pinned-source observations remain advisory.
+pub fn discover_javascript_readme_predicate_git(
+    query: &str,
+    excluded: &[String],
+    counts: &mut DiscoveryRejections,
+) -> Result<ProcessGitDiscovery, VerifiedRustError> {
+    discover_public_process_git_ordered(
+        query,
+        "JavaScript",
+        3,
+        excluded,
+        counts,
+        ProcessSearchMode::ReadmePredicate,
+    )
 }
 
 fn discover_public_process_git_ordered(
@@ -753,10 +893,12 @@ fn discover_public_process_git_ordered(
     limit: usize,
     excluded: &[String],
     counts: &mut DiscoveryRejections,
-    recent_description: bool,
-    compact_description: bool,
+    mode: ProcessSearchMode,
 ) -> Result<ProcessGitDiscovery, VerifiedRustError> {
     let names = process_entrypoints(language)?;
+    let recent_description = mode == ProcessSearchMode::RecentDescription;
+    let compact_description = mode == ProcessSearchMode::CompactDescription;
+    let readme_source = mode == ProcessSearchMode::ReadmePredicate;
     let max_limit = if compact_description { 8 } else { 5 };
     if !valid_query(query) || !(1..=max_limit).contains(&limit) {
         return Err(VerifiedRustError::Unsafe(
@@ -775,6 +917,13 @@ fn discover_public_process_git_ordered(
             "size:<=1024"
         }
     );
+    let search = if readme_source {
+        let (phrase, _) = predicate_search_terms(query)
+            .ok_or_else(|| VerifiedRustError::Unsafe("invalid predicate source query".into()))?;
+        format!("\"{phrase}\" in:readme language:JavaScript is:public size:1025..32768")
+    } else {
+        search
+    };
     let query_arg = format!("q={search}");
     let mut args = vec![
         "api",
@@ -792,6 +941,8 @@ fn discover_public_process_git_ordered(
     ];
     if recent_description {
         args.extend(["-f", "sort=updated", "-f", "order=desc"]);
+    } else if readme_source {
+        args.extend(["-f", "sort=stars", "-f", "order=desc"]);
     }
     let raw = gh(&args)?;
     let page: ProcessPage = serde_json::from_str(&raw)?;
@@ -799,7 +950,11 @@ fn discover_public_process_git_ordered(
     let mut examined = 0;
     let mut failures = 0;
     let mut seen = BTreeSet::new();
-    for hit in page.items.into_iter().take(10) {
+    for hit in page
+        .items
+        .into_iter()
+        .take(if readme_source { 5 } else { 10 })
+    {
         if candidates.len() >= limit {
             break;
         }
@@ -812,7 +967,7 @@ fn discover_public_process_git_ordered(
             reject(counts, "repository_policy");
             continue;
         }
-        if hit.size > 1024 {
+        if hit.size > if readme_source { 32768 } else { 1024 } {
             reject(counts, "repository_size");
             continue;
         }
@@ -876,7 +1031,9 @@ fn discover_public_process_git_ordered(
                 .filter(|c| !c.is_control())
                 .take(240)
                 .collect::<String>();
-            let paths = if language == "Python" {
+            let paths = if readme_source {
+                predicate_tree_paths(&base, pin, query, counts)?
+            } else if language == "Python" {
                 python_tree_paths(&base, pin, query, None, counts)?
             } else {
                 let conventional = names
@@ -1441,6 +1598,10 @@ mod npm_discovery_tests {
     #[test]
     fn nested_javascript_source_paths_reject_unsafe_and_generated_entries() {
         assert!(valid_process_entry("JavaScript", "src/parsing/count.js"));
+        assert!(valid_process_entry(
+            "JavaScript",
+            "src/math/number-check/isEven.js"
+        ));
         assert!(valid_process_entry("JavaScript", "lib/normalize.js"));
         assert!(valid_process_entry("JavaScript", "index.js"));
         for path in [
@@ -1453,6 +1614,10 @@ mod npm_discovery_tests {
             "src/CON.js",
             "src/NUL/count.js",
             "src/tests/count.js",
+            "src/unit-tests/count.js",
+            "src/test-fixtures/count.js",
+            "src/check--number/count.js",
+            "src/number-check/CON.js",
             "src/test_count.js",
             "src/count.test.js",
             "src/examples/count.js",
@@ -1464,6 +1629,85 @@ mod npm_discovery_tests {
         ] {
             assert!(!valid_process_entry("JavaScript", path), "{path}");
         }
+    }
+
+    #[test]
+    fn predicate_source_route_keeps_exact_basenames_and_fails_closed_on_bounds() {
+        let file = |p: &str| (p.to_owned(), "blob".into(), "100644".into(), 24);
+        let rows = vec![
+            file("src/math/number-check/isEvenNumber.js"),
+            file("src/math/is_even_number.js"),
+            file("src/unit-tests/isEvenNumber.js"),
+            file("src/math/isOddNumber.js"),
+            (
+                "src/math/unsafe/isEvenNumber.js".into(),
+                "blob".into(),
+                "120000".into(),
+                24,
+            ),
+        ];
+        let mut counts = DiscoveryRejections::new();
+        assert_eq!(
+            predicate_search_terms("is even number"),
+            Some(("even number".into(), "isevennumber".into()))
+        );
+        for bad in [
+            "is number",
+            "is even number repo:x",
+            "is even number\" in:readme",
+            "check even number",
+        ] {
+            assert!(predicate_search_terms(bad).is_none());
+        }
+        assert_eq!(
+            predicate_source_paths(false, 900, &rows, "isevennumber", &mut counts),
+            vec![
+                "src/math/is_even_number.js",
+                "src/math/number-check/isEvenNumber.js"
+            ]
+        );
+        assert!(predicate_source_paths(true, 900, &rows, "isevennumber", &mut counts).is_empty());
+        assert!(predicate_source_paths(false, 2049, &rows, "isevennumber", &mut counts).is_empty());
+        assert!(
+            predicate_source_paths(
+                false,
+                900,
+                &vec![file("src/a/isEvenNumber.js"); 17],
+                "isevennumber",
+                &mut counts
+            )
+            .is_empty()
+        );
+        assert!(
+            predicate_source_paths(
+                false,
+                900,
+                &[file("src/a/isEvenNumber.js"), file("src/A/isEvenNumber.js")],
+                "isevennumber",
+                &mut counts
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    #[ignore = "live GitHub metadata and pinned source inspection; does not execute candidates"]
+    fn live_readme_predicate_recovers_qualified_source() {
+        let mut counts = DiscoveryRejections::new();
+        let result =
+            discover_javascript_readme_predicate_git("is power of two", &[], &mut counts).unwrap();
+        for candidate in &result.candidates {
+            println!(
+                "PINNED {} {} {}",
+                candidate.repository, candidate.commit, candidate.entrypoint
+            );
+        }
+        assert!(result.candidates.iter().any(|c| {
+            c.repository
+                .eq_ignore_ascii_case("https://github.com/trekhleb/javascript-algorithms.git")
+                && c.commit == "85293e3e2b88f4d2ce330d956b139cf628aa1e82"
+                && c.entrypoint == "src/algorithms/math/is-power-of-two/isPowerOfTwo.js"
+        }));
     }
 
     #[test]
