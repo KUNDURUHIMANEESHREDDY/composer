@@ -1629,6 +1629,170 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "requires pinned local Node image; first-party fixture only"]
+    fn live_nested_default_export_materialization_reproduction() {
+        struct Select;
+        impl CompositionModel for Select {
+            fn complete(&self, _: &str, input: &Value) -> Result<String, String> {
+                assert!(!input.to_string().contains("expected_output"));
+                let choices = input["input"]["candidates"].as_array().unwrap();
+                assert_eq!(choices.len(), 1);
+                Ok(json!({"candidate_id":choices[0]["candidate_id"]}).to_string())
+            }
+        }
+        let root = std::env::temp_dir().join(format!(
+            "cg-esm-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let _guard = Scratch(root.clone());
+        let image = std::env::var("COMPOSER_NODE_IMAGE_ID").unwrap();
+        let entry = Path::new("src/math/number-check/isEvenNumber.js");
+        let interface: ReviewedProcessInterface = serde_json::from_value(json!({
+            "description":"Determine whether an integer is even",
+            "input":[{"name":"number","kind":"integer","description":"integer"}],
+            "output":[{"name":"even","kind":"boolean","description":"parity"}]
+        }))
+        .unwrap();
+        let cases = [
+            (16_i64, true),
+            (3, false),
+            (0, true),
+            (4294967297, false),
+            (4294967298, true),
+            (9007199254740991, false),
+        ]
+        .into_iter()
+        .map(|(n, even)| PolyglotContractCase {
+            input: json!({"number":n}),
+            expected_output: json!({"even":even}),
+        })
+        .collect::<Vec<_>>();
+        for (label, export, should_fail) in [
+            (
+                "default",
+                "export default function isEvenNumber(n) { return n % 2 === 0; }\n",
+                true,
+            ),
+            (
+                "named",
+                "export function isEvenNumber(n) { return n % 2 === 0; }\n",
+                false,
+            ),
+        ] {
+            let work = root.join(label);
+            let source = work.join("source");
+            fs::create_dir_all(source.join(entry.parent().unwrap())).unwrap();
+            fs::write(source.join(entry), export).unwrap();
+            fs::write(source.join("LICENSE"), "MIT License\n").unwrap();
+            fs::write(
+                source.join("package.json"),
+                r#"{"name":"composer-parity-fixture","version":"1.0.0","dependencies":{}}"#,
+            )
+            .unwrap();
+            let analysis = analyze_repository(&source).unwrap();
+            let (seeds, shortlist) = materialization_seeds(
+                &analysis,
+                entry,
+                SourceLanguage::JavaScript,
+                &interface,
+                export,
+            )
+            .unwrap();
+            assert!(shortlist.is_empty());
+            let symbols = analysis
+                .symbols
+                .iter()
+                .filter(|s| {
+                    s.file_path == entry
+                        && s.parent_symbol_id.is_none()
+                        && s.kind == SymbolKind::Function
+                })
+                .map(|s| s.name.clone())
+                .collect::<Vec<_>>();
+            assert_eq!(symbols, vec!["isEvenNumber"]);
+            let capsule = work.join("capsule");
+            create_feature_capsule(
+                &analysis,
+                &CapsuleOptions {
+                    capability_id: format!("esm-{label}"),
+                    description: interface.description.clone(),
+                    seed_symbol_ids: seeds,
+                    output_dir: capsule.clone(),
+                },
+            )
+            .unwrap();
+            verify_capsule(&capsule).unwrap();
+            fs::remove_dir_all(&source).unwrap();
+            let cache = work.join("cache");
+            fs::create_dir(&cache).unwrap();
+            let proof = composer_integration::provision_verified_manifest(
+                &capsule,
+                &work.join("provision"),
+                "npm",
+                &cache,
+                &image,
+            )
+            .unwrap();
+            assert_eq!(proof["runtime_image_id"], image);
+            assert_eq!(proof["manifest_requirements"], json!({}));
+            let build = |derived: &Path, symbols: &[String]| {
+                crate::library_process::prepare_library_process(
+                    &Select,
+                    crate::library_process::LibraryProcessRequest {
+                        original: &capsule,
+                        derived,
+                        entry,
+                        language: SourceLanguage::JavaScript,
+                        symbols,
+                        interface: &interface,
+                        runtime_image_id: &image,
+                        cases: &cases,
+                        preflight_cases: Some(&cases),
+                    },
+                )
+            };
+            let derived = work.join("derived");
+            let result = build(&derived, &symbols);
+            if should_fail {
+                let error = result.unwrap_err();
+                assert_eq!(
+                    error,
+                    "library callable execution failed at independent case 1"
+                );
+                let bridge =
+                    fs::read_to_string(derived.join("source/composer_library_process.cjs"))
+                        .unwrap();
+                assert!(bridge.contains("isEvenNumber"));
+                let observed = composer_intelligence::inspect_js_unary_callables(export);
+                assert_eq!(observed.len(), 1);
+                assert_eq!(observed[0].symbol, "default");
+                assert_eq!(observed[0].declared_name.as_deref(), Some("isEvenNumber"));
+                println!(
+                    "REPRODUCED_DEFAULT_EXPORT_FAILURE: {error}; declared=isEvenNumber actual_export=default"
+                );
+                // Diagnostic control only: supply the actual exported identity to
+                // the same unmodified bridge and preflight path. Not a production fix.
+                build(&work.join("control"), &["default".into()]).unwrap();
+                println!(
+                    "EXPLICIT_DEFAULT_CONTROL: {} independent contracts passed",
+                    cases.len()
+                );
+            } else {
+                result.unwrap();
+                println!(
+                    "NAMED_EXPORT_CONTROL: {} independent contracts passed",
+                    cases.len()
+                );
+            }
+        }
+    }
+
     /// Exercise the real construction planning seam on unchanged acceptance
     /// fixtures without acquiring, installing or executing any upstream code.
     #[test]
