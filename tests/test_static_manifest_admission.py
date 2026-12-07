@@ -94,6 +94,39 @@ class StaticManifestTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     manifest.static_requirements("python", root)
 
+    def test_standalone_setup_py_reads_literal_dependencies_without_execution(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "setup.py").write_text(
+                'from setuptools import setup, find_packages\n'
+                'setup(name="example", version="1.0", packages=find_packages(where="src"),\n'
+                '      package_dir={"": "src"}, install_requires=[], python_requires=">=3.6",\n'
+                '      long_description=open("README.md").read())\n', encoding="utf-8")
+            # README does not exist; a parser must never evaluate open().
+            requirements, evidence = manifest.static_requirements("python", root)
+            self.assertEqual(requirements, {})
+            self.assertEqual(evidence["path"], "setup.py")
+            self.assertEqual(evidence["python_requires"], ">=3.6")
+
+    def test_standalone_setup_py_rejects_dynamic_or_ambiguous_declarations(self):
+        bodies = [
+            'setup(name="x", install_requires=load_requirements(), python_requires=">=3.6")',
+            'setup(name="x", install_requires=[], python_requires=">=3.6", **extra)',
+            'setup(name="x", install_requires=[], python_requires=">=3.6", extras_require={"x": ["click"]})',
+            'setup(name="x", python_requires=">=3.6")',
+            'setup(name="x", install_requires=["click"], python_requires=get_version())',
+            'setup(name="x", install_requires=[], python_requires=">=3.6")\nsetup(name="other")',
+            'setup(name="x", install_requires=[], python_requires=">=3.6", long_description=side_effect())',
+            'setup(name="x", install_requires=[], python_requires=">=3.6", packages=find_packages(**other))',
+            'setup(name="x", install_requires=[], python_requires=">=3.6")\nraise RuntimeError("no")',
+        ]
+        for body in bodies:
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "setup.py").write_text("from setuptools import setup, find_packages\n"+body+"\n", encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    manifest.static_requirements("python", root)
+
     def test_explicit_static_dependencies_remain_supported(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

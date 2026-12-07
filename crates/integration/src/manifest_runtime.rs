@@ -33,6 +33,18 @@ pub fn provision_verified_manifest(
         .any(|f| f.capsule_path.replace('\\', "/") == "context/manifests/pyproject.toml")
     {
         "pyproject.toml"
+    } else if verified
+        .manifest
+        .files
+        .iter()
+        .any(|f| f.capsule_path.replace('\\', "/") == "context/manifests/setup.py")
+        && !verified
+            .manifest
+            .files
+            .iter()
+            .any(|f| f.capsule_path.replace('\\', "/") == "context/manifests/requirements.txt")
+    {
+        "setup.py"
     } else {
         "requirements.txt"
     };
@@ -103,4 +115,91 @@ pub fn provision_verified_manifest(
         ));
     }
     Ok(proof)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use composer_intelligence::{CapsuleOptions, analyze_repository, create_feature_capsule};
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    #[ignore = "requires pinned Python Docker image and exact standalone manifest bytes"]
+    fn live_standalone_setup_manifest_provisioning() {
+        let image = std::env::var("COMPOSER_PYTHON_IMAGE_ID").unwrap();
+        let manifest = fs::read(std::env::var("COMPOSER_STATIC_SETUP_MANIFEST").unwrap()).unwrap();
+        let root =
+            std::env::temp_dir().join(format!("composer-setup-manifest-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _scratch = Scratch(root.clone());
+        let cache = root.join("cache");
+        fs::create_dir(&cache).unwrap();
+        let capsule = |label: &str, bytes: &[u8]| {
+            let source = root.join(label);
+            fs::create_dir(&source).unwrap();
+            fs::write(
+                source.join("main.py"),
+                "def sample(value):\n    return value\n",
+            )
+            .unwrap();
+            fs::write(source.join("setup.py"), bytes).unwrap();
+            fs::write(source.join("LICENSE-MIT"), "MIT License\n").unwrap();
+            let graph = analyze_repository(&source).unwrap();
+            let seed = graph.symbols.iter().find(|s| s.name == "sample").unwrap();
+            let output = root.join(format!("{label}-capsule"));
+            create_feature_capsule(
+                &graph,
+                &CapsuleOptions {
+                    capability_id: label.into(),
+                    description: "First-party manifest admission control".into(),
+                    seed_symbol_ids: vec![seed.id.clone()],
+                    output_dir: output.clone(),
+                },
+            )
+            .unwrap();
+            output
+        };
+        let valid = capsule("valid", &manifest);
+        let result =
+            provision_verified_manifest(&valid, &root.join("valid-work"), "python", &cache, &image)
+                .unwrap();
+        assert_eq!(result["manifest"]["path"], "setup.py");
+        assert_eq!(
+            result["manifest"]["sha256"],
+            format!("{:x}", Sha256::digest(&manifest))
+        );
+        assert_eq!(result["manifest_requirements"], serde_json::json!({}));
+        assert_eq!(result["runtime_image_id"], image);
+        assert_eq!(result["behavior_verified"], false);
+
+        let invalid = capsule("dynamic", b"from setuptools import setup\nsetup(name='x', install_requires=load_requirements(), python_requires='>=3.6')\n");
+        assert!(
+            provision_verified_manifest(
+                &invalid,
+                &root.join("dynamic-work"),
+                "python",
+                &cache,
+                &image
+            )
+            .is_err()
+        );
+        fs::write(valid.join("context/manifests/setup.py"), b"changed").unwrap();
+        assert!(
+            provision_verified_manifest(
+                &valid,
+                &root.join("tampered-work"),
+                "python",
+                &cache,
+                &image
+            )
+            .is_err()
+        );
+        assert!(!root.join("tampered-work").exists());
+    }
 }

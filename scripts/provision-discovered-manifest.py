@@ -5,6 +5,7 @@ build hooks, npm lifecycle scripts, or a model-generated command. Acquisition
 of an independently reviewed local cache is deliberately a separate gate.
 """
 import argparse
+import ast
 import configparser
 import hashlib
 import importlib.util
@@ -89,6 +90,66 @@ def verify_python_runtime(base,requires):
     return actual
 
 
+def standalone_setup_requirements(raw):
+    """Recognize a small declarative subset; never evaluate a setup script."""
+    try:
+        body = ast.parse(raw.decode("utf-8")).body
+    except (UnicodeError, SyntaxError, RecursionError) as exc:
+        raise ValueError("invalid static setup.py") from exc
+    if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
+        body = body[1:]
+    p.require(len(body) == 2 and isinstance(body[0], ast.ImportFrom)
+              and body[0].module == "setuptools" and body[0].level == 0,
+              "unsupported setup.py statements")
+    names = [a.name for a in body[0].names]
+    p.require(len(names) == len(set(names)) and "setup" in names and set(names) <= {"setup", "find_packages"}
+              and all(a.asname is None for a in body[0].names), "unsupported setup.py imports")
+    call = body[1].value if isinstance(body[1], ast.Expr) else None
+    p.require(isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+              and call.func.id == "setup" and not call.args, "one declarative setup call required")
+    allowed = {"name", "version", "description", "long_description", "long_description_content_type",
+               "author", "author_email", "url", "license", "classifiers", "packages", "package_dir",
+               "python_requires", "install_requires", "include_package_data", "zip_safe", "keywords"}
+    fields = {}
+    for kw in call.keywords:
+        p.require(kw.arg in allowed and kw.arg not in fields, "unsupported or duplicate setup.py field")
+        node = kw.value
+        if kw.arg == "packages" and isinstance(node, ast.Call):
+            p.require("find_packages" in names and isinstance(node.func, ast.Name)
+                      and node.func.id == "find_packages" and not node.args
+                      and len(node.keywords) <= 1
+                      and all(k.arg == "where" and isinstance(k.value, ast.Constant)
+                              and k.value.value in (".", "src") for k in node.keywords),
+                      "unsupported static package discovery")
+            fields[kw.arg] = None
+        elif kw.arg == "long_description" and isinstance(node, ast.Call):
+            # Accept the shape of a conventional README reference as metadata.
+            # Do not open the referenced file or call either function.
+            reader = node.func.value if isinstance(node.func, ast.Attribute) and node.func.attr == "read" else None
+            p.require(not node.args and not node.keywords and isinstance(reader, ast.Call)
+                      and isinstance(reader.func, ast.Name) and reader.func.id == "open"
+                      and not reader.keywords and len(reader.args) == 1
+                      and isinstance(reader.args[0], ast.Constant)
+                      and reader.args[0].value in ("README.md", "README.rst", "README.txt"),
+                      "unsupported setup.py description expression")
+            fields[kw.arg] = None
+        else:
+            try:
+                # Literal metadata only; no calls, variables, or comprehensions.
+                p.require(all(isinstance(n, (ast.Constant, ast.List, ast.Tuple, ast.Dict, ast.Load))
+                              for n in ast.walk(node)), "dynamic setup.py field refused")
+                fields[kw.arg] = ast.literal_eval(node)
+            except (ValueError, TypeError, RecursionError) as exc:
+                raise ValueError("nonliteral setup.py field refused") from exc
+    lines = fields.get("install_requires")
+    requires = fields.get("python_requires")
+    p.require(isinstance(lines, list) and all(isinstance(x, str) for x in lines),
+              "explicit literal install_requires list required")
+    p.require(isinstance(requires, str) and requires.startswith(("==", "!=", ">=", "<=", ">", "<")),
+              "explicit static Python version constraint required")
+    return lines, poetry_constraint(requires)
+
+
 def static_requirements(ecosystem,root):
     def read(name):
         path=root/name
@@ -152,6 +213,9 @@ def static_requirements(ecosystem,root):
                 p.require(isinstance(backend_dynamic,dict) and "dependencies" not in backend_dynamic,
                           "dynamic setuptools dependencies refused")
                 lines=project.get("dependencies",[])
+        elif (root/"setup.py").exists() and not (root/"requirements.txt").exists():
+            raw,evidence=read("setup.py")
+            lines,evidence["python_requires"]=standalone_setup_requirements(raw)
         else:
             raw,evidence=read("requirements.txt")
             lines=[line.strip() for line in raw.decode("utf-8").splitlines() if line.strip() and not line.lstrip().startswith("#")]
