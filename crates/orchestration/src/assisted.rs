@@ -81,7 +81,7 @@ fn structured_schema(system: &str) -> Value {
     }
     #[cfg(test)]
     if system == crate::registry_polyglot::recovery::CONTEXT_DISCOVERY_SEARCH {
-        return crate::registry_polyglot::recovery::stage_search_schema();
+        return crate::registry_polyglot::recovery::context_discovery_schema();
     }
     #[cfg(test)]
     if system == crate::registry_polyglot::recovery::OPERATION_EXTRACT {

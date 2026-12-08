@@ -1,5 +1,5 @@
 from pathlib import Path
-import argparse, hashlib, json, os, subprocess, time
+import argparse, hashlib, json, os, subprocess, time, urllib.request
 p=argparse.ArgumentParser()
 p.add_argument("--exe",type=Path,required=True)
 p.add_argument("--output",type=Path,required=True)
@@ -15,17 +15,32 @@ cases=json.loads(fixture.read_bytes())
 groups=[[c for c in cases if c["language"]==lang] for lang in ("python","javascript","rust","go","c")]
 order=[g[i] for i in range(4) for g in groups]
 assert args.exe.is_file() and not args.output.exists()
+model_digest="68ceab7e468a31c988b44d5a4984a0e21f58c4f7158c6ce29c1804babac38df7"
+def provider_ready():
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:11434/api/tags",timeout=3) as response:
+            models=json.load(response)["models"]
+        return any(m.get("name")=="gemma3:4b" and m.get("digest")==model_digest for m in models)
+    except (OSError,ValueError,KeyError,TypeError):
+        return False
+if not provider_ready():
+    p.exit(2,"provider unavailable or model digest mismatch before benchmark\n")
 args.output.mkdir(parents=True)
-summary={"fixture_sha256":sha(fixture.read_bytes()),"executable_sha256":sha(args.exe.read_bytes()),"model":"gemma3:4b","method":args.method,"round":1,"total":20,"case_timeout_seconds":args.case_timeout,"budget_seconds":args.budget,"cases":[],"upstream_execution_attempted":False}
+summary={"fixture_sha256":sha(fixture.read_bytes()),"executable_sha256":sha(args.exe.read_bytes()),"model":"gemma3:4b","model_digest":model_digest,"method":args.method,"round":1,"total":20,"case_timeout_seconds":args.case_timeout,"budget_seconds":args.budget,"cases":[],"upstream_execution_attempted":False}
 start=time.monotonic()
 def save():
     summary["elapsed_seconds"]=round(time.monotonic()-start,2)
-    summary["completed"]=sum(c["status"] in ("passed","failed","native_advisory","timeout") for c in summary["cases"])
+    summary["completed"]=sum(c["status"] in ("passed","failed","native_advisory","timeout","provider_failure") for c in summary["cases"])
     summary["verified"]=sum(c["status"]=="passed" for c in summary["cases"])
     temp=args.output/"summary.tmp"
     temp.write_text(json.dumps(summary,indent=2)+"\n",encoding="utf-8")
     temp.replace(args.output/"summary.json")
+provider_failed=False
 for c in order:
+    if provider_failed or not provider_ready():
+        provider_failed=True
+        summary['cases'].append({'id':c['id'],'language':c['language'],'expected':c['expected'],'status':'unexecuted_provider'})
+        save();continue
     remain=args.budget-(time.monotonic()-start)
     if remain<5:
         summary["cases"].append({"id":c["id"],"language":c["language"],"expected":c["expected"],"status":"unexecuted_budget"})
@@ -52,7 +67,10 @@ for c in order:
         if len(results)==1 and results[0]["id"]==c["id"] and results[0]["expected"]==c["expected"]:
             v=results[0]
             if code==0 and v["passed"] and v["selected"] and v["metadata_confirmed"]: status="passed"
-            elif c["language"]=="c" and v["native_advisory_only"]:status="native_advisory"
+            elif v.get("error")=="local provider transient transport failure":
+                status="provider_failure"
+                provider_failed=True
+            elif c["language"]=="c" and v["native_advisory_only"] and v.get("error") is None:status="native_advisory"
     (args.output/(c["id"]+".log")).write_bytes(output)
     row={"id":c["id"],"language":c["language"],"expected":c["expected"],"status":status,"exit_code":code,"elapsed_seconds":round(time.monotonic()-t,2),"events":events,"log_sha256":sha(output)}
     summary["cases"].append(row);save()
