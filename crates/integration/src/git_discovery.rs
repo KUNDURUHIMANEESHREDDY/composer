@@ -363,6 +363,7 @@ pub struct ProcessProtocolHint {
     pub library_export_marker: bool,
     pub direct_json_process_hint: bool,
     pub unary_apis: Vec<PublicUnaryApi>,
+    pub multi_argument_declarations: Vec<composer_intelligence::MultiArgumentCallable>,
 }
 fn protocol_hint(language: &str, source: &str) -> ProcessProtocolHint {
     let (stdin, stdout, json, exports) = match language {
@@ -391,6 +392,7 @@ fn protocol_hint(language: &str, source: &str) -> ProcessProtocolHint {
         library_export_marker: exports,
         direct_json_process_hint: stdin && stdout && json,
         unary_apis: vec![],
+        multi_argument_declarations: vec![],
     }
 }
 #[cfg(test)]
@@ -442,6 +444,13 @@ impl ProcessGitCandidate {
         let mut hint = protocol_hint(&self.language, &source);
         if hint.library_export_marker && !hint.direct_json_process_hint {
             hint.unary_apis = inspect_unary_source(&self.language, &self.entrypoint, &source);
+            let language = if self.language == "Python" {
+                composer_intelligence::SourceLanguage::Python
+            } else {
+                composer_intelligence::SourceLanguage::JavaScript
+            };
+            hint.multi_argument_declarations =
+                composer_intelligence::inspect_multi_argument_callables(language, &source);
         }
         Ok(hint)
     }

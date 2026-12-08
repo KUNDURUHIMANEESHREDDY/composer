@@ -228,23 +228,74 @@ fn process_search_queries(inferred: &crate::InferredComponentQuery) -> Vec<Strin
     }
     queries
 }
+// Search context uses only the reviewed interface, never independent cases,
+// source approvals, or runtime identities. Preserve the established unary
+// route; multi-field components need more than a generic operation label.
+fn contract_search_purpose(interface: &ReviewedProcessInterface, purpose: &str) -> String {
+    if interface.input.len() == 1 && interface.output.len() == 1 {
+        return purpose.to_owned();
+    }
+    let bounded = |value: &str, limit: usize| {
+        let mut result = String::new();
+        for c in value.chars().filter(|c| !c.is_control()) {
+            if result.len() + c.len_utf8() > limit {
+                break;
+            }
+            result.push(c);
+        }
+        result
+    };
+    let mut context = bounded(purpose, 192);
+    for (direction, fields) in [("input", &interface.input), ("output", &interface.output)] {
+        context.push_str(if direction == "input" {
+            "; inputs: "
+        } else {
+            "; outputs: "
+        });
+        // Reserve room for both directions even when one has many fields.
+        let mut summary = String::new();
+        for field in fields {
+            let kind = match field.kind {
+                composer_integration::ApiScalar::Text => "text",
+                composer_integration::ApiScalar::Integer => "integer",
+                composer_integration::ApiScalar::Boolean => "boolean",
+            };
+            let entry = format!(
+                "{} {} {}; ",
+                bounded(&field.name, 32),
+                kind,
+                bounded(&field.description, 48)
+            );
+            if summary.len() + entry.len() > 140 {
+                break;
+            }
+            summary.push_str(&entry);
+        }
+        context.push_str(&summary);
+    }
+    context
+}
 fn infer_slot_queries(
     provider: &dyn CompositionModel,
     slot: &DiscoverySlot,
     purpose: &str,
 ) -> Result<Vec<String>, String> {
+    let contract_purpose = contract_search_purpose(&slot.interface, purpose);
     let mut queries = if let Some(language) = slot.required_language.as_deref() {
         let language = if language == "Python" {
             "python"
         } else {
             "javascript"
         };
-        let mut exact =
-            crate::registry_polyglot::infer_graph_registry_names(provider, language, purpose)
-                .unwrap_or_default();
+        let mut exact = crate::registry_polyglot::infer_graph_registry_names(
+            provider,
+            language,
+            &contract_purpose,
+        )
+        .unwrap_or_default();
         // Preserve the existing descriptive discovery route as a fallback.
         // An architecture inference failure must not discard exact names.
-        if let Ok(inferred) = crate::infer_reviewed_component_query(provider, purpose) {
+        if let Ok(inferred) = crate::infer_reviewed_component_query(provider, &contract_purpose) {
             for q in process_search_queries(&inferred) {
                 if !exact
                     .iter()
@@ -256,7 +307,7 @@ fn infer_slot_queries(
         }
         exact
     } else {
-        let inferred = crate::infer_reviewed_component_query(provider, purpose)?;
+        let inferred = crate::infer_reviewed_component_query(provider, &contract_purpose)?;
         process_search_queries(&inferred)
     };
     // Predicate phrasing often corresponds to a registry utility name.
@@ -278,6 +329,13 @@ fn infer_slot_queries(
         );
     } else {
         queries.truncate(7);
+    }
+    if slot.interface.input.len() != 1 || slot.interface.output.len() != 1 {
+        queries = discovery_query_recovery::multifield_grounded_queries(
+            &slot.interface.description,
+            slot.required_language.as_deref(),
+            queries,
+        );
     }
     Ok(queries)
 }
@@ -499,6 +557,42 @@ fn callable_observations(
     rows.truncate(16);
     rows
 }
+// Observed parameter counts and names are advisory syntax, not a callable
+// binding or proof of output shape. Keep all candidates for review.
+fn multi_argument_observations(
+    interface: &ReviewedProcessInterface,
+    purpose: &str,
+    declarations: &[composer_intelligence::MultiArgumentCallable],
+) -> Vec<Value> {
+    let arity = interface.input.len();
+    let mut rows = declarations.iter().map(|decl| {
+        json!({
+            "symbol":decl.symbol, "parameters":decl.parameters,
+            "required_parameters":decl.required_parameters, "line":decl.line,
+            "arity_plausible": decl.required_parameters <= arity && arity <= decl.parameters.len(),
+            "callable_name_match_score": discovery_relevance::match_score(purpose, ("", &decl.symbol, "")),
+            "field_name_matches": interface.input.iter().filter(|f|
+                decl.parameters.iter().any(|p| p.eq_ignore_ascii_case(&f.name))).count(),
+            "export_verified":false,"behavior_verified":false
+        })
+    }).collect::<Vec<_>>();
+    rows.sort_by_key(|row| std::cmp::Reverse(multi_argument_priority(std::slice::from_ref(row))));
+    rows.truncate(16);
+    rows
+}
+
+fn multi_argument_priority(rows: &[Value]) -> (u64, u64) {
+    rows.iter()
+        .filter(|row| row["arity_plausible"] == true)
+        .map(|row| {
+            (
+                row["callable_name_match_score"].as_u64().unwrap_or(0),
+                row["field_name_matches"].as_u64().unwrap_or(0),
+            )
+        })
+        .max()
+        .unwrap_or_default()
+}
 fn callable_rank(rows: &[Value]) -> u8 {
     if rows.iter().any(|r| {
         r["type_evidence"] == "declared_compatible"
@@ -581,6 +675,7 @@ fn discover(
         let mut registry_budget = RegistryRecoveryBudget::default();
         let mut registry_recovered_candidates = 0usize;
         let mut callable_evidence = std::collections::BTreeMap::new();
+        let mut multi_argument_evidence = std::collections::BTreeMap::new();
         let advisory_unary = r.approved_sources.is_empty()
             && slot.interface.input.len() == 1
             && slot.interface.output.len() == 1;
@@ -795,7 +890,11 @@ fn discover(
             // A single hit is not enough to establish a meaningful choice.
             // In the construction phase, search until an approved candidate
             // reappears or the original bounded query inventory is exhausted.
-            let sufficient = if r.approved_sources.is_empty() {
+            let sufficient = if r.approved_sources.is_empty() && !advisory_unary {
+                // Multi-field signatures are not yet proven by protocol markers.
+                // Never let broad metadata matches exhaust the bounded search early.
+                false
+            } else if r.approved_sources.is_empty() {
                 let repositories = pool
                     .iter()
                     .filter(|c| {
@@ -878,6 +977,20 @@ fn discover(
             })
         });
         protocol_rejected += before - pool.len();
+        if r.approved_sources.is_empty() && !advisory_unary {
+            for c in &pool {
+                if let Ok(hint) = inspect_protocol(cache, c) {
+                    multi_argument_evidence.insert(
+                        candidate_identity(c),
+                        multi_argument_observations(
+                            &slot.interface,
+                            purpose,
+                            &hint.multi_argument_declarations,
+                        ),
+                    );
+                }
+            }
+        }
         if r.approved_sources.is_empty() {
             rank_review_candidates(purpose, &mut pool);
             if advisory_unary {
@@ -894,6 +1007,14 @@ fn discover(
                         },
                     ))
                 });
+            } else {
+                pool.sort_by_key(|c| {
+                    std::cmp::Reverse(
+                        multi_argument_evidence
+                            .get(&candidate_identity(c))
+                            .map_or((0, 0), |rows| multi_argument_priority(rows)),
+                    )
+                });
             }
         }
         let relevance_evidence = pool
@@ -904,6 +1025,7 @@ fn discover(
                     "metadata_match_score":discovery_relevance::match_score(purpose,
                         (&c.repository, &c.entrypoint, &c.description)),
                     "callable_observations":callable_evidence.get(&candidate_identity(c)),
+                    "multi_argument_observations":multi_argument_evidence.get(&candidate_identity(c)),
                     "declared_type_shortlist":advisory_unary && callable_evidence.get(&candidate_identity(c))
                         .is_some_and(|rows|callable_rank(rows)>=2),
                     "behavior_verified":false
@@ -930,8 +1052,8 @@ fn discover(
         }
         gap_evidence.push(gap);
         diagnostics.push(
-            json!({"capability_gap":gap_diagnostic(gap),"slot":i,"inferred_purpose":purpose,"reviewed_description":slot.interface.description,"attempted_queries":attempted_queries,"approved_candidates":approved_count,"queries_attempted":query_count,"search_failures":errors,"registry_recovery_attempts":registry_recovery_attempts,"registry_recovered_candidates":registry_recovered_candidates,
-            "pypi_rejections":pypi_counts,"github_rejections":github_counts,"npm_rejections":npm_counts,"npm_release_tag_review_hints":tag_hints,"semantic_rejections":0,"ranking_method":if advisory_unary {"ast_unary_type_evidence_then_metadata_overlap"} else {"bounded_metadata_term_overlap"},"ranking_evidence":relevance_evidence,
+            json!({"capability_gap":gap_diagnostic(gap),"slot":i,"inferred_purpose":purpose,"reviewed_description":slot.interface.description,"contract_search_context":contract_search_purpose(&slot.interface,purpose),"attempted_queries":attempted_queries,"approved_candidates":approved_count,"queries_attempted":query_count,"search_failures":errors,"registry_recovery_attempts":registry_recovery_attempts,"registry_recovered_candidates":registry_recovered_candidates,
+            "pypi_rejections":pypi_counts,"github_rejections":github_counts,"npm_rejections":npm_counts,"npm_release_tag_review_hints":tag_hints,"semantic_rejections":0,"ranking_method":if advisory_unary {"ast_unary_type_evidence_then_metadata_overlap"} else if r.approved_sources.is_empty() {"advisory_multi_argument_declaration_then_metadata_overlap"} else {"bounded_metadata_term_overlap"},"ranking_evidence":relevance_evidence,
             "graph_protocol_rejections":protocol_rejected,"protocol_inspection_cache_hits":cache.hits()-initial_hits,"eligible_candidates":pool.len(),"distinct_repositories":pool.iter().filter_map(|c| normalize_repo(&c.repository).ok()).collect::<BTreeSet<_>>().len()}),
         );
         if pool.is_empty() {
@@ -1431,7 +1553,7 @@ pub fn construct_discovered_polyglot_graph(
             .collect::<Vec<_>>()
                     };
                     let ((candidate_index, chosen), fallback) = crate::construction_timing::measure("candidate_selection", || choose_eligible_candidate(
-                        provider, &r.slots[i].interface.description, &eligible, candidates,
+                        provider, &contract_search_purpose(&r.slots[i].interface, &r.slots[i].interface.description), &eligible, candidates,
                     )).map_err(|_| format!("slot {i}: candidate selection failed; attempt={}; eligible={}; recovery_evidence={}",
                         attempt+1, eligible.len(), json!(recovery_evidence)))?;
                     if singleton {
@@ -2097,6 +2219,94 @@ mod tests {
         assert!(failures.is_empty(), "{failures:?}");
     }
 
+    #[test]
+    fn multi_argument_ranking_is_advisory_and_prefers_relevant_plausible_arity() {
+        let interface: ReviewedProcessInterface = serde_json::from_value(json!({
+            "description":"Compare two labels",
+            "input":[{"name":"left","kind":"text","description":"first label"},
+                     {"name":"right","kind":"text","description":"second label"}],
+            "output":[{"name":"result","kind":"integer","description":"distance"}]
+        }))
+        .unwrap();
+        let declarations = composer_intelligence::inspect_multi_argument_callables(
+            composer_intelligence::SourceLanguage::JavaScript,
+            "function compare(left,right) { return 0; } function compareLabels(a,b,c,d) { return 1; } function unrelated(a,b) { return 2; }",
+        );
+        let rows = multi_argument_observations(&interface, "Compare labels", &declarations);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["symbol"], "compare");
+        assert_eq!(rows[0]["field_name_matches"], 2);
+        assert!(
+            rows.iter()
+                .all(|r| r["behavior_verified"] == false && r["export_verified"] == false)
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r["symbol"] == "compareLabels" && r["arity_plausible"] == false)
+        );
+    }
+    #[test]
+    fn multifield_search_inference_receives_schema_but_not_independent_cases() {
+        struct Capture(std::cell::RefCell<Vec<Value>>);
+        impl CompositionModel for Capture {
+            fn complete(&self, system: &str, payload: &Value) -> Result<String, String> {
+                self.0.borrow_mut().push(payload.clone());
+                if system == crate::registry_polyglot::GRAPH_PACKAGE_SYSTEM {
+                    Ok(r#"{"package_candidates":["reservation"]}"#.into())
+                } else {
+                    Err("descriptive inference unavailable".into())
+                }
+            }
+        }
+        let slot: DiscoverySlot = serde_json::from_value(json!({
+            "interface":{"description":"Reserve available inventory atomically",
+                "input":[{"name":"inventory_id","kind":"text","description":"inventory identifier"},
+                         {"name":"quantity","kind":"integer","description":"requested quantity"}],
+                "output":[{"name":"reserved","kind":"boolean","description":"reservation succeeded"},
+                          {"name":"remaining","kind":"integer","description":"remaining inventory"}]},
+            "required_language":"Python",
+            "contract_cases":[{"input":{"inventory_id":"PRIVATE_INPUT_SENTINEL","quantity":9137},
+                               "expected_output":{"reserved":false,"remaining":8271}}]
+        })).unwrap();
+        let capture = Capture(std::cell::RefCell::new(vec![]));
+        let queries = infer_slot_queries(&capture, &slot, "Reserve inventory").unwrap();
+        assert!(!queries.is_empty() && queries.len() <= 8);
+        let payloads = capture.0.borrow();
+        let registry = &payloads[0];
+        let purpose = registry["input"]["purpose"].as_str().unwrap();
+        assert!(purpose.contains("quantity integer"));
+        assert!(purpose.contains("reserved boolean"));
+        assert!(purpose.contains("remaining integer"));
+        assert!(purpose.len() <= 512);
+        let all = serde_json::to_string(&*payloads).unwrap();
+        assert!(!all.contains("PRIVATE_INPUT_SENTINEL"));
+        assert!(!all.contains("9137"));
+        assert!(!all.contains("8271"));
+        assert!(!all.contains("expected_output"));
+    }
+
+    #[test]
+    fn contract_search_context_is_bounded_and_preserves_unary_path() {
+        let mut interface: ReviewedProcessInterface = serde_json::from_value(json!({
+            "description":"Normalize text",
+            "input":[{"name":"text","kind":"text","description":"input text"}],
+            "output":[{"name":"result","kind":"text","description":"normalized text"}]
+        }))
+        .unwrap();
+        assert_eq!(
+            contract_search_purpose(&interface, "Normalize text"),
+            "Normalize text"
+        );
+        interface.input.push(crate::DescribedField {
+            name: "locale".into(),
+            kind: composer_integration::ApiScalar::Text,
+            description: "é".repeat(512),
+        });
+        let purpose = contract_search_purpose(&interface, &"é".repeat(512));
+        assert!(purpose.len() <= 512);
+        assert!(purpose.contains("outputs: result text"));
+        assert!(purpose.contains("inputs: text text"));
+    }
     #[test]
     fn rejected_registry_hints_preserve_grounded_search_budget() {
         struct InvalidHints;

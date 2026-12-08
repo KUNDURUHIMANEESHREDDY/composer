@@ -12,6 +12,226 @@ fn key(query: &str) -> String {
         .join(" ")
 }
 
+// Preserve literal named technical phrases before broad model suggestions.
+// These are query hints, not evidence of capability or source approval.
+pub(crate) fn multifield_grounded_queries(
+    purpose: &str,
+    language: Option<&str>,
+    hints: Vec<String>,
+) -> Vec<String> {
+    let words: Vec<_> = purpose
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .take(64)
+        .collect();
+    let generic = |word: &str| {
+        matches!(
+            word.to_ascii_lowercase().as_str(),
+            "a" | "an"
+                | "the"
+                | "and"
+                | "or"
+                | "of"
+                | "to"
+                | "in"
+                | "on"
+                | "by"
+                | "for"
+                | "from"
+                | "with"
+                | "using"
+                | "against"
+                | "between"
+                | "into"
+                | "parse"
+                | "render"
+                | "resolve"
+                | "match"
+                | "test"
+                | "truncate"
+                | "compare"
+                | "convert"
+                | "compute"
+                | "calculate"
+                | "find"
+                | "check"
+                | "validate"
+                | "create"
+                | "return"
+                | "build"
+                | "exact"
+                | "unit"
+                | "separately"
+                | "supplied"
+        )
+    };
+    let mut named = Vec::new();
+    for (i, word) in words.iter().enumerate().skip(1) {
+        if word.len() < 3 || generic(word) || !word.bytes().any(|b| b.is_ascii_uppercase()) {
+            continue;
+        }
+        let phrase = words[i..]
+            .iter()
+            .take(3)
+            .take_while(|w| !generic(w))
+            .map(|w| w.to_ascii_lowercase())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !phrase.is_empty() {
+            named.push(phrase);
+        }
+        // A named algorithm or format is also an exact registry search hint.
+        if word.len() >= 7 {
+            named.push(word.to_ascii_lowercase());
+        }
+        if named.len() >= 4 {
+            break;
+        }
+    }
+    let fallback = words
+        .iter()
+        .skip_while(|w| generic(w))
+        .take(3)
+        .take_while(|w| !generic(w))
+        .map(|w| w.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if fallback.split_whitespace().count() >= 2 {
+        named.push(fallback);
+    }
+    let required = purpose.to_ascii_lowercase();
+    // When a compound query is available, avoid searching bare generic words
+    // copied from the requirement. Retain explicit named tokens and novel
+    // registry-name hints: a package name need not appear in the requirement.
+    let has_compound = named.iter().any(|q| q.split_whitespace().count() >= 2);
+    let explicit_names = words
+        .iter()
+        .skip(1)
+        .filter(|w| w.bytes().any(|b| b.is_ascii_uppercase()) && !generic(w))
+        .map(|w| w.to_ascii_lowercase())
+        .collect::<BTreeSet<_>>();
+    let requirement_words = words
+        .iter()
+        .map(|w| w.to_ascii_lowercase())
+        .collect::<BTreeSet<_>>();
+    let non_search_term = |w: &str| {
+        generic(w)
+            || matches!(
+                w,
+                "boolean"
+                    | "integer"
+                    | "text"
+                    | "string"
+                    | "result"
+                    | "output"
+                    | "input"
+                    | "value"
+                    | "true"
+                    | "false"
+                    | "number"
+                    | "one"
+                    | "two"
+                    | "zero"
+            )
+    };
+    let mut seen = BTreeSet::new();
+    named
+        .into_iter()
+        .chain(hints)
+        .filter(|q| {
+            let normalized = key(q);
+            let wrong_language = language.is_some_and(|lang| {
+                ["rust", "python", "javascript", "typescript", "golang"]
+                    .iter()
+                    .any(|foreign| {
+                        !lang.eq_ignore_ascii_case(foreign)
+                            && normalized.split_whitespace().any(|w| w == *foreign)
+                            && !required
+                                .split(|c: char| !c.is_ascii_alphanumeric())
+                                .any(|w| w == *foreign)
+                    })
+            });
+            let tokens = normalized.split_whitespace().collect::<Vec<_>>();
+            let weak = has_compound
+                && (tokens.iter().all(|w| non_search_term(w))
+                    || (tokens.len() == 1
+                        && requirement_words.contains(tokens[0])
+                        && !explicit_names.contains(tokens[0])));
+            !wrong_language
+                && !weak
+                && (2..=64).contains(&q.len())
+                && q.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'-' | b'_'))
+                && seen.insert(normalized)
+        })
+        .take(MAX_QUERIES)
+        .collect()
+}
+
+#[cfg(test)]
+mod multifield_query_tests {
+    use super::*;
+    #[test]
+    fn named_technical_terms_survive_broad_and_wrong_language_hints() {
+        let q = multifield_grounded_queries(
+            "Compute exact Levenshtein edit distance between two text labels with unit insertion cost",
+            Some("Python"),
+            vec![
+                "rust levenshtein distance".into(),
+                "compute exact".into(),
+                "cost".into(),
+            ],
+        );
+        assert_eq!(q[0], "levenshtein edit distance");
+        assert!(q.iter().any(|v| v == "levenshtein"));
+        assert!(q.iter().all(|v| !v.contains("rust")));
+        let q = multifield_grounded_queries(
+            "Validate a JSON document against a separately supplied JSON Schema",
+            Some("JavaScript"),
+            vec!["validate json".into()],
+        );
+        assert!(q.iter().any(|v| v == "json schema"));
+        assert!(q.len() <= MAX_QUERIES);
+    }
+    #[test]
+    fn compound_search_avoids_generic_single_terms_but_preserves_novel_package_hints() {
+        let q = multifield_grounded_queries(
+            "Calculate Pearson correlation between two vectors and return a number",
+            Some("Python"),
+            vec![
+                "return number".into(),
+                "number".into(),
+                "vectors".into(),
+                "pearson".into(),
+                "scipy".into(),
+                "vector correlation".into(),
+            ],
+        );
+        assert!(q.iter().any(|v| v == "pearson correlation"));
+        assert!(q.iter().any(|v| v == "pearson"));
+        assert!(q.iter().any(|v| v == "scipy"));
+        assert!(q.iter().any(|v| v == "vector correlation"));
+        assert!(
+            !q.iter()
+                .any(|v| ["return number", "number", "vectors"].contains(&v.as_str()))
+        );
+    }
+    #[test]
+    fn distinct_technical_names_are_not_benchmark_specific() {
+        let q = multifield_grounded_queries(
+            "Calculate Haversine distance between two coordinates",
+            Some("Python"),
+            vec![],
+        );
+        assert_eq!(q[0], "haversine distance");
+        let q = multifield_grounded_queries(
+            "Parse cron expression with timezone",
+            Some("JavaScript"),
+            vec![],
+        );
+        assert_eq!(q[0], "cron expression");
+    }
+}
 pub(crate) fn recovery_queries_for_slot(
     inferred_purpose: &str,
     reviewed_description: &str,

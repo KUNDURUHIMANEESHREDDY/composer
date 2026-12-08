@@ -10,6 +10,180 @@ pub struct JsUnaryCallable {
     pub output: Option<String>,
 }
 
+/// Syntactic declaration evidence only. A named declaration is not proof of
+/// export, invocation compatibility, behavior, or authorization.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MultiArgumentCallable {
+    pub symbol: String,
+    pub parameters: Vec<String>,
+    pub required_parameters: usize,
+    pub line: usize,
+}
+
+pub fn inspect_multi_argument_callables(
+    language: crate::SourceLanguage,
+    source: &str,
+) -> Vec<MultiArgumentCallable> {
+    use tree_sitter::{Node, Parser};
+    if source.len() > 128 * 1024
+        || !matches!(
+            language,
+            crate::SourceLanguage::Python | crate::SourceLanguage::JavaScript
+        )
+    {
+        return vec![];
+    }
+    let mut parser = Parser::new();
+    if parser.set_language(&language.grammar()).is_err() {
+        return vec![];
+    }
+    let Some(tree) = parser.parse(source, None) else {
+        return vec![];
+    };
+    if tree.root_node().has_error() {
+        return vec![];
+    }
+    let text = |n: Node<'_>| n.utf8_text(source.as_bytes()).ok();
+    let ident = |s: &str| {
+        (1..=64).contains(&s.len())
+            && s.as_bytes()[0].is_ascii_alphabetic()
+            && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && !matches!(s, "self" | "constructor" | "prototype" | "main")
+    };
+    let mut pending = vec![tree.root_node()];
+    let mut visited = 0;
+    let mut found = Vec::new();
+    while let Some(node) = pending.pop() {
+        visited += 1;
+        if visited > 8192 || found.len() >= 64 {
+            break;
+        }
+        let mut cursor = node.walk();
+        let children = node.named_children(&mut cursor).collect::<Vec<_>>();
+        pending.extend(children.into_iter().rev());
+        if !matches!(
+            node.kind(),
+            "function_definition"
+                | "function_declaration"
+                | "function_expression"
+                | "arrow_function"
+        ) {
+            continue;
+        }
+        let name = node.child_by_field_name("name").and_then(text).or_else(|| {
+            let parent = node.parent()?;
+            match parent.kind() {
+                "variable_declarator" if parent.child_by_field_name("value") == Some(node) => {
+                    parent.child_by_field_name("name").and_then(text)
+                }
+                "assignment_expression" if parent.child_by_field_name("right") == Some(node) => {
+                    let left = parent.child_by_field_name("left")?;
+                    left.child_by_field_name("property")
+                        .and_then(text)
+                        .or_else(|| text(left))
+                }
+                _ => None,
+            }
+        });
+        let Some(name) = name.filter(|n| ident(n)) else {
+            continue;
+        };
+        let Some(params) = node.child_by_field_name("parameters") else {
+            continue;
+        };
+        let mut cursor = params.walk();
+        let args = params
+            .named_children(&mut cursor)
+            .filter(|n| n.kind() != "comment")
+            .collect::<Vec<_>>();
+        if !(2..=16).contains(&args.len()) {
+            continue;
+        }
+        let mut parameters = Vec::new();
+        let mut required = 0;
+        for arg in args {
+            let (name, optional) = match arg.kind() {
+                "identifier" => (Some(arg), false),
+                "typed_parameter" => (arg.named_child(0), false),
+                "default_parameter" | "typed_default_parameter" => {
+                    (arg.child_by_field_name("name"), true)
+                }
+                "assignment_pattern" => (arg.child_by_field_name("left"), true),
+                _ => (None, false),
+            };
+            let Some(name) = name
+                .filter(|n| n.kind() == "identifier")
+                .and_then(text)
+                .filter(|n| ident(n))
+            else {
+                parameters.clear();
+                break;
+            };
+            if parameters.iter().any(|n| n == name) {
+                parameters.clear();
+                break;
+            }
+            parameters.push(name.to_owned());
+            required += usize::from(!optional);
+        }
+        if parameters.len() >= 2 {
+            found.push(MultiArgumentCallable {
+                symbol: name.to_owned(),
+                parameters,
+                required_parameters: required,
+                line: node.start_position().row + 1,
+            });
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+mod multi_argument_tests {
+    use super::*;
+    #[test]
+    fn named_declarations_preserve_arity_and_optional_arguments() {
+        let rows = inspect_multi_argument_callables(
+            crate::SourceLanguage::JavaScript,
+            "exports.validate = validate; function validate(document, schema, options = {}) { return true; }",
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].symbol, "validate");
+        assert_eq!(rows[0].parameters, ["document", "schema", "options"]);
+        assert_eq!(rows[0].required_parameters, 2);
+        let rows = inspect_multi_argument_callables(
+            crate::SourceLanguage::Python,
+            "def compare(left: str, right: str, mode='strict'):\n    return 0\n",
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].parameters, ["left", "right", "mode"]);
+        assert_eq!(rows[0].required_parameters, 2);
+    }
+    #[test]
+    fn ambiguous_shapes_do_not_claim_simple_multi_argument_evidence() {
+        assert!(
+            inspect_multi_argument_callables(
+                crate::SourceLanguage::JavaScript,
+                "function f({a}, ...rest) { return a; }"
+            )
+            .is_empty()
+        );
+        assert!(
+            inspect_multi_argument_callables(
+                crate::SourceLanguage::Python,
+                "def f(a, *args):\n    return a\n"
+            )
+            .is_empty()
+        );
+        assert!(
+            inspect_multi_argument_callables(
+                crate::SourceLanguage::JavaScript,
+                "function malformed(a, {"
+            )
+            .is_empty()
+        );
+    }
+}
 pub fn inspect_js_unary_callables(source: &str) -> Vec<JsUnaryCallable> {
     use tree_sitter::{Node, Parser};
     if source.len() > 128 * 1024 {
