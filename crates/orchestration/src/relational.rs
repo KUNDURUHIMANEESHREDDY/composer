@@ -773,3 +773,6 @@ fn inferred_row_rules_compile_and_reject_invalid_expressions() {
     assert!(draft_inferred_relational(&RuleModel("ge(missing,0)"), "Track items").is_err());
     assert!(draft_inferred_relational(&RuleModel("add(count,1)"), "Track items").is_err());
 }
+
+#[path = "relational_evidence.rs"]
+pub(crate) mod evidence;

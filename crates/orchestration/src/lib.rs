@@ -93,6 +93,7 @@ pub use core_sources::{CoreSourceReport, acquire_core_sources, derive_core_sourc
 pub use requirement_compile::{FullstackDraft, draft_fullstack_application};
 
 mod relational;
+pub use relational::evidence::{EvidenceRelationalDraft, draft_evidence_relational};
 mod relational_workflow;
 pub use relational::{
     AggregateKind, BusinessRule, Comparison, ForeignKey, RelationalModel,

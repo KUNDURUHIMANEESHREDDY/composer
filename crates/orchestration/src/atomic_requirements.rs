@@ -283,7 +283,7 @@ struct SingleLabel {
     kind: RequirementKind,
 }
 
-fn sentence_spans(source: &str) -> Vec<(usize, usize)> {
+pub(crate) fn sentence_spans(source: &str) -> Vec<(usize, usize)> {
     let mut spans = Vec::new();
     let mut start = 0;
     let mut quote = false;
