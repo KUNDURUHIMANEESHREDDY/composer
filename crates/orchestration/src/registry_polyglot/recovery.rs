@@ -1611,6 +1611,88 @@ mod tests {
         );
     }
 
+    // Discovery-only reproduction of the two failed CI capabilities.
+    // Expected identities are compared AFTER ranking; never passed to model.
+    #[test]
+    #[ignore = "requires real local Qwen and public registry metadata; no upstream execution"]
+    fn live_ci_stage_discovery_without_seeded_queries() {
+        let model = crate::assisted::HttpCompositionModel {
+            provider: crate::assisted::ModelProvider::Ollama,
+            model: "qwen2.5:3b-instruct".into(),
+        };
+        let mut passed = 0;
+        for (language, purpose, expected) in [
+            (
+                "rust",
+                "computes the Levenshtein distance of that UUID string from the nil UUID string using an upstream crate",
+                "strsim",
+            ),
+            (
+                "javascript",
+                "use a reusable npm library to return whether that integer length is odd",
+                "is-odd",
+            ),
+        ] {
+            let diagnostic = || -> Result<bool, String> {
+                let terms = stage_search_terms(&model, language, purpose, &[], &[])?;
+                let stage = PlanStage {
+                    name: "stage".into(),
+                    language: language.into(),
+                    purpose: purpose.into(),
+                    search_terms: terms,
+                };
+                println!(
+                    "CI_STAGE_SEARCH {}",
+                    json!({"language":language,"terms":stage.search_terms})
+                );
+                let pool = public_candidates(&stage)?;
+                println!(
+                    "CI_STAGE_POOL {}",
+                    json!({"language":language,"names":pool.iter().map(|c|&c.name).collect::<Vec<_>>()})
+                );
+                let mut attempted = rank_public_candidates(&model, language, purpose, &pool)?;
+                println!(
+                    "CI_STAGE_BATCH {}",
+                    json!({"language":language,"names":attempted})
+                );
+                if attempted.is_empty() {
+                    return Ok(false);
+                }
+                let fixed = Stage {
+                    name: stage.name,
+                    language: stage.language,
+                    purpose: stage.purpose,
+                    package_candidates: attempted.clone(),
+                };
+                for _ in 0..2 {
+                    if attempted.iter().any(|n| n == expected) {
+                        break;
+                    }
+                    let Some(next) = recover_admission_stage(&model, &fixed, &attempted, &pool)?
+                    else {
+                        break;
+                    };
+                    println!(
+                        "CI_STAGE_BATCH {}",
+                        json!({"language":language,"names":next})
+                    );
+                    attempted.extend(next);
+                }
+                Ok(attempted.iter().any(|n| n == expected))
+            };
+            let result = diagnostic();
+            println!(
+                "CI_STAGE_RESULT {}",
+                json!({"language":language,"expected":expected,"passed":matches!(result,Ok(true)),"error":result.as_ref().err()})
+            );
+            passed += usize::from(matches!(result, Ok(true)));
+        }
+        assert_eq!(
+            passed, 2,
+            "both failing CI capability diagnostics must retrieve and select their expected identity"
+        );
+    }
+
     #[test]
     #[ignore = "requires real local Ollama and registry metadata"]
     fn live_candidate_ranking_three_trials() {
