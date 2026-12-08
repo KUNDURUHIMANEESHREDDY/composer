@@ -1932,6 +1932,127 @@ mod tests {
         assert_eq!(passed, 4, "all frozen identities must be selected");
     }
 
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct UnfamiliarCase {
+        id: String,
+        language: String,
+        purpose: String,
+        expected: String,
+    }
+
+    fn frozen_unfamiliar_cases() -> Vec<UnfamiliarCase> {
+        serde_json::from_str(include_str!(
+            "../../../../docs/validation/unfamiliar-operation-discovery-cb9b5c6/frozen-cases.json"
+        ))
+        .expect("frozen diagnostic inputs")
+    }
+
+    #[test]
+    fn unfamiliar_discovery_fixture_has_four_distinct_cases_per_language() {
+        let cases = frozen_unfamiliar_cases();
+        assert_eq!(cases.len(), 20);
+        assert_eq!(
+            cases.iter().map(|c| &c.id).collect::<BTreeSet<_>>().len(),
+            20
+        );
+        for language in ["python", "javascript", "rust", "go", "c"] {
+            assert_eq!(cases.iter().filter(|c| c.language == language).count(), 4);
+        }
+        for c in cases {
+            assert!(clean(&c.purpose, 512));
+            assert!(valid_name(ecosystem(&c.language).unwrap().0, &c.expected));
+        }
+    }
+
+    #[test]
+    #[ignore = "real local Gemma and public registry metadata; one frozen case; never executes upstream code"]
+    fn live_unfamiliar_operation_discovery_case() {
+        let id = std::env::var("COMPOSER_DISCOVERY_CASE").expect("exact case id required");
+        let cases = frozen_unfamiliar_cases();
+        let c = cases
+            .iter()
+            .find(|c| c.id == id)
+            .expect("unknown frozen case");
+        let model = crate::assisted::HttpCompositionModel {
+            provider: crate::assisted::ModelProvider::Ollama,
+            model: "gemma3:4b".into(),
+        };
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Operation {
+            operation: String,
+        }
+        let mut selected = false;
+        let mut metadata_confirmed = false;
+        let result = (|| -> Result<(), String> {
+            // The model gets only the requirement phrase. The target is used
+            // exclusively as a diagnostic comparator after actual selections.
+            let (operation, terms) = retry_json::<Operation, _>(
+                &model,
+                OPERATION_EXTRACT,
+                json!({"purpose":c.purpose}),
+                |raw| {
+                    let terms = operation_terms(&c.purpose, &raw.operation)?;
+                    Ok((raw.operation, terms))
+                },
+            )?;
+            println!(
+                "BENCH_TRACE {}",
+                json!({"id":id,"operation":operation,"terms":terms})
+            );
+            let stage = PlanStage {
+                name: "stage".into(),
+                language: c.language.clone(),
+                purpose: c.purpose.clone(),
+                search_terms: terms,
+            };
+            let pool = public_candidates(&stage)?;
+            println!(
+                "BENCH_POOL {}",
+                json!({"id":id,"names":pool.iter().map(|v|&v.name).collect::<Vec<_>>() })
+            );
+            let mut attempted = rank_public_candidates(&model, &c.language, &c.purpose, &pool)?;
+            println!("BENCH_BATCH {}", json!({"id":id,"names":attempted}));
+            let fixed = Stage {
+                name: stage.name,
+                language: stage.language,
+                purpose: stage.purpose,
+                package_candidates: attempted.clone(),
+            };
+            if !attempted.is_empty() {
+                for _ in 0..2 {
+                    if attempted.iter().any(|n| n == &c.expected) {
+                        break;
+                    }
+                    let Some(next) = recover_admission_stage(&model, &fixed, &attempted, &pool)?
+                    else {
+                        break;
+                    };
+                    println!("BENCH_BATCH {}", json!({"id":id,"names":next}));
+                    attempted.extend(next);
+                }
+            }
+            selected = attempted.iter().any(|n| n == &c.expected);
+            if selected && c.language != "c" {
+                let (registry, _) = ecosystem(&c.language).ok_or("unsupported registry")?;
+                metadata_confirmed = lookup_registry(registry, &c.expected, None)?
+                    .is_some_and(|m| m.name == c.expected && m.ecosystem == registry);
+            }
+            Ok(())
+        })();
+        println!(
+            "BENCH_RESULT {}",
+            json!({"id":id,"language":c.language,"expected":c.expected,"selected":selected,"metadata_confirmed":metadata_confirmed,"passed":selected&&metadata_confirmed&&result.is_ok(),"native_advisory_only":c.language=="c","error":result.as_ref().err()})
+        );
+        // No pkg-config closure or independent native metadata is supplied for C.
+        // Advisory identity hits must never be credited as verified discovery.
+        assert!(
+            selected && metadata_confirmed && result.is_ok(),
+            "frozen identity must be selected and confirmed by registry metadata"
+        );
+    }
+
     // Discovery-only reproduction of the two failed CI capabilities.
     // Expected identities are compared AFTER ranking; never passed to model.
     #[test]
