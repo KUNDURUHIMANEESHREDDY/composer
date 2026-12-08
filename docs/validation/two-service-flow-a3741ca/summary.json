@@ -1,8 +1,8 @@
 {
-  "attempts": 1,
-  "published": 1,
-  "end_to_end_http_cases": 2,
-  "interservice_http_calls": 4,
-  "stage_http_cases": 6,
-  "seconds": 117.3
+  "attempts": 2,
+  "published": 2,
+  "end_to_end_http_cases": 4,
+  "interservice_http_calls": 8,
+  "stage_http_cases": 12,
+  "seconds": 229.71
 }
