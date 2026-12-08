@@ -93,8 +93,15 @@ pub use core_sources::{CoreSourceReport, acquire_core_sources, derive_core_sourc
 pub use requirement_compile::{FullstackDraft, draft_fullstack_application};
 
 mod relational;
+pub use relational::computed::{
+    ComputedField, ComputedOperation, ComputedRelationalModel,
+    draft_computed_relational_application,
+};
 pub use relational::evidence::{EvidenceRelationalDraft, draft_evidence_relational};
-pub use relational::typed_declarations::{TypedDeclarationDraft, draft_typed_relational};
+pub use relational::typed_declarations::{
+    TypedComputedDraft, TypedDeclarationDraft, draft_typed_computed_relational,
+    draft_typed_relational,
+};
 mod relational_workflow;
 pub use relational::{
     AggregateKind, BusinessRule, Comparison, ForeignKey, RelationalModel,

@@ -85,6 +85,18 @@ def perform_query(db,route,data):
     results=[]
     for row in db.execute(sql,args+[limit,offset]):
         result=dict(row)
+        for field in route.get("computed_fields",[]):
+            left=result[field["left"]]
+            right=result[field["right"]]
+            if type(left) is not int or type(right) is not int or not -SAFE<=left<=SAFE or not -SAFE<=right<=SAFE:
+                raise ValueError("invalid projection operands")
+            operation=field["operation"]
+            if operation=="add": value=left+right
+            elif operation=="subtract": value=left-right
+            elif operation=="multiply": value=left*right
+            else: raise ValueError("invalid projection operation")
+            if not -SAFE<=value<=SAFE: raise ValueError("projection exceeds safe integer range")
+            result[field["name"]]=value
         for key,kind in route["response"].items():
             if kind=="boolean":
                 if result[key] not in (0,1): raise ValueError("invalid stored boolean")

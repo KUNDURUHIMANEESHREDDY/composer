@@ -41,25 +41,29 @@ fn scalar(kind: ColumnType) -> Result<ApiScalar, String> {
 pub fn draft_relational_application(
     model: &RelationalModel,
 ) -> Result<crate::FullstackDraft, String> {
-    draft_relational_application_with_dialect(model, false, false)
+    draft_relational_application_with_dialect(model, false, false, &[])
 }
 /// Generate the same typed API and UI backed by a provisioned PostgreSQL schema.
 pub fn draft_postgres_relational_application(
     model: &RelationalModel,
 ) -> Result<crate::FullstackDraft, String> {
-    draft_relational_application_with_dialect(model, true, false)
+    draft_relational_application_with_dialect(model, true, false, &[])
 }
 /// Experimental draft only; ordinary PostgreSQL construction remains fail-closed.
 pub fn draft_postgres_aggregate_candidate(
     model: &RelationalModel,
 ) -> Result<crate::FullstackDraft, String> {
-    draft_relational_application_with_dialect(model, true, true)
+    draft_relational_application_with_dialect(model, true, true, &[])
 }
 fn draft_relational_application_with_dialect(
     model: &RelationalModel,
     postgres: bool,
     aggregate_candidate: bool,
+    computed_fields: &[computed::ComputedField],
 ) -> Result<crate::FullstackDraft, String> {
+    if postgres && !computed_fields.is_empty() {
+        return Err("computed projections are SQLite-only".into());
+    }
     if !(1..=8).contains(&model.schema.tables.len()) || model.foreign_keys.len() > 32 {
         return Err("relational model exceeds limits".into());
     }
@@ -213,6 +217,7 @@ fn draft_relational_application_with_dialect(
     let ddl = format!("BEGIN;\n{}\nCOMMIT;\n", statements.join("\n"));
     let mut bindings = compile_api_bindings(&endpoints)?;
     queries::append_queries(model, &mut bindings, &mut routes)?;
+    computed::append_computed(model, computed_fields, &mut bindings, &mut routes)?;
     if !postgres && !model.business_rules.is_empty() {
         routes.insert("/api/transaction/batch".into(), json!({"batch":true}));
         bindings.openapi["paths"]["/api/transaction/batch"] = json!({"post":{"operationId":"transaction_batch","summary":"Atomic ordered SQLite mutations","requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","required":["path","request"],"additionalProperties":false,"properties":{"path":{"type":"string"},"request":{"type":"object"}}}}}}},"responses":{"200":{"description":"Committed mutations"},"409":{"description":"Constraint rejected; entire batch rolled back"}}}});
@@ -254,7 +259,15 @@ fn draft_relational_application_with_dialect(
     }
     files.insert(
         "schema.json".into(),
-        serde_json::to_string_pretty(model).map_err(|e| e.to_string())?,
+        if computed_fields.is_empty() {
+            serde_json::to_string_pretty(model)
+        } else {
+            serde_json::to_string_pretty(&computed::ComputedRelationalModel::from_model(
+                model,
+                computed_fields.to_vec(),
+            ))
+        }
+        .map_err(|e| e.to_string())?,
     );
     files.insert("client.mts".into(), bindings.typescript);
     files.insert(
@@ -779,3 +792,6 @@ pub(crate) mod evidence;
 
 #[path = "relational_typed_declarations.rs"]
 pub(crate) mod typed_declarations;
+
+#[path = "relational_computed.rs"]
+pub(crate) mod computed;

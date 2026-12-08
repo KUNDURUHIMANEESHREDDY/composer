@@ -319,7 +319,11 @@ impl HttpCompositionModel {
         // before the subsequent Docker verification phase.
         let mut body = body;
         if matches!(self.provider, ModelProvider::Ollama)
-            && system == crate::relational::typed_declarations::AUDIT_SYSTEM
+            && [
+                crate::relational::typed_declarations::AUDIT_SYSTEM,
+                crate::relational::typed_declarations::COMPUTED_AUDIT_SYSTEM,
+            ]
+            .contains(&system)
         {
             body["format"] = crate::relational::typed_declarations::audit_schema(input);
             body["options"]["num_ctx"] = json!(8192);
