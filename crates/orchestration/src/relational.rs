@@ -776,3 +776,6 @@ fn inferred_row_rules_compile_and_reject_invalid_expressions() {
 
 #[path = "relational_evidence.rs"]
 pub(crate) mod evidence;
+
+#[path = "relational_typed_declarations.rs"]
+pub(crate) mod typed_declarations;

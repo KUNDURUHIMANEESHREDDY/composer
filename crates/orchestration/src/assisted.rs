@@ -319,6 +319,16 @@ impl HttpCompositionModel {
         // before the subsequent Docker verification phase.
         let mut body = body;
         if matches!(self.provider, ModelProvider::Ollama)
+            && system == crate::relational::typed_declarations::AUDIT_SYSTEM
+        {
+            body["format"] = crate::relational::typed_declarations::audit_schema(input);
+            body["options"]["num_ctx"] = json!(8192);
+            body["options"]["num_predict"] = json!(2048);
+            body["options"]["temperature"] = json!(0);
+            body["keep_alive"] = json!(0);
+        }
+
+        if matches!(self.provider, ModelProvider::Ollama)
             && crate::relational::evidence::handles(system)
         {
             body["format"] = crate::relational::evidence::schema(system, input);
