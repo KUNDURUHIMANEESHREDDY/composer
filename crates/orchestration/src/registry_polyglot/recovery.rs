@@ -435,8 +435,9 @@ fn public_candidates_with(
     } else {
         stage.search_terms.clone()
     };
+    let mut cargo_pages = Vec::new();
     for term in &terms {
-        if candidates.len() >= 16 {
+        if registry != "cargo" && candidates.len() >= 16 {
             break;
         }
         let (url, query, limit) = match registry {
@@ -476,6 +477,13 @@ fn public_candidates_with(
                 continue;
             }
         };
+        // Cargo queries may return many valid but adjacent-operation crates.
+        // Reserve coverage for each bounded query before filling the remaining
+        // candidate budget. Exact probes retain their existing priority.
+        if registry == "cargo" {
+            cargo_pages.push(rows.into_iter());
+            continue;
+        }
         for candidate in rows {
             if seen.insert(candidate.name.clone()) {
                 candidates.push(candidate);
@@ -485,6 +493,22 @@ fn public_candidates_with(
             }
         }
         if candidates.len() >= 16 {
+            break;
+        }
+    }
+    // At most three Cargo pages of eight rows; each round consumes at most
+    // one unseen identity per query. This does not confer review approval.
+    while candidates.len() < 16 && !cargo_pages.is_empty() {
+        let before = candidates.len();
+        for page in &mut cargo_pages {
+            if candidates.len() >= 16 {
+                break;
+            }
+            if let Some(candidate) = page.find(|candidate| seen.insert(candidate.name.clone())) {
+                candidates.push(candidate);
+            }
+        }
+        if candidates.len() == before {
             break;
         }
     }
@@ -1171,6 +1195,79 @@ mod tests {
             public_candidates_with(&stage, |_, _| unreachable!(), |_, _| Err("HTTP 403".into()))
                 .unwrap_err()
                 .contains("incomplete")
+        );
+    }
+
+    #[test]
+    fn cargo_candidate_budget_preserves_later_query_coverage() {
+        let stage = PlanStage {
+            name: "s4".into(),
+            language: "rust".into(),
+            purpose: "measure the difference between strings".into(),
+            search_terms: vec!["first".into(), "second".into(), "precise".into()],
+        };
+        let queries = std::cell::RefCell::new(Vec::<String>::new());
+        let candidates = public_candidates_with(
+            &stage,
+            |_, _| Ok(None),
+            |url, params| {
+                assert_eq!(url, "https://crates.io/api/v1/crates");
+                let q = params[1].strip_prefix("q=").unwrap();
+                queries.borrow_mut().push(q.into());
+                Ok(json!({"crates":(0..8).map(|i|json!({
+                    "id":format!("{q}-tool-{i}"),
+                    "description":format!("public {q} candidate {i}")
+                })).collect::<Vec<_>>() }))
+            },
+        )
+        .unwrap();
+        assert_eq!(*queries.borrow(), ["first", "second", "precise"]);
+        assert_eq!(candidates.len(), 16);
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<BTreeSet<_>>()
+                .len(),
+            16
+        );
+        assert_eq!(candidates[0].name, "first-tool-0");
+        assert_eq!(candidates[1].name, "second-tool-0");
+        assert_eq!(candidates[2].name, "precise-tool-0");
+        assert!(candidates.iter().any(|c| c.name == "precise-tool-4"));
+    }
+
+    #[test]
+    fn cargo_candidate_rounds_keep_exact_hits_and_skip_duplicates_and_failed_pages() {
+        let stage = PlanStage {
+            name: "s4".into(),
+            language: "rust".into(),
+            purpose: "measure text difference".into(),
+            search_terms: vec!["exact".into(), "broad".into(), "unavailable".into()],
+        };
+        let candidates = public_candidates_with(
+            &stage,
+            |registry, term| {
+                Ok((term == "exact").then(|| RegistryPackage {
+                    name: "exact".into(),
+                    version: "1.0.0".into(),
+                    ecosystem: registry.into(),
+                    description: "exact hit".into(),
+                }))
+            },
+            |_, params| match params[1].as_str() {
+                "q=exact" => Ok(json!({"crates":[{"id":"exact"},{"id":"shared"},{"id":"a"}]})),
+                "q=broad" => Ok(json!({"crates":[{"id":"shared"},{"id":"b"}]})),
+                _ => Err("HTTP 429".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>(),
+            ["exact", "shared", "b", "a"]
         );
     }
 
