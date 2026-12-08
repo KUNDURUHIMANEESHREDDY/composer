@@ -1742,6 +1742,43 @@ pub fn draft_inferred_fullstack(
                         equivalent: None,
                     })
                 }
+                [
+                    "sets",
+                    field,
+                    "to",
+                    argument,
+                    "and",
+                    "returns",
+                    "the",
+                    "new",
+                    returned,
+                ]
+                | [
+                    "sets",
+                    field,
+                    "to",
+                    argument,
+                    "and",
+                    "returns",
+                    "the",
+                    "new",
+                    returned,
+                    "value",
+                ] if field == returned
+                    && args.len() == 1
+                    && args[0].name == *argument
+                    && states.get(field).copied() == Some(args[0].ty.as_str())
+                    && !states.contains_key(*argument) =>
+                {
+                    // Expressions refer to the pre-update state. The new
+                    // field value is therefore the assignment operand.
+                    Some(ExplicitEffect {
+                        field: Some((*field).into()),
+                        value: (*argument).into(),
+                        result_type: args[0].ty.clone(),
+                        equivalent: None,
+                    })
+                }
                 ["does", "not", "change", field, "and", "returns", returned]
                     if field == returned && args.is_empty() =>
                 {
@@ -1749,6 +1786,17 @@ pub fn draft_inferred_fullstack(
                         field: None,
                         value: (*field).into(),
                         result_type: (*states.get(field)?).into(),
+                        equivalent: None,
+                    })
+                }
+                ["changes", "no", "state", "and", "returns", returned]
+                | ["does", "not", "change", "state", "and", "returns", returned]
+                    if args.is_empty() =>
+                {
+                    Some(ExplicitEffect {
+                        field: None,
+                        value: (*returned).into(),
+                        result_type: (*states.get(returned)?).into(),
                         equivalent: None,
                     })
                 }
@@ -2389,6 +2437,80 @@ mod tests {
             &json!({"stock":0})).unwrap();
         assert_eq!(model.0.get(), 2);
         assert!(!result.draft.independently_verified);
+    }
+
+    #[test]
+    fn explicit_new_value_and_read_only_effects_are_checked_across_scalar_types() {
+        struct Model {
+            kind: &'static str,
+            calls: std::cell::Cell<usize>,
+        }
+        impl CompositionModel for Model {
+            fn complete(&self, system: &str, input: &Value) -> Result<String, String> {
+                assert_eq!(system, FULLSTACK_TYPED_OPERATION);
+                let d = &input["input"];
+                let output = if d["operation"] == "store" {
+                    assert_eq!(d["required_effect"]["field"], "setting");
+                    assert_eq!(d["required_effect"]["value"], "incoming");
+                    assert_eq!(d["required_effect"]["result_type"], self.kind);
+                    self.calls.set(self.calls.get() + 1);
+                    let result = if self.calls.get() == 1 {
+                        // Type-correct old value is wrong for "new".
+                        "setting"
+                    } else {
+                        assert!(
+                            input["validation_feedback"]
+                                .as_str()
+                                .unwrap()
+                                .contains("explicit user effect mismatch")
+                        );
+                        "incoming"
+                    };
+                    json!({"result_type":self.kind,"updates":[{"field":"setting","value":"incoming"}],"value_returned":result})
+                } else {
+                    assert_eq!(d["required_effect"]["field"], Value::Null);
+                    assert_eq!(d["required_effect"]["value"], "setting");
+                    json!({"result_type":self.kind,"updates":[],"value_returned":"setting"})
+                };
+                Ok(output.to_string())
+            }
+        }
+        for (kind, initial) in [
+            ("boolean", json!(false)),
+            ("integer", json!(1)),
+            ("text", json!("old")),
+        ] {
+            let model = Model {
+                kind,
+                calls: std::cell::Cell::new(0),
+            };
+            let source = format!(
+                "Operation store accepts {kind} incoming, sets setting to incoming and returns the new setting value. Operation inspect accepts no arguments, changes no state and returns setting."
+            );
+            let draft =
+                draft_inferred_fullstack(&model, &source, &json!({"setting":initial})).unwrap();
+            assert_eq!(model.calls.get(), 2);
+            assert!(draft.specification.contains("Update setting to incoming."));
+            assert!(draft.specification.contains("Return incoming."));
+            assert!(!draft.draft.independently_verified);
+        }
+    }
+
+    #[test]
+    fn conditional_assignment_is_not_reinterpreted_as_unconditional() {
+        struct Model;
+        impl CompositionModel for Model {
+            fn complete(&self, system: &str, input: &Value) -> Result<String, String> {
+                assert_eq!(system, FULLSTACK_TYPED_OPERATION);
+                let d = &input["input"];
+                if d["operation"] == "store" {
+                    assert!(d.get("required_effect").is_none());
+                    return Err("unqualified semantic inference not accepted in this test".into());
+                }
+                panic!("unexpected operation")
+            }
+        }
+        assert!(draft_inferred_fullstack(&Model,"Operation store accepts boolean incoming, sets setting to incoming and returns the new setting value if permitted. Operation inspect accepts no arguments, changes no state and returns setting.",&json!({"setting":false})).is_err());
     }
 
     #[test]
