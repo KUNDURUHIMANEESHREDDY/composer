@@ -231,9 +231,30 @@ fn lookup_registry(
         _ => return Err("unsupported registry".into()),
     };
     match public_registry_json(&url)? {
-        Some(data) => metadata_identity(&data, registry, name, pin).map(Some),
+        Some(data) => lookup_metadata_identity(&data, registry, name, pin),
         None => Ok(None),
     }
+}
+
+// A registry-confirmed crate with no stable release is not an admissible
+// discovery candidate. Distinguish an explicit null from malformed metadata;
+// pinned release lookups and mismatched identities still fail closed.
+fn lookup_metadata_identity(
+    data: &Value,
+    registry: &str,
+    name: &str,
+    pin: Option<&str>,
+) -> Result<Option<RegistryPackage>, String> {
+    if registry == "cargo"
+        && pin.is_none()
+        && data["crate"]["id"].as_str() == Some(name)
+        && data["crate"]
+            .get("max_stable_version")
+            .is_some_and(Value::is_null)
+    {
+        return Ok(None);
+    }
+    metadata_identity(data, registry, name, pin).map(Some)
 }
 
 fn public_registry_json(url: &str) -> Result<Option<Value>, String> {
@@ -1097,6 +1118,53 @@ mod tests {
             .is_err()
         );
     }
+    #[test]
+    fn cargo_null_stable_release_is_unavailable_not_a_stage_failure() {
+        let unavailable = json!({"crate":{"id":"old-crate","max_stable_version":null}});
+        assert!(
+            lookup_metadata_identity(&unavailable, "cargo", "old-crate", None)
+                .unwrap()
+                .is_none()
+        );
+        assert!(lookup_metadata_identity(&unavailable, "cargo", "other-crate", None).is_err());
+        assert!(
+            lookup_metadata_identity(&unavailable, "cargo", "old-crate", Some("1.0.0")).is_err()
+        );
+        assert!(
+            lookup_metadata_identity(
+                &json!({"crate":{"id":"old-crate"}}),
+                "cargo",
+                "old-crate",
+                None
+            )
+            .is_err()
+        );
+        let mut r = request();
+        r.inventory[0].package = "stable-crate".into();
+        r.inventory[0].version = "1.0.0".into();
+        r.inventory[0].component.language = SourceLanguage::Rust;
+        let mut stages = infer(&Model, &r.requirement).unwrap();
+        stages[1].language = "rust".into();
+        stages[1].package_candidates = vec!["old-crate".into(), "stable-crate".into()];
+        let (_, deps, report) = match_stages(
+            &r,
+            &|registry, name, pin| {
+                if name == "old-crate" {
+                    return lookup_metadata_identity(&unavailable, registry, name, pin);
+                }
+                fixture(registry, name, pin)
+            },
+            stages,
+            |_, _| Ok(None),
+        )
+        .unwrap();
+        assert_eq!(deps[1].requirements["stable-crate"], "=1.0.0");
+        assert_eq!(
+            report["stages"][1]["selected_release"]["name"],
+            "stable-crate"
+        );
+    }
+
     #[test]
     fn admission_recovery_keeps_successful_stage_and_checks_new_pin() {
         let r = request();
