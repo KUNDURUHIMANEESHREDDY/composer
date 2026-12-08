@@ -255,18 +255,29 @@ fn typed_operation_schema(input: &Value) -> Value {
     schema
 }
 
+// Only retry read-only local inference on the existing exact transient
+// transport classification. Do not retry upstream execution or cloud calls.
+fn complete_with_recovery(
+    provider: ModelProvider,
+    system: &str,
+    mut attempt: impl FnMut() -> Result<String, String>,
+) -> Result<String, String> {
+    if matches!(provider, ModelProvider::Ollama)
+        && (system == crate::registry_polyglot::recovery::RANK_SYSTEM
+            || system == crate::registry_polyglot::recovery::PLAN_SYSTEM
+            || system == crate::registry_polyglot::recovery::STAGE_SEARCH_SYSTEM
+            || system == crate::unified_construction::SELECT_STAGE)
+    {
+        crate::transport::local_inference(attempt)
+    } else {
+        attempt()
+    }
+}
+
 impl CompositionModel for HttpCompositionModel {
     fn complete(&self, system: &str, input: &Value) -> Result<String, String> {
         crate::construction_timing::measure("model_api", || {
-            if matches!(self.provider, ModelProvider::Ollama)
-                && (system == crate::registry_polyglot::recovery::RANK_SYSTEM
-                    || system == crate::registry_polyglot::recovery::PLAN_SYSTEM
-                    || system == crate::registry_polyglot::recovery::STAGE_SEARCH_SYSTEM)
-            {
-                crate::transport::local_inference(|| self.complete_once(system, input))
-            } else {
-                self.complete_once(system, input)
-            }
+            complete_with_recovery(self.provider, system, || self.complete_once(system, input))
         })
     }
 }
@@ -2244,6 +2255,77 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::collections::VecDeque;
+    #[test]
+    fn reviewed_selection_retries_exactly_one_local_transport_failure() {
+        let system = crate::unified_construction::SELECT_STAGE;
+        let mut calls = 0;
+        let result = complete_with_recovery(ModelProvider::Ollama, system, || {
+            calls += 1;
+            if calls == 1 {
+                Err(crate::transport::LOCAL_TRANSIENT.into())
+            } else {
+                Ok(r#"{"candidate_id":"call-0"}"#.into())
+            }
+        });
+        assert_eq!(calls, 2);
+        assert_eq!(result.unwrap(), r#"{"candidate_id":"call-0"}"#);
+
+        let mut calls = 0;
+        let result = complete_with_recovery(ModelProvider::Ollama, system, || {
+            calls += 1;
+            Err(crate::transport::LOCAL_TRANSIENT.into())
+        });
+        assert_eq!(calls, 2);
+        assert_eq!(result.unwrap_err(), crate::transport::LOCAL_TRANSIENT);
+
+        for (provider, prompt, error) in [
+            (ModelProvider::Ollama, system, "invalid provider response"),
+            (ModelProvider::Ollama, system, "provider request failed"),
+            (
+                ModelProvider::OpenAi,
+                system,
+                crate::transport::LOCAL_TRANSIENT,
+            ),
+            (
+                ModelProvider::Ollama,
+                FULLSTACK,
+                crate::transport::LOCAL_TRANSIENT,
+            ),
+        ] {
+            let mut calls = 0;
+            let result = complete_with_recovery(provider, prompt, || {
+                calls += 1;
+                Err(error.into())
+            });
+            assert_eq!(calls, 1);
+            assert_eq!(result.unwrap_err(), error);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires installed local Ollama gemma3:4b; injected transport classification, no upstream execution"]
+    fn live_reviewed_selection_recovers_after_injected_transient() {
+        let model = HttpCompositionModel {
+            provider: ModelProvider::Ollama,
+            model: "gemma3:4b".into(),
+        };
+        let system = crate::unified_construction::SELECT_STAGE;
+        let input = json!({"input":{"purpose":"Return the number of characters in a text input.","input_fields":[{"name":"text","kind":"text"}],"output_fields":[{"name":"count","kind":"integer"}],"candidates":[{"candidate_id":"call-0","symbol":"count_characters","argument_order":["text"],"description":"Return length of text as integer"},{"candidate_id":"call-1","symbol":"reverse_text","argument_order":["text"],"description":"Return reversed text"}]},"validation_feedback":""});
+        let mut calls = 0;
+        let result = complete_with_recovery(model.provider, system, || {
+            calls += 1;
+            if calls == 1 {
+                Err(crate::transport::LOCAL_TRANSIENT.into())
+            } else {
+                model.complete_once(system, &input)
+            }
+        })
+        .unwrap();
+        let choice: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(calls, 2);
+        assert_eq!(choice, json!({"candidate_id":"call-0"}));
+    }
+
     #[test]
     fn component_query_uses_one_inferred_capability_without_claiming_execution() {
         struct Model(bool);
