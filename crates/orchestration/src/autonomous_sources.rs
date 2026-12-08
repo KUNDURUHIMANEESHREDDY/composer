@@ -214,6 +214,11 @@ fn semantic_api_compatible(
     let trim = purpose.contains("trim") && purpose.contains("whitespace");
     let lower = purpose.contains("lowercase") || purpose.contains("lower case");
     let hex = purpose.contains("hexadecimal") || purpose.contains("hex digest");
+    // Unrecognized capabilities have no static operation predicate. A model
+    // choice or compatible unary signature alone cannot establish relevance.
+    if !(trim || lower || digest || hex) {
+        return false;
+    }
     if (trim || lower || digest || hex)
         && (!matches!(
             api.input.as_str(),
@@ -463,7 +468,7 @@ pub fn discover_requirement_sources_with_apis(
         selection["prior_metadata_selection"] = previous;
         selection["api_inspection_attempts"] = json!(attempts);
         selection["api_selection_scope"] = json!(
-            "bounded static unary signature and lexical operation evidence; no behavioral proof"
+            "bounded static unary signature and explicit lexical operation evidence; unsupported operations abstain; no behavioral proof"
         );
     }
     report["scope"] =
@@ -505,6 +510,49 @@ mod tests {
             recovery_queries("normalize", &cap)[0],
             "whitespace trimming lowercase"
         );
+    }
+    #[test]
+    fn unknown_operations_abstain_instead_of_admitting_arbitrary_unary_apis() {
+        // Recorded wrong selections from a real requirements-only discovery.
+        for (id, description, symbol) in [
+            (
+                "browse-events",
+                "Provides a web interface for browsing upcoming events with descriptions and images.",
+                "display_running",
+            ),
+            (
+                "reserve-seats",
+                "Handles the logic for reserving seats without overbooking and persisting reservations across restarts.",
+                "build_authorization_url",
+            ),
+            (
+                "send-emails",
+                "Sends booking confirmation emails to users who reserve seats.",
+                "send_mass_sms",
+            ),
+            (
+                "translate-document",
+                "Translate a document into another language.",
+                "open_window",
+            ),
+        ] {
+            let cap = crate::IntentCapability {
+                id: id.into(),
+                description: description.into(),
+                search_queries: vec![],
+                depends_on: vec![],
+            };
+            let api = composer_integration::PublicUnaryApi {
+                path: "candidate.py".into(),
+                symbol: symbol.into(),
+                declared_name: None,
+                input: "text".into(),
+                output: "unknown".into(),
+                implementation_terms: vec![symbol.into()],
+                documentation: String::new(),
+            };
+            assert!(!semantic_api_compatible(&cap, &api), "{id}");
+        }
     }
     #[test]
     fn empty_search_recovers_without_changing_language() {
