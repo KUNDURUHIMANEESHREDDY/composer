@@ -859,6 +859,99 @@ pub(crate) fn identity_hypotheses_schema(language: &str) -> Value {
 }
 
 #[cfg(test)]
+fn normalized_identity_variants(stage: &PlanStage, hypotheses: &[String]) -> Vec<String> {
+    let mut result = Vec::new();
+    let mut add = |term: String| {
+        if result.len() < 8
+            && package_name(&term)
+            && !stage.search_terms.contains(&term)
+            && !hypotheses.contains(&term)
+            && !result.contains(&term)
+        {
+            result.push(term);
+        }
+    };
+    let prefix = format!("{}-", stage.language);
+    for h in hypotheses {
+        if let Some(rest) = h.strip_prefix(&prefix) {
+            add(rest.to_owned());
+        }
+    }
+    for term in &stage.search_terms {
+        let parts = term.split('-').collect::<Vec<_>>();
+        if parts.len() == 2 {
+            add(format!("{}-{}", parts[1], parts[0]));
+            add(parts.concat());
+        }
+    }
+    let vocab = stage
+        .search_terms
+        .iter()
+        .flat_map(|t| t.split('-'))
+        .collect::<BTreeSet<_>>();
+    let source = stage.purpose.to_ascii_lowercase();
+    let words = source
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>();
+    for pair in words.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if a.len() >= 3 && b.len() >= 3 && vocab.contains(a) && vocab.contains(b) {
+            add(format!("{a}{b}"));
+            add(format!("{b}-{a}"));
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+fn descriptive_go_candidates(stage: &PlanStage) -> (Vec<Candidate>, Vec<Value>) {
+    let mut seen_queries = BTreeSet::new();
+    let mut seen_names = BTreeSet::new();
+    let mut evidence = Vec::new();
+    let mut pages = Vec::new();
+    for term in stage.search_terms.iter().take(3) {
+        let query = term.replace('-', " ");
+        if !seen_queries.insert(query.clone()) {
+            continue;
+        }
+        let params = vec![
+            "--data-urlencode".into(),
+            format!("q={query} in:name,description language:Go archived:false"),
+            "--data-urlencode".into(),
+            "per_page=8".into(),
+            "--data-urlencode".into(),
+            "sort=stars".into(),
+        ];
+        match search_json("https://api.github.com/search/repositories", &params)
+            .and_then(|data| search_candidates("go", &data))
+        {
+            Ok(rows) => {
+                evidence.push(json!({"query":query,"status":"ok","names":rows.iter().map(|r|&r.name).collect::<Vec<_>>()}));
+                pages.push(rows.into_iter());
+            }
+            Err(_) => evidence.push(json!({"query":query,"status":"lookup_failed"})),
+        }
+    }
+    let mut result = Vec::new();
+    while result.len() < 8 {
+        let before = result.len();
+        for page in &mut pages {
+            if result.len() >= 8 {
+                break;
+            }
+            if let Some(candidate) = page.find(|c| seen_names.insert(c.name.clone())) {
+                result.push(candidate);
+            }
+        }
+        if result.len() == before {
+            break;
+        }
+    }
+    (result, evidence)
+}
+
+#[cfg(test)]
 fn confirmed_hypotheses(
     registry: &str,
     names: &[String],
@@ -2050,19 +2143,19 @@ mod tests {
     #[test]
     #[ignore = "real local Gemma and public registry metadata; one frozen case; never executes upstream code"]
     fn live_unfamiliar_operation_discovery_case() {
-        unfamiliar_discovery_case(false, false);
+        unfamiliar_discovery_case(false, false, false);
     }
 
     #[test]
     #[ignore = "real local Gemma and public registry metadata; one frozen context discovery case; never executes upstream code"]
     fn live_unfamiliar_context_discovery_case() {
-        unfamiliar_discovery_case(true, false);
+        unfamiliar_discovery_case(true, false, false);
     }
 
     #[test]
     #[ignore = "real model plus public metadata; no upstream execution"]
     fn live_unfamiliar_identity_discovery_case() {
-        unfamiliar_discovery_case(true, true);
+        unfamiliar_discovery_case(true, true, false);
     }
 
     #[test]
@@ -2096,7 +2189,53 @@ mod tests {
         );
     }
 
-    fn unfamiliar_discovery_case(context: bool, identities: bool) {
+    #[test]
+    #[ignore = "real local model and read-only registry metadata; no upstream execution"]
+    fn live_unfamiliar_variant_discovery_case() {
+        unfamiliar_discovery_case(true, true, true);
+    }
+
+    #[test]
+    fn normalized_identity_variants_are_bounded_and_source_grounded() {
+        let stage = PlanStage {
+            name: "stage".into(),
+            language: "rust".into(),
+            purpose: "process text".into(),
+            search_terms: vec!["hash-digest".into()],
+        };
+        assert_eq!(
+            normalized_identity_variants(&stage, &["rust-sample".into()]),
+            ["sample", "digest-hash", "hashdigest"]
+        );
+        let stage = PlanStage {
+            name: "stage".into(),
+            language: "javascript".into(),
+            purpose: "convert plain case text".into(),
+            search_terms: vec!["plain-text".into(), "case-conversion".into()],
+        };
+        assert_eq!(
+            normalized_identity_variants(&stage, &[]),
+            [
+                "text-plain",
+                "plaintext",
+                "conversion-case",
+                "caseconversion",
+                "plaincase",
+                "case-plain",
+                "casetext",
+                "text-case"
+            ]
+        );
+        let stage = PlanStage {
+            name: "stage".into(),
+            language: "rust".into(),
+            purpose: "unrelated".into(),
+            search_terms: vec!["test".into()],
+        };
+        assert!(normalized_identity_variants(&stage, &["../sample".into()]).is_empty());
+    }
+
+    fn unfamiliar_discovery_case(context: bool, identities: bool, variants: bool) {
         let id = std::env::var("COMPOSER_DISCOVERY_CASE").expect("exact case id required");
         let cases = frozen_unfamiliar_cases();
         let c = cases
@@ -2210,6 +2349,38 @@ mod tests {
                     json!({"id":id,"names":names,"metadata":evidence})
                 );
                 pool.extend(confirmed);
+                if variants && registry != "go" {
+                    let probes = normalized_identity_variants(&stage, &names);
+                    let mut evidence = Vec::new();
+                    for batch in probes.chunks(3) {
+                        let (found, details) =
+                            confirmed_hypotheses(registry, batch, |reg, name| {
+                                lookup_registry(reg, name, None)
+                            })?;
+                        evidence.extend(details);
+                        for candidate in found {
+                            if pool.len() < 8 && !pool.iter().any(|p| p.name == candidate.name) {
+                                pool.push(candidate);
+                            }
+                        }
+                    }
+                    println!(
+                        "BENCH_VARIANTS {}",
+                        json!({"id":id,"probes":probes,"metadata":evidence})
+                    );
+                }
+                if variants && registry == "go" {
+                    let (found, evidence) = descriptive_go_candidates(&stage);
+                    for candidate in found {
+                        if pool.len() < 8 && !pool.iter().any(|p| p.name == candidate.name) {
+                            pool.push(candidate);
+                        }
+                    }
+                    println!(
+                        "BENCH_DESCRIPTIVE_GO {}",
+                        json!({"id":id,"queries":evidence})
+                    );
+                }
             }
             match public_candidates(&stage) {
                 Ok(found) => {
