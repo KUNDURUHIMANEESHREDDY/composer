@@ -327,9 +327,8 @@ fn parse_fields(
     }
     Ok(())
 }
-fn extract(
-    source: &str,
-) -> Result<(RelationalModel, Vec<FieldEvidence>, Vec<(usize, usize)>), String> {
+type Extraction = (RelationalModel, Vec<FieldEvidence>, Vec<(usize, usize)>);
+fn extract(source: &str) -> Result<Extraction, String> {
     if source.trim().is_empty()
         || source.len() > 4000
         || source
@@ -611,7 +610,7 @@ mod tests {
         let (m, f, _) = extract(s).unwrap();
         assert_eq!(m.schema.tables["bins"].columns.len(), 3);
         assert_eq!(m.foreign_keys[0].references, "racks");
-        assert!(f.iter().all(|x| &s[x.start_byte..x.end_byte] == x.column));
+        assert!(f.iter().all(|x| s[x.start_byte..x.end_byte] == x.column));
     }
     #[test]
     fn independent_tables_never_gain_cooccurrence_link() {
