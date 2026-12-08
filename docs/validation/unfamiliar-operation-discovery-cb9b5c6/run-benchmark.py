@@ -5,7 +5,9 @@ p.add_argument("--exe",type=Path,required=True)
 p.add_argument("--output",type=Path,required=True)
 p.add_argument("--budget",type=int,default=240)
 p.add_argument("--case-timeout",type=int,default=40)
+p.add_argument("--method",choices=("literal","context"),default="literal")
 args=p.parse_args()
+case_test="live_unfamiliar_context_discovery_case" if args.method=="context" else "live_unfamiliar_operation_discovery_case"
 fixture=Path(__file__).with_name("frozen-cases.json")
 sha=lambda b:hashlib.sha256(b).hexdigest()
 assert sha(fixture.read_bytes())=="942d3c804ea39a3704917a134fcc55e8f30fb3a7173a68a9a417c3758eec7c24"
@@ -14,7 +16,7 @@ groups=[[c for c in cases if c["language"]==lang] for lang in ("python","javascr
 order=[g[i] for i in range(4) for g in groups]
 assert args.exe.is_file() and not args.output.exists()
 args.output.mkdir(parents=True)
-summary={"fixture_sha256":sha(fixture.read_bytes()),"executable_sha256":sha(args.exe.read_bytes()),"model":"gemma3:4b","round":1,"total":20,"case_timeout_seconds":args.case_timeout,"budget_seconds":args.budget,"cases":[],"upstream_execution_attempted":False}
+summary={"fixture_sha256":sha(fixture.read_bytes()),"executable_sha256":sha(args.exe.read_bytes()),"model":"gemma3:4b","method":args.method,"round":1,"total":20,"case_timeout_seconds":args.case_timeout,"budget_seconds":args.budget,"cases":[],"upstream_execution_attempted":False}
 start=time.monotonic()
 def save():
     summary["elapsed_seconds"]=round(time.monotonic()-start,2)
@@ -31,7 +33,7 @@ for c in order:
     t=time.monotonic()
     env={**os.environ,"COMPOSER_DISCOVERY_CASE":c["id"]}
     try:
-        r=subprocess.run([str(args.exe.resolve()),"--exact","registry_polyglot::recovery::tests::live_unfamiliar_operation_discovery_case","--ignored","--nocapture"],capture_output=True,timeout=min(args.case_timeout,remain),env=env)
+        r=subprocess.run([str(args.exe.resolve()),"--exact","registry_polyglot::recovery::tests::"+case_test,"--ignored","--nocapture"],capture_output=True,timeout=min(args.case_timeout,remain),env=env)
         output=r.stdout+b"\n"+r.stderr
         code=r.returncode
         status="failed"

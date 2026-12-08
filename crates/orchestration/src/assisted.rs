@@ -80,6 +80,10 @@ fn structured_schema(system: &str) -> Value {
         return json!({"type":"object","additionalProperties":false,"required":["start","end"],"properties":{"start":{"type":"integer","minimum":-1,"maximum":95},"end":{"type":"integer","minimum":-1,"maximum":95}}});
     }
     #[cfg(test)]
+    if system == crate::registry_polyglot::recovery::CONTEXT_DISCOVERY_SEARCH {
+        return crate::registry_polyglot::recovery::stage_search_schema();
+    }
+    #[cfg(test)]
     if system == crate::registry_polyglot::recovery::OPERATION_EXTRACT {
         return json!({"type":"object","additionalProperties":false,"required":["operation"],"properties":{"operation":{"type":"string","maxLength":100}}});
     }
@@ -338,6 +342,14 @@ impl HttpCompositionModel {
         // potentially huge model-default KV cache and release model memory
         // before the subsequent Docker verification phase.
         let mut body = body;
+        #[cfg(test)]
+        if matches!(self.provider, ModelProvider::Ollama)
+            && system == crate::registry_polyglot::recovery::CONTEXT_DISCOVERY_SEARCH
+        {
+            body["options"]["temperature"] = json!(0);
+            body["options"]["num_predict"] = json!(128);
+        }
+
         #[cfg(test)]
         if matches!(self.provider, ModelProvider::Ollama)
             && system == crate::registry_polyglot::recovery::OPERATION_SPAN_SELECT
