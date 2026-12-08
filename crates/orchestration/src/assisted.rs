@@ -344,6 +344,17 @@ impl HttpCompositionModel {
         let mut body = body;
         #[cfg(test)]
         if matches!(self.provider, ModelProvider::Ollama)
+            && system == crate::registry_polyglot::recovery::IDENTITY_HYPOTHESES
+        {
+            let language = input["input"]["language"].as_str().unwrap_or("");
+            body["format"] =
+                crate::registry_polyglot::recovery::identity_hypotheses_schema(language);
+            body["options"]["temperature"] = json!(0);
+            body["options"]["num_predict"] = json!(160);
+        }
+
+        #[cfg(test)]
+        if matches!(self.provider, ModelProvider::Ollama)
             && system == crate::registry_polyglot::recovery::CONTEXT_DISCOVERY_SEARCH
         {
             body["options"]["temperature"] = json!(0);

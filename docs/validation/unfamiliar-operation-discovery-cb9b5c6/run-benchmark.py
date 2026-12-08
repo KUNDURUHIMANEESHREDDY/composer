@@ -5,9 +5,9 @@ p.add_argument("--exe",type=Path,required=True)
 p.add_argument("--output",type=Path,required=True)
 p.add_argument("--budget",type=int,default=240)
 p.add_argument("--case-timeout",type=int,default=40)
-p.add_argument("--method",choices=("literal","context"),default="literal")
+p.add_argument("--method",choices=("literal","context","identity"),default="literal")
 args=p.parse_args()
-case_test="live_unfamiliar_context_discovery_case" if args.method=="context" else "live_unfamiliar_operation_discovery_case"
+case_test={"literal":"live_unfamiliar_operation_discovery_case","context":"live_unfamiliar_context_discovery_case","identity":"live_unfamiliar_identity_discovery_case"}[args.method]
 fixture=Path(__file__).with_name("frozen-cases.json")
 sha=lambda b:hashlib.sha256(b).hexdigest()
 assert sha(fixture.read_bytes())=="942d3c804ea39a3704917a134fcc55e8f30fb3a7173a68a9a417c3758eec7c24"
