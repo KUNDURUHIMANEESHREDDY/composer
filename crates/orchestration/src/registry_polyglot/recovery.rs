@@ -386,9 +386,22 @@ fn go_search_terms(stage: &PlanStage) -> Vec<String> {
 }
 
 fn public_candidates(stage: &PlanStage) -> Result<Vec<Candidate>, String> {
+    public_candidates_with(
+        stage,
+        |registry, term| lookup_registry(registry, term, None),
+        search_json,
+    )
+}
+
+fn public_candidates_with(
+    stage: &PlanStage,
+    lookup: impl Fn(&str, &str) -> Result<Option<RegistryPackage>, String>,
+    search: impl Fn(&str, &[String]) -> Result<Value, String>,
+) -> Result<Vec<Candidate>, String> {
     let (registry, _) = ecosystem(&stage.language).ok_or("unsupported registry")?;
     let mut candidates = Vec::new();
     let mut seen = BTreeSet::new();
+    let mut failed_probes = 0usize;
     // PyPI has no supported public search API; use bounded exact keyword probes.
     // Native C/C++ names are advisory until the existing pkg-config admission.
     for term in exact_probe_terms(stage, registry) {
@@ -401,25 +414,21 @@ fn public_candidates(stage: &PlanStage) -> Result<Vec<Candidate>, String> {
             }
             continue;
         }
-        if registry != "go"
-            && let Some(found) = lookup_registry(registry, &term, None)?
-            && seen.insert(found.name.clone())
-        {
-            candidates.push(Candidate {
-                name: found.name,
-                description: found.description,
-            });
+        if registry != "go" {
+            match lookup(registry, &term) {
+                Ok(Some(found)) if seen.insert(found.name.clone()) => {
+                    candidates.push(Candidate {
+                        name: found.name,
+                        description: found.description,
+                    });
+                }
+                Ok(_) => {}
+                Err(_) => failed_probes += 1,
+            }
         }
     }
     if registry == "python" || registry == "cpp" {
-        return if candidates.is_empty() {
-            Err(format!(
-                "public search found no candidates for {}",
-                stage.name
-            ))
-        } else {
-            Ok(candidates)
-        };
+        return finish_public_search(stage, candidates, failed_probes);
     }
     let terms = if registry == "go" {
         go_search_terms(stage)
@@ -457,8 +466,17 @@ fn public_candidates(stage: &PlanStage) -> Result<Vec<Candidate>, String> {
         if registry == "go" {
             params.extend(["--data-urlencode".into(), "sort=stars".into()]);
         }
-        let data = search_json(url, &params)?;
-        for candidate in search_candidates(registry, &data)? {
+        let rows = match search(url, &params).and_then(|data| search_candidates(registry, &data)) {
+            Ok(rows) => rows,
+            Err(_) => {
+                // One unavailable or malformed public response cannot erase
+                // evidence from independent successful queries. Never turn
+                // a failed response into a candidate or approval.
+                failed_probes += 1;
+                continue;
+            }
+        };
+        for candidate in rows {
             if seen.insert(candidate.name.clone()) {
                 candidates.push(candidate);
             }
@@ -470,7 +488,21 @@ fn public_candidates(stage: &PlanStage) -> Result<Vec<Candidate>, String> {
             break;
         }
     }
+    finish_public_search(stage, candidates, failed_probes)
+}
+
+fn finish_public_search(
+    stage: &PlanStage,
+    candidates: Vec<Candidate>,
+    failed_probes: usize,
+) -> Result<Vec<Candidate>, String> {
     if candidates.is_empty() {
+        if failed_probes > 0 {
+            return Err(format!(
+                "public search incomplete for {} ({failed_probes} failed probes)",
+                stage.name
+            ));
+        }
         return Err(format!(
             "public search found no candidates for {}",
             stage.name
@@ -1110,6 +1142,67 @@ mod tests {
         );
         assert_eq!(exhausted.get(), 3);
     }
+    #[test]
+    fn public_search_preserves_successful_go_queries_when_other_queries_fail() {
+        let stage = PlanStage {
+            name: "normalize".into(),
+            language: "go".into(),
+            purpose: "normalize Unicode".into(),
+            search_terms: vec!["unicode".into(), "normalization".into(), "canonical".into()],
+        };
+        let calls = std::cell::Cell::new(0);
+        let candidates = public_candidates_with(
+            &stage,
+            |_, _| panic!("Go must not use bare-name lookup"),
+            |_, _| {
+                let n = calls.get();
+                calls.set(n + 1);
+                match n {
+                    0 => Err("HTTP 503".into()),
+                    1 => Ok(json!({"items":[{"full_name":"example/normalizer","description":"Unicode normalization"}]})),
+                    _ => Ok(json!({"unexpected":true})),
+                }
+            },
+        ).unwrap();
+        assert_eq!(calls.get(), 3);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].name, "github.com/example/normalizer");
+        assert!(
+            public_candidates_with(&stage, |_, _| unreachable!(), |_, _| Err("HTTP 403".into()))
+                .unwrap_err()
+                .contains("incomplete")
+        );
+    }
+
+    #[test]
+    fn public_search_preserves_exact_metadata_when_broad_search_fails() {
+        let stage = PlanStage {
+            name: "parse".into(),
+            language: "rust".into(),
+            purpose: "parse records".into(),
+            search_terms: vec!["record-parser".into()],
+        };
+        let result = public_candidates_with(
+            &stage,
+            |registry, term| {
+                if term == "record-parser" {
+                    Ok(Some(RegistryPackage {
+                        name: term.into(),
+                        version: "1.0.0".into(),
+                        ecosystem: registry.into(),
+                        description: "record parser".into(),
+                    }))
+                } else {
+                    Err("unavailable".into())
+                }
+            },
+            |_, _| Err("HTTP 429".into()),
+        )
+        .unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].name, "record-parser");
+    }
+
     #[test]
     fn go_public_queries_prioritize_bare_capability_terms() {
         let stage = PlanStage {
