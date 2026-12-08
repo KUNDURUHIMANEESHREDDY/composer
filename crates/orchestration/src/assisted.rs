@@ -75,6 +75,15 @@ fn glue_schema(input: &Value) -> Value {
     json!({"type":"object","additionalProperties":false,"required":["operations"],"properties":{"operations":{"type":"array","minItems":1,"maxItems":16-count,"items":{"anyOf":alternatives}}}})
 }
 fn structured_schema(system: &str) -> Value {
+    #[cfg(test)]
+    if system == crate::registry_polyglot::recovery::OPERATION_SPAN_SELECT {
+        return json!({"type":"object","additionalProperties":false,"required":["start","end"],"properties":{"start":{"type":"integer","minimum":-1,"maximum":95},"end":{"type":"integer","minimum":-1,"maximum":95}}});
+    }
+    #[cfg(test)]
+    if system == crate::registry_polyglot::recovery::OPERATION_EXTRACT {
+        return json!({"type":"object","additionalProperties":false,"required":["operation"],"properties":{"operation":{"type":"string","maxLength":100}}});
+    }
+
     let string = json!({"type":"string"});
     if system == INTENT {
         json!({"type":"object","additionalProperties":false,"required":["capabilities","glue"],
@@ -329,6 +338,22 @@ impl HttpCompositionModel {
         // potentially huge model-default KV cache and release model memory
         // before the subsequent Docker verification phase.
         let mut body = body;
+        #[cfg(test)]
+        if matches!(self.provider, ModelProvider::Ollama)
+            && system == crate::registry_polyglot::recovery::OPERATION_SPAN_SELECT
+        {
+            let count = input["input"]["words"]
+                .as_array()
+                .map(Vec::len)
+                .unwrap_or(0);
+            if (1..=96).contains(&count) {
+                body["format"]["properties"]["start"]["maximum"] = json!(count - 1);
+                body["format"]["properties"]["end"]["maximum"] = json!(count - 1);
+            }
+            body["options"]["temperature"] = json!(0);
+            body["options"]["num_predict"] = json!(96);
+        }
+
         if matches!(self.provider, ModelProvider::Ollama)
             && [
                 crate::relational::typed_declarations::AUDIT_SYSTEM,
