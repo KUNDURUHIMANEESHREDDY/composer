@@ -230,3 +230,5 @@ pub use portable_execution_binding::{
     PortableBindingError, PortableExecutionBinding, PortableExecutionLedger,
     PortableExecutionReceipt, PortableImplementationIdentity,
 };
+
+pub use portable_execution_binding::DurablePortableExecutionLedger;

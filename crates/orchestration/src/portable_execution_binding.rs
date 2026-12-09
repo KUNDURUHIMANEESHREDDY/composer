@@ -81,6 +81,8 @@ pub enum PortableBindingError {
     Receipt,
     #[error("request result already consumed")]
     Replay,
+    #[error("trusted receipt storage unavailable or invalid")]
+    Storage,
 }
 
 fn contract_digest(c: &CapabilityContract) -> Result<String, PortableBindingError> {
@@ -550,3 +552,7 @@ mod tests {
         assert!(l.accept_once(&r, &c, &i, &o, EVIDENCE).is_ok());
     }
 }
+
+#[path = "portable_durable_ledger.rs"]
+mod durable;
+pub use durable::DurablePortableExecutionLedger;
