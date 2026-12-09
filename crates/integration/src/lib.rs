@@ -126,8 +126,9 @@ pub use git_discovery::{
     discover_reviewed_npm_process_git_context, with_public_discovery_cache,
 };
 pub use polyglot::{
-    compose_verified_graph_with_dependencies, compose_verified_polyglot_graph,
-    compose_verified_process_graph, preflight_verified_process_component,
+    VerifiedProcessOutput, compose_verified_graph_with_dependencies,
+    compose_verified_polyglot_graph, compose_verified_process_graph,
+    preflight_verified_process_component, preflight_verified_process_outputs,
 };
 pub use polyglot_graph::{GraphField, PolyglotGraphNode};
 

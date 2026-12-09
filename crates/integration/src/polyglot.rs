@@ -225,6 +225,34 @@ pub fn preflight_verified_process_component(
     component: &PolyglotComponent,
     work: &Path,
 ) -> Result<(), PolyglotError> {
+    preflight_process_inner(component, work, |_| {})
+}
+
+/// One actual JSON output, read once and checked against a reviewed case.
+/// This is not a native CV01 frame or a grant of execution authority.
+#[derive(Debug)]
+pub struct VerifiedProcessOutput {
+    pub case_index: usize,
+    pub raw_json: Vec<u8>,
+    pub value: serde_json::Value,
+}
+
+/// Same existing caller-approved isolated preflight. Retains bounded output
+/// bytes only if every case passes. No application publication.
+pub fn preflight_verified_process_outputs(
+    component: &PolyglotComponent,
+    work: &Path,
+) -> Result<Vec<VerifiedProcessOutput>, PolyglotError> {
+    let mut outputs = Vec::new();
+    preflight_process_inner(component, work, |output| outputs.push(output))?;
+    Ok(outputs)
+}
+
+fn preflight_process_inner(
+    component: &PolyglotComponent,
+    work: &Path,
+    mut capture: impl FnMut(VerifiedProcessOutput),
+) -> Result<(), PolyglotError> {
     if component.contract_cases.is_empty() {
         return Err(PolyglotError::MissingContract(
             component.capsule_root.display().to_string(),
@@ -256,7 +284,15 @@ pub fn preflight_verified_process_component(
     let runtime = work.join("runtime");
     materialize_runtime_tree(&verified, &runtime)?;
     for (i, case) in component.contract_cases.iter().enumerate() {
-        run_contract_case(id, component, &runtime, work, i + 1, case, None)?;
+        capture(run_contract_case_captured(
+            id,
+            component,
+            &runtime,
+            work,
+            i + 1,
+            case,
+            None,
+        )?);
     }
     Ok(())
 }
@@ -2400,7 +2436,28 @@ fn run_contract_case(
     case: &PolyglotContractCase,
     dependency_root: Option<&Path>,
 ) -> Result<(), PolyglotError> {
-    let actual = execute_component_in_mode_with_dependencies(
+    run_contract_case_captured(
+        capability_id,
+        component,
+        runtime_root,
+        staged_component,
+        case_index,
+        case,
+        dependency_root,
+    )
+    .map(|_| ())
+}
+
+fn run_contract_case_captured(
+    capability_id: &str,
+    component: &PolyglotComponent,
+    runtime_root: &Path,
+    staged_component: &Path,
+    case_index: usize,
+    case: &PolyglotContractCase,
+    dependency_root: Option<&Path>,
+) -> Result<VerifiedProcessOutput, PolyglotError> {
+    let actual = execute_component_captured(
         capability_id,
         component,
         runtime_root,
@@ -2409,14 +2466,14 @@ fn run_contract_case(
         &case.input,
         (ComponentMode::Stateless, dependency_root),
     )?;
-    if actual != case.expected_output {
+    if actual.value != case.expected_output {
         return Err(PolyglotError::OutputMismatch {
             capability_id: capability_id.to_owned(),
             case_index,
-            reason: format!("expected {}, got {}", case.expected_output, actual),
+            reason: "actual output differs from reviewed expectation".into(),
         });
     }
-    Ok(())
+    Ok(actual)
 }
 
 fn validate_sqlite_storage(root: &Path, require_database: bool) -> Result<(), PolyglotError> {
@@ -2544,6 +2601,27 @@ fn execute_component_in_mode_with_dependencies(
     input: &serde_json::Value,
     execution: (ComponentMode<'_>, Option<&Path>),
 ) -> Result<serde_json::Value, PolyglotError> {
+    execute_component_captured(
+        capability_id,
+        component,
+        runtime_root,
+        case_dir,
+        case_index,
+        input,
+        execution,
+    )
+    .map(|output| output.value)
+}
+
+fn execute_component_captured(
+    capability_id: &str,
+    component: &PolyglotComponent,
+    runtime_root: &Path,
+    case_dir: &Path,
+    case_index: usize,
+    input: &serde_json::Value,
+    execution: (ComponentMode<'_>, Option<&Path>),
+) -> Result<VerifiedProcessOutput, PolyglotError> {
     let (mode, dependency_root) = execution;
     let (storage, session) = match mode {
         ComponentMode::Stateless => (None, None),
@@ -2788,12 +2866,27 @@ fn execute_component_in_mode_with_dependencies(
         });
     }
 
-    serde_json::from_slice(&fs::read(&output_path)?).map_err(|error| {
-        PolyglotError::ContractFailed {
+    use std::io::Read;
+    let mut raw_json = Vec::new();
+    fs::File::open(&output_path)?
+        .take((MAX_CONTRACT_BYTES + 1) as u64)
+        .read_to_end(&mut raw_json)?;
+    if raw_json.len() > MAX_CONTRACT_BYTES {
+        return Err(PolyglotError::ContractFailed {
             capability_id: capability_id.to_owned(),
             case_index,
-            reason: format!("component output was not one strict JSON value: {error}"),
-        }
+            reason: "component JSON output exceeded 1 MiB".into(),
+        });
+    }
+    let value = serde_json::from_slice(&raw_json).map_err(|_| PolyglotError::ContractFailed {
+        capability_id: capability_id.to_owned(),
+        case_index,
+        reason: "component output was not one JSON value".into(),
+    })?;
+    Ok(VerifiedProcessOutput {
+        case_index,
+        raw_json,
+        value,
     })
 }
 

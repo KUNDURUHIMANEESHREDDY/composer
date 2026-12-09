@@ -428,7 +428,7 @@ mod tests {
     fn live_measured_binding_durable_admission() {
         use composer_integration::{
             AdapterLanguage, PolyglotComponent, PolyglotContractCase, ProcessAdapterReview,
-            preflight_verified_process_component,
+            preflight_verified_process_outputs,
         };
         use composer_intelligence::{
             CapsuleManifest, CapsuleOptions, SourceLanguage, analyze_repository,
@@ -583,10 +583,9 @@ mod tests {
         ledger
             .register_approved(binding.clone(), &c, &input, &approved)
             .unwrap();
-        // Use the existing isolated JSON verifier with the exact reviewed
-        // cases. It returns success only after actual output equality checks;
-        // it does NOT return captured CV01 bytes. The test encodes the known
-        // verified expected value for ledger admission, not a raw worker frame.
+        // Capture the actual JSON bytes from the same read that passed the
+        // independent equality check. CV01 is encoded from the observed value,
+        // not from the expected value. This remains a JSON worker route.
         let component = PolyglotComponent {
             capsule_root: capsule.clone(),
             language: SourceLanguage::Python,
@@ -595,19 +594,55 @@ mod tests {
             contract_cases: serde_json::from_slice(&original_cases).unwrap(),
         };
         assert_eq!(component.contract_cases.len(), 2);
-        preflight_verified_process_component(&component, &root.join("preflight")).unwrap();
+        let outputs =
+            preflight_verified_process_outputs(&component, &root.join("preflight")).unwrap();
+        assert_eq!(outputs.len(), 2);
+        assert_eq!(outputs[0].case_index, 1);
+        assert_eq!(outputs[1].case_index, 2);
+        // Python's default JSON spacing and newline must survive capture.
+        assert_eq!(outputs[0].raw_json, b"{\"output\": \"ABC\"}\n");
+        assert_eq!(outputs[1].raw_json, b"{\"output\": \"AZ9\"}\n");
+        let actual_text = outputs[0]
+            .value
+            .as_object()
+            .unwrap()
+            .get("output")
+            .unwrap()
+            .as_str()
+            .unwrap();
+        let actual_frame = c
+            .encode_output_frame(&value("output", actual_text))
+            .unwrap();
+        assert_eq!(actual_frame, expected_frame);
+        let raw_output_sha256 = digest(&outputs[0].raw_json);
+        let mut invalid = component.clone();
+        invalid.contract_cases[1].expected_output = serde_json::json!({"output":"WRONG"});
+        assert!(
+            preflight_verified_process_outputs(&invalid, &root.join("negative-preflight")).is_err()
+        );
         let (observed, after) = prepare(&review).unwrap();
         assert_eq!(observed, binding);
         assert_eq!(after, measurement);
         let evidence=serde_json::to_vec(&serde_json::json!({
-            "fixture_only":true,"verifier":"preflight_verified_process_component",
+            "fixture_only":true,"verifier":"preflight_verified_process_outputs",
             "verified_cases":2,"contracts_sha256":measurement.contracts_sha256,
-            "binding_sha256":approved,"cv01_output_origin":"verified_expected_value_not_captured_worker_frame"
+            "binding_sha256":approved,"cv01_output_origin":"captured_json_value_host_encoded", "worker_json_sha256":raw_output_sha256
         })).unwrap();
         let receipt = ledger
-            .record_host_verified_result(&observed, &c, &input, &expected_frame, &evidence)
+            .record_host_verified_result(&observed, &c, &input, &actual_frame, &evidence)
             .unwrap();
+        assert_eq!(receipt.output_sha256, digest(&actual_frame));
+        assert_eq!(receipt.verification_evidence_sha256, digest(&evidence));
         let reopened = DurablePortableExecutionLedger::open(&ledger_path).unwrap();
+        // The same semantic JSON with different whitespace is different raw
+        // evidence. Recomputed evidence cannot substitute the host record.
+        let mut changed_evidence: serde_json::Value = serde_json::from_slice(&evidence).unwrap();
+        changed_evidence["worker_json_sha256"] = serde_json::json!(digest(b"{\"output\":\"ABC\"}"));
+        let changed_evidence = serde_json::to_vec(&changed_evidence).unwrap();
+        assert_eq!(
+            reopened.accept_once(&receipt, &c, &input, &actual_frame, &changed_evidence),
+            Err(PortableBindingError::Receipt)
+        );
         let wrong = c.encode_output_frame(&value("output", "WRONG")).unwrap();
         assert_eq!(
             reopened.accept_once(&receipt, &c, &input, &wrong, &evidence),
@@ -615,16 +650,16 @@ mod tests {
         );
         assert_eq!(
             reopened
-                .accept_once(&receipt, &c, &input, &expected_frame, &evidence)
+                .accept_once(&receipt, &c, &input, &actual_frame, &evidence)
                 .unwrap(),
             value("output", "ABC")
         );
         assert_eq!(
-            reopened.accept_once(&receipt, &c, &input, &expected_frame, &evidence),
+            reopened.accept_once(&receipt, &c, &input, &actual_frame, &evidence),
             Err(PortableBindingError::Replay)
         );
         println!(
-            "first-party measured binding: 2 isolated JSON cases passed; contract, dependency, source, approval, output and replay controls passed; CV01 encoded verified expected value"
+            "first-party measured binding: 2 isolated JSON cases passed; contract, dependency, source, approval, output and replay controls passed; CV01 encoded captured JSON value; raw JSON digest bound; mismatching case rejected"
         );
     }
 
