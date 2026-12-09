@@ -371,10 +371,11 @@ fn infer_slot_queries(
             queries.insert(0, q);
         }
     }
-    if slot.required_language.is_some() {
-        queries = discovery_query_recovery::recovery_queries_for_slot(
+    if let Some(language) = slot.required_language.as_deref() {
+        queries = discovery_query_recovery::language_bound_recovery_queries(
             purpose,
             &slot.interface.description,
+            language,
             queries,
         );
     } else {

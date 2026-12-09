@@ -232,6 +232,80 @@ mod multifield_query_tests {
         assert_eq!(q[0], "cron expression");
     }
 }
+// Explicit language constraints apply to model hints, not to literal technical
+// vocabulary in the reviewed requirement (e.g. a Python Rust-source parser).
+fn hint_matches_language(hint: &str, purpose: &str, language: &str) -> bool {
+    let mentions = |text: &str, term: &str| {
+        text.split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| word.eq_ignore_ascii_case(term))
+    };
+    !["rust", "python", "javascript", "typescript", "golang"]
+        .iter()
+        .any(|term| {
+            !language.eq_ignore_ascii_case(term) && mentions(hint, term) && !mentions(purpose, term)
+        })
+}
+
+pub(crate) fn language_bound_recovery_queries(
+    inferred_purpose: &str,
+    reviewed_description: &str,
+    language: &str,
+    queries: Vec<String>,
+) -> Vec<String> {
+    let description = if reviewed_description.trim().is_empty() {
+        inferred_purpose
+    } else {
+        reviewed_description
+    };
+    let hints = queries
+        .into_iter()
+        .filter(|hint| hint_matches_language(hint, description, language))
+        .collect();
+    recovery_queries_for_slot(inferred_purpose, reviewed_description, hints)
+}
+
+// Preserve a short literal counted subject, including digit-bearing technical
+// compounds such as UTF-8 or IPv6, instead of reducing it to its first token.
+fn counted_subject_query(purpose: &str) -> Option<String> {
+    let words: Vec<_> = purpose
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+        .filter(|word| !word.is_empty())
+        .take(17)
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let [verb, rest @ ..] = words.as_slice() else {
+        return None;
+    };
+    if verb != "count" {
+        return None;
+    }
+    let end = rest
+        .iter()
+        .position(|w| matches!(w.as_str(), "in" | "of" | "from" | "using"))?;
+    let subject: Vec<_> = rest[..end]
+        .iter()
+        .skip_while(|w| matches!(w.as_str(), "a" | "an" | "the" | "exact"))
+        .collect();
+    if !(2..=5).contains(&subject.len())
+        || !subject.iter().all(|w| {
+            (2..=32).contains(&w.len())
+                && w.as_bytes()[0].is_ascii_alphabetic()
+                && w.as_bytes().last().is_some_and(u8::is_ascii_alphanumeric)
+        })
+    {
+        return None;
+    }
+    let query = format!(
+        "count {}",
+        subject
+            .into_iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    (query.len() <= 64).then_some(query)
+}
+
 pub(crate) fn recovery_queries_for_slot(
     inferred_purpose: &str,
     reviewed_description: &str,
@@ -353,6 +427,9 @@ pub(crate) fn recovery_queries(purpose: &str, queries: Vec<String>) -> Vec<Strin
             || words.windows(2).any(|w| {
                 w[0] == "character" && matches!(w[1].as_str(), "reference" | "references")
             }));
+    if let Some(query) = counted_subject_query(purpose) {
+        append(query);
+    }
     if let Some(query) = literal_operation_query(purpose) {
         append(query);
     }
@@ -767,5 +844,62 @@ mod tests {
                 .count(),
             1
         );
+    }
+}
+
+#[cfg(test)]
+mod unary_language_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_foreign_language_hints_without_losing_native_package_names() {
+        let result = language_bound_recovery_queries(
+            "Rust string conversion",
+            "Convert camelCase identifier to snake_case",
+            "Python",
+            vec![
+                "rust string conversion".into(),
+                "casefy".into(),
+                "snake case".into(),
+            ],
+        );
+        assert!(result.iter().all(|q| !q.contains("rust")), "{result:?}");
+        assert!(result.iter().any(|q| q == "casefy"));
+        let explicit = language_bound_recovery_queries(
+            "Parse Rust source",
+            "Parse Rust source in Python",
+            "Python",
+            vec!["rust parser".into(), "typescript parser".into()],
+        );
+        assert!(explicit.iter().any(|q| q == "rust parser"));
+        assert!(explicit.iter().all(|q| !q.contains("typescript")));
+    }
+
+    #[test]
+    fn counted_subject_preserves_technical_compounds_before_generic_hints() {
+        for (purpose, expected) in [
+            ("Count UTF-8 bytes in a string", "count utf-8 bytes"),
+            ("Count IPv6 addresses in text", "count ipv6 addresses"),
+            (
+                "Count newline separated records in text",
+                "count newline separated records",
+            ),
+        ] {
+            let result = language_bound_recovery_queries(
+                purpose,
+                purpose,
+                "JavaScript",
+                (0..8).map(|i| format!("hint{i}")).collect(),
+            );
+            assert_eq!(
+                result.first().map(String::as_str),
+                Some(expected),
+                "{result:?}"
+            );
+            assert!(result.len() <= MAX_QUERIES);
+            assert!(result.iter().any(|q| q == "hint0"));
+        }
+        assert_eq!(counted_subject_query("Count items in a database"), None);
+        assert_eq!(counted_subject_query("Reverse UTF-8 bytes in text"), None);
     }
 }
