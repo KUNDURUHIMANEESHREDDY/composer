@@ -1,6 +1,7 @@
 //! Shared domain types and deterministic validation for Software Composer.
 
 mod architecture;
+mod capability_contract;
 mod specification;
 
 pub use architecture::{
@@ -14,4 +15,10 @@ pub use architecture::{
 };
 pub use specification::{
     CapabilityPriority, CapabilityRequirement, ProjectConstraints, ProjectSpec, SpecValidationError,
+};
+
+pub use capability_contract::{
+    CAPABILITY_CONTRACT_VERSION, CapabilityContract, CapabilityContractError, CapabilityDependency,
+    ContractField, ContractType, JSON_SAFE_INTEGER_MAX, NetworkRequirement, RuntimeRequirements,
+    StorageRequirement, validate_capability_contracts,
 };

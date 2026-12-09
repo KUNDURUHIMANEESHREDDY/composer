@@ -26,6 +26,57 @@ struct Choice {
     candidate_id: Option<String>,
 }
 
+impl ReviewedProcessInterface {
+    /// Project only the scalar JSON interface. Dependencies, runtime requirements,
+    /// and units are deliberately NOT translated into execution permissions.
+    /// The original portable contract must be retained and reviewed separately.
+    /// Reject types or constraints the legacy adapter cannot represent exactly.
+    pub fn from_capability_contract_shape(
+        contract: &composer_core::CapabilityContract,
+    ) -> Result<Self, String> {
+        use composer_core::{ContractField, ContractType, JSON_SAFE_INTEGER_MAX};
+        contract.validate().map_err(|e| e.to_string())?;
+        let convert = |fields: &[ContractField]| -> Result<Vec<DescribedField>, String> {
+            fields
+                .iter()
+                .map(|f| {
+                    if f.unit.is_some() {
+                        return Err(format!("scalar adapter cannot preserve unit of {}", f.name));
+                    }
+                    let kind = match &f.data_type {
+                        ContractType::Text => ApiScalar::Text,
+                        ContractType::Boolean => ApiScalar::Boolean,
+                        ContractType::Integer { minimum, maximum }
+                            if *minimum == -JSON_SAFE_INTEGER_MAX
+                                && *maximum == JSON_SAFE_INTEGER_MAX =>
+                        {
+                            ApiScalar::Integer
+                        }
+                        _ => {
+                            return Err(format!(
+                                "scalar adapter cannot represent type or range of {}",
+                                f.name
+                            ));
+                        }
+                    };
+                    Ok(DescribedField {
+                        name: f.name.clone(),
+                        description: f.description.clone(),
+                        kind,
+                    })
+                })
+                .collect()
+        };
+        let interface = Self {
+            description: contract.description.clone(),
+            input: convert(&contract.inputs)?,
+            output: convert(&contract.outputs)?,
+        };
+        validate_interface(&interface)?;
+        Ok(interface)
+    }
+}
+
 fn validate_fields(fields: &[DescribedField]) -> Result<(), String> {
     if fields.len() > 32 {
         return Err("interface exceeds 32 fields".into());
@@ -763,5 +814,93 @@ mod tests {
             cleanup.0 = None;
             println!("RETAINED_INVENTORY={}", root.display());
         }
+    }
+}
+
+#[cfg(test)]
+mod portable_contract_projection_tests {
+    use super::*;
+    use composer_core::{
+        CAPABILITY_CONTRACT_VERSION, CapabilityContract, ContractField, ContractType,
+        JSON_SAFE_INTEGER_MAX, NetworkRequirement, RuntimeRequirements, StorageRequirement,
+    };
+
+    fn contract() -> CapabilityContract {
+        CapabilityContract {
+            schema_version: CAPABILITY_CONTRACT_VERSION,
+            capability_id: "count".into(),
+            revision: 1,
+            description: "Count characters".into(),
+            inputs: vec![ContractField {
+                name: "text".into(),
+                description: "Input text".into(),
+                data_type: ContractType::Text,
+                unit: None,
+            }],
+            outputs: vec![ContractField {
+                name: "count".into(),
+                description: "Count".into(),
+                data_type: ContractType::Integer {
+                    minimum: -JSON_SAFE_INTEGER_MAX,
+                    maximum: JSON_SAFE_INTEGER_MAX,
+                },
+                unit: None,
+            }],
+            dependencies: vec![],
+            runtime: RuntimeRequirements {
+                network: NetworkRequirement::None,
+                storage: StorageRequirement::None,
+                minimum_memory_bytes: None,
+                maximum_duration_ms: None,
+            },
+        }
+    }
+
+    #[test]
+    fn exact_scalar_projection_uses_existing_validation() {
+        let c = contract();
+        let projected = ReviewedProcessInterface::from_capability_contract_shape(&c).unwrap();
+        assert!(matches!(projected.input[0].kind, ApiScalar::Text));
+        assert!(matches!(projected.output[0].kind, ApiScalar::Integer));
+        assert!(shape(&json!({"count": JSON_SAFE_INTEGER_MAX}), &projected.output).is_ok());
+        assert!(
+            shape(
+                &json!({"count": JSON_SAFE_INTEGER_MAX+1}),
+                &projected.output
+            )
+            .is_err()
+        );
+        assert!(shape(&json!({"count": true}), &projected.output).is_err());
+        assert!(shape(&json!({"count": 1, "extra":0}), &projected.output).is_err());
+    }
+
+    #[test]
+    fn rejects_lossy_projection_of_ranges_units_and_structures() {
+        let mut c = contract();
+        for data_type in [
+            ContractType::Integer {
+                minimum: 0,
+                maximum: 100,
+            },
+            ContractType::Integer {
+                minimum: i64::MIN,
+                maximum: i64::MAX,
+            },
+            ContractType::Float64,
+            ContractType::Bytes,
+            ContractType::Nullable {
+                value: Box::new(ContractType::Text),
+            },
+            ContractType::Record { fields: vec![] },
+            ContractType::List {
+                item: Box::new(ContractType::Text),
+            },
+        ] {
+            c.outputs[0].data_type = data_type;
+            assert!(ReviewedProcessInterface::from_capability_contract_shape(&c).is_err());
+        }
+        c.outputs[0].data_type = ContractType::Text;
+        c.outputs[0].unit = Some("m".into());
+        assert!(ReviewedProcessInterface::from_capability_contract_shape(&c).is_err());
     }
 }
