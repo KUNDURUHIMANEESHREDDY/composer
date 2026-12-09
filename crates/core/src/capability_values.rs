@@ -143,6 +143,33 @@ impl CapabilityContract {
         record(&self.inputs, value, "input", &mut budget)
     }
 
+    /// Validate a complete projected input using borrowed values before cloning.
+    /// Shares the same field, payload, node and type checks as normal input validation.
+    pub(crate) fn validate_borrowed_input(
+        &self,
+        values: &BTreeMap<&str, &ContractValue>,
+    ) -> Result<(), CapabilityValueError> {
+        self.validate()?;
+        let mut budget = Budget::default();
+        budget.node()?;
+        if values.len() != self.inputs.len() {
+            return Err(CapabilityValueError::Fields("input".into()));
+        }
+        for field in &self.inputs {
+            let value = values
+                .get(field.name.as_str())
+                .ok_or_else(|| CapabilityValueError::Fields("input".into()))?;
+            budget.payload(field.name.len())?;
+            check(
+                &field.data_type,
+                value,
+                &format!("input.{}", field.name),
+                &mut budget,
+            )?;
+        }
+        Ok(())
+    }
+
     /// Validate decoded output values, not whether the implementation performed
     /// the correct operation. Independent behavioral contracts remain mandatory.
     pub fn validate_output_value(&self, value: &ContractValue) -> Result<(), CapabilityValueError> {

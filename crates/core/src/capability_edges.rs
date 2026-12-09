@@ -53,7 +53,7 @@ pub enum CapabilityEdgeError {
     Input(CapabilityValueError),
 }
 
-fn field_compatible(
+pub(crate) fn field_compatible(
     source: &ContractField,
     target: &ContractField,
     path: &str,
