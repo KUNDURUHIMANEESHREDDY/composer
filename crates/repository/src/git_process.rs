@@ -1,5 +1,6 @@
 //! Deadline and bounded pipe capture for trusted Git CLI direct children.
-//! This does not contain descendants or bound memory used inside Git itself.
+//! Windows attaches trusted Git commands to a private job after spawn.
+//! This does not eliminate the pre-assignment race or bound decompression memory.
 use std::{
     io::{self, Read},
     process::{Child, Command, Output, Stdio},
@@ -7,6 +8,10 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+#[cfg(windows)]
+#[path = "git_process_windows.rs"]
+mod windows_job;
 
 pub(crate) const MAX_STDOUT: usize = 8 * 1024 * 1024;
 const MAX_STDERR: usize = 1024 * 1024;
@@ -52,11 +57,18 @@ pub(crate) fn run(
             "invalid Git process budget",
         ));
     }
+    #[cfg(windows)]
+    let job = windows_job::Job::new()?;
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    #[cfg(windows)]
+    if let Err(error) = job.attach(&child) {
+        reap(&mut child)?;
+        return Err(error);
+    }
     let start = Instant::now();
     let result = (|| {
         let out = child.stdout.take().expect("piped stdout");
@@ -99,9 +111,15 @@ pub(crate) fn run(
             thread::sleep(POLL);
         }
     })();
+    // Even a successful root exit may leave descendants with closed pipes.
+    // Terminate only our private job and verify that all members exited.
+    #[cfg(windows)]
+    let cleanup = job.terminate_and_wait(REAP_BUDGET);
     if result.is_err() {
         reap(&mut child)?;
     }
+    #[cfg(windows)]
+    cleanup?;
     result
 }
 
@@ -115,6 +133,27 @@ mod tests {
         use std::io::Write;
         match std::env::var("COMPOSER_GIT_PROCESS_TEST").as_deref() {
             Ok("hang") => thread::sleep(Duration::from_secs(15)),
+            #[cfg(windows)]
+            Ok("descendant" | "descendant-root-exits" | "descendant-no-pipes") => {
+                // A trusted fixture gives the parent time to attach the job.
+                thread::sleep(Duration::from_millis(150));
+                let mode = std::env::var("COMPOSER_GIT_PROCESS_TEST").unwrap();
+                let path = std::env::var_os("COMPOSER_GIT_PROCESS_TEST_PID").unwrap();
+                let mut command = probe("hang");
+                if mode == "descendant-no-pipes" {
+                    command.stdout(Stdio::null()).stderr(Stdio::null());
+                }
+                #[expect(
+                    clippy::zombie_processes,
+                    reason = "owned fixture deliberately delegates descendant cleanup to Windows job supervisor"
+                )]
+                let child = command.spawn().unwrap();
+                std::fs::write(path, child.id().to_string()).unwrap();
+                if mode == "descendant" {
+                    thread::sleep(Duration::from_secs(15));
+                }
+                // Intentionally leave the owned descendant to the supervisor.
+            }
             Ok("stdout") => io::stdout().write_all(&vec![b'x'; 8192]).unwrap(),
             Ok("stderr") => io::stderr().write_all(&vec![b'x'; MAX_STDERR + 1]).unwrap(),
             Ok("ok") => {
@@ -146,6 +185,48 @@ mod tests {
         for mode in ["stdout", "stderr"] {
             let err = run(&mut probe(mode), Duration::from_secs(10), 4096).unwrap_err();
             assert_eq!(err.to_string(), "Git output exceeds capture budget");
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_job_reaps_descendant_with_or_without_live_root_and_pipes() {
+        for (index, mode) in ["descendant", "descendant-root-exits", "descendant-no-pipes"]
+            .iter()
+            .enumerate()
+        {
+            let path = std::env::temp_dir().join(format!(
+                "composer-git-job-{}-{index}-{}.pid",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let mut command = probe(mode);
+            command.env("COMPOSER_GIT_PROCESS_TEST_PID", &path);
+            let started = Instant::now();
+            let result = run(&mut command, Duration::from_secs(2), 4096);
+            let pid: u32 = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+            std::fs::remove_file(path).unwrap();
+            match result {
+                Ok(output) => {
+                    assert_eq!(*mode, "descendant-no-pipes");
+                    assert!(output.status.success());
+                    println!("{mode}: root and pipes completed");
+                }
+                Err(error) => {
+                    // Windows may retain inherited standard handles even when
+                    // the descendant redirects its own standard streams.
+                    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+                    println!("{mode}: deadline reached");
+                }
+            }
+            assert!(started.elapsed() < Duration::from_secs(6));
+            assert!(
+                windows_job::test_process_exited(pid).unwrap(),
+                "{mode} left a live descendant"
+            );
         }
     }
 
