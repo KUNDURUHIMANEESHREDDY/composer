@@ -77,6 +77,36 @@ pub(crate) fn bounded_command_with_timeout(
     operation: &str,
     timeout: Duration,
 ) -> Result<String, VerifiedRustError> {
+    let trace = std::env::var("COMPOSER_DISCOVERY_TRACE").as_deref() == Ok("1");
+    let label = match operation {
+        "public GitHub discovery" => "github_metadata",
+        "public PyPI metadata" => "pypi_metadata",
+        "public npm metadata" => "npm_metadata",
+        "public crates.io index lookup" => "crates_index",
+        "registry metadata" => "registry_metadata",
+        _ => "other_metadata",
+    };
+    let start = Instant::now();
+    let emit = |phase: &str, ok: Option<bool>| {
+        if trace {
+            use std::io::Write;
+            let mut err = std::io::stderr().lock();
+            let event = serde_json::json!({"phase":phase,"stage":label,"elapsed_ms":start.elapsed().as_millis(),"ok":ok});
+            let _ = writeln!(err, "COMPOSER_METADATA_TRACE {event}");
+            let _ = err.flush();
+        }
+    };
+    emit("start", None);
+    let result = bounded_command_inner(command, operation, timeout);
+    emit("finish", Some(result.is_ok()));
+    result
+}
+
+fn bounded_command_inner(
+    command: &mut Command,
+    operation: &str,
+    timeout: Duration,
+) -> Result<String, VerifiedRustError> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

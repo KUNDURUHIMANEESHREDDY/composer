@@ -766,15 +766,19 @@ fn discover(
         let mut query_count = 0usize;
         let mut attempted_queries = Vec::new();
         let mut seen = BTreeSet::new();
-        let mut queries = infer_slot_queries(provider, slot, purpose).map_err(|error| {
-            format!(
-                "slot {i}: discovery query inference failed; gap_diagnostic={}; {error}",
-                gap_diagnostic(GapEvidence {
-                    search_uncertain: true,
-                    ..GapEvidence::default()
-                })
-            )
-        })?;
+        let mut queries =
+            crate::construction_timing::discovery_span("infer_slot_queries", i, 0, || {
+                infer_slot_queries(provider, slot, purpose)
+            })
+            .map_err(|error| {
+                format!(
+                    "slot {i}: discovery query inference failed; gap_diagnostic={}; {error}",
+                    gap_diagnostic(GapEvidence {
+                        search_uncertain: true,
+                        ..GapEvidence::default()
+                    })
+                )
+            })?;
         // Reserve one of the existing eight recovery attempts for a different
         // search ordering, rather than repeatedly probing broad exact names.
         let description_query = if matches!(
@@ -826,11 +830,18 @@ fn discover(
             let query = query.replace('-', " ");
             attempted_queries.push(json!({"query":query,"description_search":description_search}));
             if accepts("Python") && !description_search {
-                match discover_pypi_process_git_with_rejections(
-                    &query,
-                    3,
-                    &r.excluded_owners,
-                    &mut pypi_counts,
+                match crate::construction_timing::discovery_span(
+                    "pypi_search",
+                    i,
+                    query_count,
+                    || {
+                        discover_pypi_process_git_with_rejections(
+                            &query,
+                            3,
+                            &r.excluded_owners,
+                            &mut pypi_counts,
+                        )
+                    },
                 ) {
                     Ok(candidates) => {
                         for c in candidates {
@@ -847,23 +858,30 @@ fn discover(
                 }
             }
             if accepts("JavaScript") && !description_search {
-                match discover_npm_process_git_with_reviewed_tags(
-                    &query,
-                    3,
-                    &r.excluded_owners,
-                    &mut npm_counts,
-                    &|repo, pin| {
-                        r.approved_sources.iter().any(|a| {
-                            a.license_reviewed
-                                && valid_pin(&a.commit)
-                                && a.commit.eq_ignore_ascii_case(pin)
-                                && normalize_repo(&a.repository)
-                                    .ok()
-                                    .zip(normalize_repo(repo).ok())
-                                    .is_some_and(|(a, b)| a == b)
-                        })
+                match crate::construction_timing::discovery_span(
+                    "npm_search",
+                    i,
+                    query_count,
+                    || {
+                        discover_npm_process_git_with_reviewed_tags(
+                            &query,
+                            3,
+                            &r.excluded_owners,
+                            &mut npm_counts,
+                            &|repo, pin| {
+                                r.approved_sources.iter().any(|a| {
+                                    a.license_reviewed
+                                        && valid_pin(&a.commit)
+                                        && a.commit.eq_ignore_ascii_case(pin)
+                                        && normalize_repo(&a.repository)
+                                            .ok()
+                                            .zip(normalize_repo(repo).ok())
+                                            .is_some_and(|(a, b)| a == b)
+                                })
+                            },
+                            &mut tag_hints,
+                        )
                     },
-                    &mut tag_hints,
                 ) {
                     Ok(candidates) => {
                         for c in candidates {
@@ -883,28 +901,36 @@ fn discover(
                 if !accepts(lang) {
                     continue;
                 }
-                let report = if description_search && lang == "JavaScript" {
-                    composer_integration::discover_compact_javascript_description_git(
-                        &query,
-                        &r.excluded_owners,
-                        &mut github_counts,
-                    )
-                } else if description_search {
-                    composer_integration::discover_recent_python_description_git(
-                        &query,
-                        3,
-                        &r.excluded_owners,
-                        &mut github_counts,
-                    )
+                let stage = if lang == "Python" {
+                    "github_python_search"
                 } else {
-                    discover_public_process_git_with_rejections(
-                        &query,
-                        lang,
-                        3,
-                        &r.excluded_owners,
-                        &mut github_counts,
-                    )
+                    "github_javascript_search"
                 };
+                let report =
+                    crate::construction_timing::discovery_span(stage, i, query_count, || {
+                        if description_search && lang == "JavaScript" {
+                            composer_integration::discover_compact_javascript_description_git(
+                                &query,
+                                &r.excluded_owners,
+                                &mut github_counts,
+                            )
+                        } else if description_search {
+                            composer_integration::discover_recent_python_description_git(
+                                &query,
+                                3,
+                                &r.excluded_owners,
+                                &mut github_counts,
+                            )
+                        } else {
+                            discover_public_process_git_with_rejections(
+                                &query,
+                                lang,
+                                3,
+                                &r.excluded_owners,
+                                &mut github_counts,
+                            )
+                        }
+                    });
                 match report {
                     Ok(report) => {
                         incomplete_search |=
@@ -937,6 +963,14 @@ fn discover(
                 })
             });
             protocol_rejected += before - pool.len();
+            if crate::construction_timing::discovery_trace_enabled() {
+                crate::construction_timing::discovery_event(
+                    json!({"phase":"checkpoint","stage":"protocol_filtered_pool",
+                    "slot":i,"query_index":query_count,"partial":true,"execution_authorized":false,"behavior_verified":false,
+                    "candidates":pool.iter().take(128).map(|c|json!({"repository":c.repository,"commit":c.commit,"language":c.language,"entrypoint":c.entrypoint})).collect::<Vec<_>>(),
+                    "candidate_count":pool.len()}),
+                );
+            }
             // Once a relevant reviewed repository is observed, probe its exact
             // registry release immediately rather than exhaust unrelated queries.
             // No source is injected from the approval list; all recovery
@@ -1018,10 +1052,17 @@ fn discover(
             attempted_queries.push(
                 json!({"query":query,"description_search":false,"source_readme_search":true}),
             );
-            match composer_integration::discover_javascript_readme_predicate_git(
-                &query,
-                &r.excluded_owners,
-                &mut github_counts,
+            match crate::construction_timing::discovery_span(
+                "github_readme_search",
+                i,
+                query_count,
+                || {
+                    composer_integration::discover_javascript_readme_predicate_git(
+                        &query,
+                        &r.excluded_owners,
+                        &mut github_counts,
+                    )
+                },
             ) {
                 Ok(report) => {
                     incomplete_search |= report.search_incomplete || report.inspection_failures > 0;
@@ -1044,7 +1085,12 @@ fn discover(
             attempted_queries.push(
                 json!({"query":query,"description_search":false,"reviewed_registry_context":true}),
             );
-            match reviewed_context_candidates(&query, r, &mut npm_counts, &mut tag_hints) {
+            match crate::construction_timing::discovery_span(
+                "reviewed_registry_context",
+                i,
+                query_count,
+                || reviewed_context_candidates(&query, r, &mut npm_counts, &mut tag_hints),
+            ) {
                 Ok(rows) => {
                     for candidate in rows {
                         if seen.insert(candidate_identity(&candidate)) {
