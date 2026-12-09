@@ -1164,6 +1164,76 @@ fn named_capability_list(requirement: &str) -> Vec<String> {
     }
     names
 }
+/// Recognize a closed list of explicitly named, separately described responsibilities.
+/// A language qualifier is not part of the responsibility ID. Do not freeze mixed
+/// prose, unlisted labels, incomplete descriptions or open-ended requirements.
+fn labeled_capability_inventory(requirement: &str) -> Option<Vec<String>> {
+    let lower = requirement.to_ascii_lowercase();
+    let clauses = lower
+        .split(['.', ';', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>();
+    let header = clauses.first()?.strip_prefix("build ")?;
+    let header = header.replace(", and ", ", ").replace(" and ", ", ");
+    let mut names = Vec::new();
+    for item in header.split(',') {
+        let item = item.trim();
+        let name = item
+            .strip_prefix("a ")
+            .or_else(|| item.strip_prefix("an "))?;
+        let name = ["python ", "javascript ", "rust ", "typescript "]
+            .iter()
+            .find_map(|prefix| name.strip_prefix(prefix))
+            .unwrap_or(name);
+        let words = name.split_whitespace().collect::<Vec<_>>();
+        if !(1..=3).contains(&words.len())
+            || words.iter().any(|word| {
+                !word.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+                    || matches!(
+                        *word,
+                        "or" | "that" | "which" | "other" | "more" | "etc" | "including"
+                    )
+            })
+        {
+            return None;
+        }
+        let id = words.join("-");
+        if !valid_id(&id) || names.contains(&id) {
+            return None;
+        }
+        names.push(id);
+    }
+    if !(2..=MAX_INFERRED_CAPABILITIES).contains(&names.len()) {
+        return None;
+    }
+    let inventory = declared_inventory(&names);
+    let mut described = BTreeSet::new();
+    let mut edge_count = 0;
+    for clause in clauses.iter().skip(1) {
+        if let Some((label, description)) = clause.split_once(':') {
+            let id = label
+                .trim()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join("-");
+            if !names.contains(&id) || !bounded(description.trim(), 2000) || !described.insert(id) {
+                return None;
+            }
+        } else {
+            let edges = explicit_dependency_edges(clause, &inventory).ok()?;
+            if edges.is_empty() {
+                return None;
+            }
+            edge_count += edges.len();
+        }
+    }
+    if described.len() != names.len() || edge_count == 0 {
+        return None;
+    }
+    Some(names)
+}
+
 pub(crate) fn check_named_capability_coverage(
     requirement: &str,
     intent: &IntentProposal,
@@ -1398,6 +1468,11 @@ pub(crate) fn infer_intent_architecture(
             .map_err(|e| e.to_string())?;
         Ok((plan, intent, waves))
     };
+    // Explicit labeled responsibilities already supply stable identities.
+    // Reuse named inference with the original requirement, not oracle values.
+    if let Some(names) = labeled_capability_inventory(requirement) {
+        return compile(infer_named_capabilities(model, requirement, &names)?);
+    }
     let names = named_capability_list(requirement);
     // A first-clause list is a lower bound, not a complete inventory, if
     // additional prose introduces new product responsibilities. Freeze it
@@ -3284,6 +3359,70 @@ mod tests {
         .unwrap();
         assert_eq!(model.0.get(), 2);
         assert_eq!(intent.capabilities[1].depends_on, ["producer"]);
+    }
+
+    #[test]
+    fn labeled_inventory_preserves_declared_roles_before_model_inference() {
+        const REQUIREMENT: &str = "Build a Python producer and a JavaScript consumer. Producer: Convert a camelCase identifier to snake_case. Consumer: Count UTF-8 bytes in a string. The consumer uses the producer's result as input.";
+        struct Model(std::cell::Cell<usize>);
+        impl CompositionModel for Model {
+            fn complete(&self, system: &str, input: &Value) -> Result<String, String> {
+                assert_eq!(system, NAMED_CAPABILITY);
+                assert_eq!(input["input"]["requirement"], REQUIREMENT);
+                let role = input["input"]["subsystem"].as_str().unwrap();
+                let required = if role == "producer" {
+                    json!([])
+                } else {
+                    assert_eq!(role, "consumer");
+                    json!(["producer"])
+                };
+                assert_eq!(input["input"]["explicitly_required_dependencies"], required);
+                self.0.set(self.0.get() + 1);
+                Ok(json!({"description":role,"search_queries":["text processing"],"depends_on":[]}).to_string())
+            }
+        }
+        assert_eq!(
+            labeled_capability_inventory(REQUIREMENT).unwrap(),
+            ["producer", "consumer"]
+        );
+        let model = Model(std::cell::Cell::new(0));
+        let (plan, intent, _) = infer_intent_architecture(&model, REQUIREMENT).unwrap();
+        assert_eq!(model.0.get(), 2);
+        assert_eq!(intent.capabilities[0].id, "producer");
+        assert_eq!(intent.capabilities[1].id, "consumer");
+        assert_eq!(intent.capabilities[1].depends_on, ["producer"]);
+        let consumer = plan
+            .subsystems
+            .iter()
+            .find(|n| n.id == "inferred-consumer")
+            .unwrap();
+        assert!(consumer.depends_on.contains(&"inferred-producer".into()));
+    }
+
+    #[test]
+    fn labeled_inventory_rejects_partial_or_ambiguous_declarations() {
+        let valid = "Build a Rust parser and a Python validator. Parser: Read records. Validator: Check records. The validator uses the parser's output as input.";
+        assert_eq!(
+            labeled_capability_inventory(valid).unwrap(),
+            ["parser", "validator"]
+        );
+        for requirement in [
+            valid.replace("Validator: Check records. ", ""),
+            valid.replace("Validator: Check records.", "Archive: Store records."),
+            valid.replace(
+                "Parser: Read records.",
+                "Parser: Read records. Parser: Read more records.",
+            ),
+            valid.replace("and a Python validator", "or a Python validator"),
+            format!("{valid} Also provide a dashboard."),
+            valid.replace("as input.", "as input if available."),
+            valid.replace("the parser's", "the missing source's"),
+        ] {
+            assert!(
+                labeled_capability_inventory(&requirement).is_none(),
+                "{requirement}"
+            );
+        }
     }
 
     #[test]
