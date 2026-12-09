@@ -347,6 +347,176 @@ fn compose_native_draft(
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "requires local immutable GCC/Python and Node Docker images"]
+    fn live_owned_native_abi_orchestrated_pipeline() {
+        use composer_integration::{NativeValue, PolyglotPipelineCase};
+        use composer_intelligence::{CapsuleOptions, analyze_repository, create_feature_capsule};
+        use serde_json::json;
+
+        let path = std::env::temp_dir().join(format!(
+            "composer-native-orchestration-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&path).unwrap();
+        let scratch = Scratch(path);
+        let root = &scratch.0;
+        let python = std::env::var("COMPOSER_PYTHON_IMAGE_ID").unwrap();
+        let node = std::env::var("COMPOSER_NODE_IMAGE_ID").unwrap();
+        let native = std::env::var("COMPOSER_GCC_IMAGE_ID").unwrap();
+        let target = root.join("target");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("README.md"), "original target\n").unwrap();
+        let make_capsule = |id: &str, files: &[(&str, &str)], seed: &str| {
+            let source = root.join(format!("{id}-source"));
+            fs::create_dir(&source).unwrap();
+            fs::write(source.join("LICENSE-MIT"), "MIT test fixture\n").unwrap();
+            for (name, body) in files {
+                fs::write(source.join(name), body).unwrap();
+            }
+            let graph = analyze_repository(&source).unwrap();
+            let symbols = graph
+                .symbols
+                .iter()
+                .filter(|s| s.name == seed)
+                .map(|s| s.id.clone())
+                .collect::<Vec<_>>();
+            assert!(!symbols.is_empty(), "missing seed {seed}");
+            let output = root.join(format!("{id}-capsule"));
+            create_feature_capsule(
+                &graph,
+                &CapsuleOptions {
+                    capability_id: id.into(),
+                    description: format!("Locally authored {id} fixture"),
+                    seed_symbol_ids: symbols,
+                    output_dir: output.clone(),
+                },
+            )
+            .unwrap();
+            output
+        };
+        let before = make_capsule(
+            "prepare",
+            &[(
+                "main.py",
+                "import sys,json\ndef prepare(x): return {'args':[x,5]}\nif __name__=='__main__': print(json.dumps(prepare(json.load(sys.stdin)['x'])))\n",
+            )],
+            "prepare",
+        );
+        let after = make_capsule(
+            "finish",
+            &[(
+                "main.js",
+                "const fs=require('fs'); function finish(v){return {total:v+1};} const x=JSON.parse(fs.readFileSync(0,'utf8')); console.log(JSON.stringify(finish(x.result)));\n",
+            )],
+            "finish",
+        );
+        let cpp = make_capsule(
+            "native-math",
+            &[
+                (
+                    "math.hpp",
+                    "#include <stdint.h>\nint64_t combine(int64_t a, int64_t b);\n",
+                ),
+                (
+                    "math.cpp",
+                    "#include \"math.hpp\"\nint64_t combine(int64_t a, int64_t b) {return a*2+b;}\n",
+                ),
+            ],
+            "combine",
+        );
+        let case = |input, expected_output| PolyglotContractCase {
+            input,
+            expected_output,
+        };
+        let options = PolyglotOptions {
+            components: vec![
+                PolyglotComponent {
+                    capsule_root: before,
+                    language: SourceLanguage::Python,
+                    entrypoint: "main.py".into(),
+                    runtime_image_id: python,
+                    contract_cases: vec![
+                        case(json!({"x":4}), json!({"args":[4,5]})),
+                        case(json!({"x":-4}), json!({"args":[-4,5]})),
+                    ],
+                },
+                PolyglotComponent {
+                    capsule_root: after,
+                    language: SourceLanguage::JavaScript,
+                    entrypoint: "main.js".into(),
+                    runtime_image_id: node,
+                    contract_cases: vec![
+                        case(json!({"result":13}), json!({"total":14})),
+                        case(json!({"result":-3}), json!({"total":-2})),
+                    ],
+                },
+            ],
+            pipeline_cases: vec![
+                PolyglotPipelineCase {
+                    input: json!({"x":4}),
+                    expected_output: json!({"total":14}),
+                },
+                PolyglotPipelineCase {
+                    input: json!({"x":-4}),
+                    expected_output: json!({"total":-2}),
+                },
+            ],
+            target_root: target.clone(),
+            output_root: root.join("published"),
+            license_reviewed: true,
+        };
+        let mut stage = NativeAbiStage {
+            after_component: 0,
+            capsule_root: cpp,
+            signature: OwnedNativeAbiSpec {
+                header: "math.hpp".into(),
+                function: "combine".into(),
+                parameters: vec![NativeValue::I64, NativeValue::I64],
+                result: NativeValue::I64,
+            },
+            translation_units: vec!["math.cpp".into()],
+            runtime_image_id: native,
+            contract_cases: vec![
+                case(json!({"args":[4,5]}), json!({"result":13})),
+                case(json!({"args":[-4,5]}), json!({"result":-3})),
+            ],
+        };
+        let evidence = compose_native_abi_polyglot(&options, &stage).unwrap();
+        assert_eq!(evidence.payload["components"].as_array().unwrap().len(), 3);
+        assert_eq!(evidence.payload["pipeline_cases_passed"], 2);
+        assert!(
+            evidence.payload["components"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c["contract_cases_passed"] == 2)
+        );
+        assert!(options.output_root.is_dir());
+        assert_eq!(
+            fs::read_to_string(target.join("README.md")).unwrap(),
+            "original target\n"
+        );
+        let mut bad = options.clone();
+        bad.output_root = root.join("rejected");
+        stage.signature.result = NativeValue::I32;
+        let error = compose_native_abi_polyglot(&bad, &stage).unwrap_err();
+        assert!(error.contains("ABI signature mismatch"), "{error}");
+        println!("incompatible ABI rejected: {error}");
+        assert!(!bad.output_root.exists());
+        assert_eq!(
+            fs::read_to_string(target.join("README.md")).unwrap(),
+            "original target\n"
+        );
+        println!(
+            "3 components, 6 component contracts, 2 pipeline contracts; wrong ABI rejected without publication"
+        );
+    }
+
+    #[test]
     fn rejects_path_and_duplicate_units() {
         assert!(flat_unit("math.cpp"));
         for s in [
