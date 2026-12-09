@@ -1,0 +1,552 @@
+//! Host-held binding and one-time result admission. The trusted caller must
+//! independently authorize the binding, measure the actual execution artifacts,
+//! and verify behavior before recording an observation. This module does not
+//! execute code, generate approvals, authenticate a remote worker, or sign data.
+use composer_core::{CapabilityContract, CapabilityDependency, MAX_CAPABILITY_FRAME_BYTES};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use thiserror::Error;
+
+const VERSION: u32 = 1;
+const MAX_EVIDENCE: usize = 1024 * 1024;
+const MAX_REQUESTS: usize = 1024;
+
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+fn hex(value: &str, len: usize) -> bool {
+    value.len() == len
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortableImplementationIdentity {
+    pub repository_url: String,
+    pub commit_sha: String,
+    pub implementation_sha256: String,
+    pub runtime_sha256: String,
+    pub dependencies_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortableExecutionBinding {
+    pub schema_version: u32,
+    /// Unique host-generated request identifier; caller must ensure freshness.
+    pub request_id: String,
+    pub capability: CapabilityDependency,
+    pub contract_sha256: String,
+    pub implementation: PortableImplementationIdentity,
+    /// Existing separately approved packet, not a self-asserted approval flag.
+    pub authorization_packet_sha256: String,
+    pub input_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortableExecutionReceipt {
+    pub schema_version: u32,
+    pub binding: PortableExecutionBinding,
+    pub output_sha256: String,
+    pub verification_evidence_sha256: String,
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum PortableBindingError {
+    #[error("invalid binding declaration")]
+    InvalidBinding,
+    #[error("contract identity or content mismatch")]
+    Contract,
+    #[error("input or output frame rejected")]
+    Frame,
+    #[error("independently approved binding digest required")]
+    Approval,
+    #[error("request identity already registered")]
+    Duplicate,
+    #[error("binding ledger capacity exhausted")]
+    Capacity,
+    #[error("unknown request identity")]
+    Unknown,
+    #[error("observed execution binding differs from approved binding")]
+    Observation,
+    #[error("verification evidence rejected")]
+    Evidence,
+    #[error("result has not been recorded by trusted host")]
+    NotRecorded,
+    #[error("receipt or result differs from host-held record")]
+    Receipt,
+    #[error("request result already consumed")]
+    Replay,
+}
+
+fn contract_digest(c: &CapabilityContract) -> Result<String, PortableBindingError> {
+    c.validate().map_err(|_| PortableBindingError::Contract)?;
+    // Version 1 uses the exact Rust serde representation of this typed
+    // declaration (including field order). Not a cross-language JSON canon.
+    let bytes = serde_json::to_vec(c).map_err(|_| PortableBindingError::Contract)?;
+    Ok(digest(&bytes))
+}
+
+impl PortableExecutionBinding {
+    fn validate_shape(&self) -> Result<(), PortableBindingError> {
+        let i = &self.implementation;
+        if self.schema_version != VERSION
+            || !hex(&self.request_id, 64)
+            || self.request_id.bytes().all(|b| b == b'0')
+            || self.capability.revision == 0
+            || i.repository_url.len() > 512
+            || !i.repository_url.starts_with("https://")
+            || i.repository_url.len() <= 8
+            || i.repository_url
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace())
+            || !(hex(&i.commit_sha, 40) || hex(&i.commit_sha, 64))
+            || ![
+                &self.contract_sha256,
+                &i.implementation_sha256,
+                &i.runtime_sha256,
+                &i.dependencies_sha256,
+                &self.authorization_packet_sha256,
+                &self.input_sha256,
+            ]
+            .iter()
+            .all(|v| hex(v, 64))
+        {
+            return Err(PortableBindingError::InvalidBinding);
+        }
+        Ok(())
+    }
+
+    /// Deterministic v1 binding digest to submit to the external review gate.
+    /// Computing this digest never grants approval.
+    pub fn binding_sha256(&self) -> Result<String, PortableBindingError> {
+        self.validate_shape()?;
+        let bytes = serde_json::to_vec(self).map_err(|_| PortableBindingError::InvalidBinding)?;
+        let mut hasher = Sha256::new();
+        hasher.update(b"composer-portable-binding-v1\0");
+        hasher.update(bytes);
+        Ok(format!("{:x}", hasher.finalize()))
+    }
+
+    pub fn prepare(
+        request_id: String,
+        contract: &CapabilityContract,
+        implementation: PortableImplementationIdentity,
+        authorization_packet_sha256: String,
+        input_frame: &[u8],
+    ) -> Result<Self, PortableBindingError> {
+        let binding = Self {
+            schema_version: VERSION,
+            request_id,
+            capability: CapabilityDependency {
+                capability_id: contract.capability_id.clone(),
+                revision: contract.revision,
+            },
+            contract_sha256: contract_digest(contract)?,
+            implementation,
+            authorization_packet_sha256,
+            input_sha256: digest_checked_frame(input_frame)?,
+        };
+        binding.validate(contract, input_frame)?;
+        Ok(binding)
+    }
+
+    fn validate(
+        &self,
+        contract: &CapabilityContract,
+        input: &[u8],
+    ) -> Result<(), PortableBindingError> {
+        self.validate_shape()?;
+        if self.capability.capability_id != contract.capability_id
+            || self.capability.revision != contract.revision
+            || self.contract_sha256 != contract_digest(contract)?
+        {
+            return Err(PortableBindingError::Contract);
+        }
+        if digest_checked_frame(input)? != self.input_sha256
+            || contract.decode_input_frame(input).is_err()
+        {
+            return Err(PortableBindingError::Frame);
+        }
+        Ok(())
+    }
+}
+fn digest_checked_frame(frame: &[u8]) -> Result<String, PortableBindingError> {
+    if frame.len() > MAX_CAPABILITY_FRAME_BYTES {
+        return Err(PortableBindingError::Frame);
+    }
+    Ok(digest(frame))
+}
+fn evidence_digest(evidence: &[u8]) -> Result<String, PortableBindingError> {
+    if evidence.is_empty() || evidence.len() > MAX_EVIDENCE {
+        return Err(PortableBindingError::Evidence);
+    }
+    Ok(digest(evidence))
+}
+
+enum State {
+    Pending,
+    Recorded(PortableExecutionReceipt),
+    Consumed,
+}
+struct Entry {
+    binding: PortableExecutionBinding,
+    state: State,
+}
+
+/// Private, bounded, process-local state. No deserialization, eviction or reset
+/// API. Serialize access through &mut self. Keep the ledger in the trusted host;
+/// recreating it loses replay protection. Not a persistent authorization store.
+#[derive(Default)]
+pub struct PortableExecutionLedger {
+    entries: BTreeMap<String, Entry>,
+}
+
+impl PortableExecutionLedger {
+    /// trusted_approved_binding_sha256 must come from an independent owner or
+    /// policy approval channel, never from a model, worker or submitted receipt.
+    pub fn register_approved(
+        &mut self,
+        binding: PortableExecutionBinding,
+        contract: &CapabilityContract,
+        input: &[u8],
+        trusted_approved_binding_sha256: &str,
+    ) -> Result<(), PortableBindingError> {
+        use PortableBindingError as E;
+        binding.validate(contract, input)?;
+        if binding.binding_sha256()? != trusted_approved_binding_sha256 {
+            return Err(E::Approval);
+        }
+        if self.entries.contains_key(&binding.request_id) {
+            return Err(E::Duplicate);
+        }
+        if self.entries.len() >= MAX_REQUESTS {
+            return Err(E::Capacity);
+        }
+        self.entries.insert(
+            binding.request_id.clone(),
+            Entry {
+                binding,
+                state: State::Pending,
+            },
+        );
+        Ok(())
+    }
+
+    /// TRUSTED HOST ONLY: the caller must have measured the actual source,
+    /// implementation, runtime and dependencies and independently verified
+    /// behavior of this exact input/output pair. The evidence bytes must be
+    /// the host's verification evidence, not a worker-provided success claim.
+    /// This records those facts; it does not establish them by itself.
+    pub fn record_host_verified_result(
+        &mut self,
+        observed: &PortableExecutionBinding,
+        contract: &CapabilityContract,
+        input: &[u8],
+        output: &[u8],
+        verification_evidence: &[u8],
+    ) -> Result<PortableExecutionReceipt, PortableBindingError> {
+        use PortableBindingError as E;
+        let entry = self
+            .entries
+            .get_mut(&observed.request_id)
+            .ok_or(E::Unknown)?;
+        match entry.state {
+            State::Pending => {}
+            State::Recorded(_) => return Err(E::Duplicate),
+            State::Consumed => return Err(E::Replay),
+        }
+        if &entry.binding != observed {
+            return Err(E::Observation);
+        }
+        observed.validate(contract, input)?;
+        let output_sha256 = digest_checked_frame(output)?;
+        contract.decode_output_frame(output).map_err(|_| E::Frame)?;
+        let receipt = PortableExecutionReceipt {
+            schema_version: VERSION,
+            binding: observed.clone(),
+            output_sha256,
+            verification_evidence_sha256: evidence_digest(verification_evidence)?,
+        };
+        entry.state = State::Recorded(receipt.clone());
+        Ok(receipt)
+    }
+
+    /// Admit an untrusted submitted receipt/result only if it exactly matches
+    /// the host-held observation. Successful admission consumes the request;
+    /// rejected submissions do not consume it. Returned value is decoded again
+    /// against the current exact contract. No downstream execution is invoked.
+    pub fn accept_once(
+        &mut self,
+        receipt: &PortableExecutionReceipt,
+        contract: &CapabilityContract,
+        input: &[u8],
+        output: &[u8],
+        verification_evidence: &[u8],
+    ) -> Result<composer_core::ContractValue, PortableBindingError> {
+        use PortableBindingError as E;
+        let entry = self
+            .entries
+            .get_mut(&receipt.binding.request_id)
+            .ok_or(E::Unknown)?;
+        let stored = match &entry.state {
+            State::Pending => return Err(E::NotRecorded),
+            State::Consumed => return Err(E::Replay),
+            State::Recorded(stored) => stored,
+        };
+        if receipt != stored
+            || digest_checked_frame(output)? != stored.output_sha256
+            || evidence_digest(verification_evidence)? != stored.verification_evidence_sha256
+        {
+            return Err(E::Receipt);
+        }
+        entry.binding.validate(contract, input)?;
+        let value = contract.decode_output_frame(output).map_err(|_| E::Frame)?;
+        entry.state = State::Consumed;
+        Ok(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ContractValue as V;
+    use composer_core::{
+        CAPABILITY_CONTRACT_VERSION, ContractField, ContractType, ContractValue,
+        NetworkRequirement, RuntimeRequirements, StorageRequirement,
+    };
+    fn field(name: &str) -> ContractField {
+        ContractField {
+            name: name.into(),
+            description: "fixture".into(),
+            data_type: ContractType::Text,
+            unit: None,
+        }
+    }
+    fn value(name: &str, text: &str) -> V {
+        V::Record(BTreeMap::from([(name.into(), V::Text(text.into()))]))
+    }
+    fn fixture() -> (
+        CapabilityContract,
+        PortableExecutionBinding,
+        Vec<u8>,
+        Vec<u8>,
+    ) {
+        let c = CapabilityContract {
+            schema_version: CAPABILITY_CONTRACT_VERSION,
+            capability_id: "fixture".into(),
+            revision: 1,
+            description: "fixture".into(),
+            inputs: vec![field("input")],
+            outputs: vec![field("output")],
+            dependencies: vec![],
+            runtime: RuntimeRequirements {
+                network: NetworkRequirement::None,
+                storage: StorageRequirement::None,
+                minimum_memory_bytes: None,
+                maximum_duration_ms: None,
+            },
+        };
+        let input = c.encode_input_frame(&value("input", "abc")).unwrap();
+        let output = c.encode_output_frame(&value("output", "ABC")).unwrap();
+        let i = PortableImplementationIdentity {
+            repository_url: "https://example.invalid/fixture".into(),
+            commit_sha: "a".repeat(40),
+            implementation_sha256: "b".repeat(64),
+            runtime_sha256: "c".repeat(64),
+            dependencies_sha256: "d".repeat(64),
+        };
+        let b = PortableExecutionBinding::prepare("1".repeat(64), &c, i, "e".repeat(64), &input)
+            .unwrap();
+        (c, b, input, output)
+    }
+    const EVIDENCE: &[u8] =
+        b"synthetic trusted-host test observation, not real behavioral evidence";
+    fn registered(
+        c: &CapabilityContract,
+        b: &PortableExecutionBinding,
+        input: &[u8],
+    ) -> PortableExecutionLedger {
+        let mut l = PortableExecutionLedger::default();
+        // Test-only stand-in for an independently supplied approval digest.
+        l.register_approved(b.clone(), c, input, &b.binding_sha256().unwrap())
+            .unwrap();
+        l
+    }
+
+    #[test]
+    fn approved_record_is_admitted_once() {
+        let (c, b, i, o) = fixture();
+        let mut l = registered(&c, &b, &i);
+        let r = l
+            .record_host_verified_result(&b, &c, &i, &o, EVIDENCE)
+            .unwrap();
+        let json = serde_json::to_vec(&r).unwrap();
+        let r: PortableExecutionReceipt = serde_json::from_slice(&json).unwrap();
+        assert_eq!(
+            l.accept_once(&r, &c, &i, &o, EVIDENCE).unwrap(),
+            value("output", "ABC")
+        );
+        assert_eq!(
+            l.accept_once(&r, &c, &i, &o, EVIDENCE),
+            Err(PortableBindingError::Replay)
+        );
+        assert_eq!(
+            l.record_host_verified_result(&b, &c, &i, &o, EVIDENCE),
+            Err(PortableBindingError::Replay)
+        );
+        assert_eq!(
+            l.register_approved(b.clone(), &c, &i, &b.binding_sha256().unwrap()),
+            Err(PortableBindingError::Duplicate)
+        );
+    }
+    #[test]
+    fn approval_and_host_observation_are_required() {
+        let (c, b, i, o) = fixture();
+        let mut l = PortableExecutionLedger::default();
+        assert_eq!(
+            l.register_approved(b.clone(), &c, &i, &"0".repeat(64)),
+            Err(PortableBindingError::Approval)
+        );
+        let r = PortableExecutionReceipt {
+            schema_version: VERSION,
+            binding: b.clone(),
+            output_sha256: digest(&o),
+            verification_evidence_sha256: digest(EVIDENCE),
+        };
+        assert_eq!(
+            l.accept_once(&r, &c, &i, &o, EVIDENCE),
+            Err(PortableBindingError::Unknown)
+        );
+        let mut l = registered(&c, &b, &i);
+        assert_eq!(
+            l.accept_once(&r, &c, &i, &o, EVIDENCE),
+            Err(PortableBindingError::NotRecorded)
+        );
+    }
+    #[test]
+    fn rejects_changed_artifact_identity_and_authorization() {
+        let (c, b, i, o) = fixture();
+        let mut l = registered(&c, &b, &i);
+        for mutate in [
+            |x: &mut PortableExecutionBinding| {
+                x.implementation.repository_url = "https://example.invalid/other".into()
+            },
+            |x: &mut PortableExecutionBinding| x.implementation.commit_sha = "f".repeat(40),
+            |x: &mut PortableExecutionBinding| {
+                x.implementation.implementation_sha256 = "f".repeat(64)
+            },
+            |x: &mut PortableExecutionBinding| x.implementation.runtime_sha256 = "f".repeat(64),
+            |x: &mut PortableExecutionBinding| {
+                x.implementation.dependencies_sha256 = "f".repeat(64)
+            },
+            |x: &mut PortableExecutionBinding| x.authorization_packet_sha256 = "f".repeat(64),
+        ] {
+            let mut other = b.clone();
+            mutate(&mut other);
+            assert_eq!(
+                l.record_host_verified_result(&other, &c, &i, &o, EVIDENCE),
+                Err(PortableBindingError::Observation)
+            );
+            assert_eq!(
+                l.register_approved(other, &c, &i, &b.binding_sha256().unwrap()),
+                Err(PortableBindingError::Approval)
+            );
+        }
+        l.record_host_verified_result(&b, &c, &i, &o, EVIDENCE)
+            .unwrap();
+    }
+    #[test]
+    fn stale_or_edited_contract_and_substituted_input_fail() {
+        let (mut c, b, i, o) = fixture();
+        let mut l = registered(&c, &b, &i);
+        c.revision += 1;
+        assert_eq!(
+            l.record_host_verified_result(&b, &c, &i, &o, EVIDENCE),
+            Err(PortableBindingError::Contract)
+        );
+        c.revision -= 1;
+        c.description = "changed same revision".into();
+        assert_eq!(
+            l.record_host_verified_result(&b, &c, &i, &o, EVIDENCE),
+            Err(PortableBindingError::Contract)
+        );
+        c.description = "fixture".into();
+        let other = c.encode_input_frame(&value("input", "other")).unwrap();
+        assert_eq!(
+            l.record_host_verified_result(&b, &c, &other, &o, EVIDENCE),
+            Err(PortableBindingError::Frame)
+        );
+        assert_eq!(
+            l.record_host_verified_result(&b, &c, &i, &i, EVIDENCE),
+            Err(PortableBindingError::Frame)
+        );
+    }
+    #[test]
+    fn rejects_substitution_even_with_recomputed_untrusted_hashes() {
+        let (c, b, i, o) = fixture();
+        let mut l = registered(&c, &b, &i);
+        let r = l
+            .record_host_verified_result(&b, &c, &i, &o, EVIDENCE)
+            .unwrap();
+        let other = c.encode_output_frame(&value("output", "WRONG")).unwrap();
+        let mut forged = r.clone();
+        forged.output_sha256 = digest(&other);
+        assert_eq!(
+            l.accept_once(&forged, &c, &i, &other, EVIDENCE),
+            Err(PortableBindingError::Receipt)
+        );
+        assert_eq!(
+            l.accept_once(&r, &c, &i, &other, EVIDENCE),
+            Err(PortableBindingError::Receipt)
+        );
+        forged = r.clone();
+        forged.verification_evidence_sha256 = digest(b"forged");
+        assert_eq!(
+            l.accept_once(&forged, &c, &i, &o, b"forged"),
+            Err(PortableBindingError::Receipt)
+        );
+        assert_eq!(
+            l.accept_once(&r, &c, &i, &o, b"forged"),
+            Err(PortableBindingError::Receipt)
+        );
+        assert!(l.accept_once(&r, &c, &i, &o, EVIDENCE).is_ok());
+    }
+    #[test]
+    fn bounded_ledger_and_strict_receipt_schema() {
+        let (c, b, i, o) = fixture();
+        let mut l = registered(&c, &b, &i);
+        assert_eq!(
+            l.record_host_verified_result(&b, &c, &i, &o, b""),
+            Err(PortableBindingError::Evidence)
+        );
+        assert_eq!(
+            l.record_host_verified_result(&b, &c, &i, &o, &vec![0; MAX_EVIDENCE + 1]),
+            Err(PortableBindingError::Evidence)
+        );
+        let r = l
+            .record_host_verified_result(&b, &c, &i, &o, EVIDENCE)
+            .unwrap();
+        let mut json = serde_json::to_value(&r).unwrap();
+        json["execution_authorized"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<PortableExecutionReceipt>(json).is_err());
+        for n in 2..=MAX_REQUESTS {
+            let mut other = b.clone();
+            other.request_id = format!("{n:064x}");
+            let approved = other.binding_sha256().unwrap();
+            l.register_approved(other, &c, &i, &approved).unwrap();
+        }
+        let mut other = b.clone();
+        other.request_id = "f".repeat(64);
+        let approved = other.binding_sha256().unwrap();
+        assert_eq!(
+            l.register_approved(other, &c, &i, &approved),
+            Err(PortableBindingError::Capacity)
+        );
+        assert!(l.accept_once(&r, &c, &i, &o, EVIDENCE).is_ok());
+    }
+}

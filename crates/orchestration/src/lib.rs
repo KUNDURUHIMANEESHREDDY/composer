@@ -43,6 +43,7 @@ mod executor;
 mod glue;
 mod glue_search;
 mod model;
+mod portable_execution_binding;
 mod reference_contract;
 mod requirement_compile;
 pub use requirement_compile::{
@@ -224,3 +225,8 @@ pub use autonomous_sources::discover_requirement_sources_with_apis;
 
 mod adapter_dispatch;
 pub use adapter_dispatch::{dispatch_discovered_adapter, dispatch_reviewed_adapter};
+
+pub use portable_execution_binding::{
+    PortableBindingError, PortableExecutionBinding, PortableExecutionLedger,
+    PortableExecutionReceipt, PortableImplementationIdentity,
+};
