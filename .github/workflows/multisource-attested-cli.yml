@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/multisource-attested-cli.yml
       - tests/test_multisource_git_only_public.py
+      - tests/check_packaged_graph_cli.py
       - crates/integration/**
       - apps/cli/**
       - Cargo.lock
@@ -60,12 +61,18 @@ jobs:
       - name: Test native Windows workspace using committed lockfile
         run: cargo test --workspace --all-targets --locked
       - name: Compile portable release CLI from locked source
-        run: cargo build -p composer-cli --release --locked
+        run: cargo build -p composer-cli --bin composer --bin composer-discovered-graph --release --locked
       - name: Bundle existing CLI as portable Windows ZIP with executable checksum
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist/composer-windows-x64 | Out-Null
           Copy-Item target/release/composer.exe dist/composer-windows-x64/composer.exe
+          $graph = "dist/composer-windows-x64/composer-discovered-graph.exe"
+          Copy-Item target/release/composer-discovered-graph.exe $graph
+          $graphHash = (Get-FileHash $graph -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content "$graph.sha256" -Value $graphHash
+          python tests/check_packaged_graph_cli.py $graph $graphHash
+          if ($LASTEXITCODE -ne 0) { throw "Portable graph constructor smoke failed" }
           if (-not (Test-Path composer-source.spdx.json)) { throw "Source SBOM missing" }
           Copy-Item composer-source.spdx.json dist/composer-windows-x64/composer-source.spdx.json
           $version = & dist/composer-windows-x64/composer.exe --version
@@ -155,4 +162,8 @@ jobs:
             & $exe $cmd --help | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "Missing CLI command $cmd" }
           }
-          Write-Output "PASS clean Windows extraction, attestation, checksum and CLI commands"
+          $graph = Join-Path $folder "composer-discovered-graph.exe"
+          $graphHash = (Get-Content "$graph.sha256" -Raw).Trim()
+          python tests/check_packaged_graph_cli.py $graph $graphHash
+          if ($LASTEXITCODE -ne 0) { throw "Extracted graph constructor smoke failed" }
+          Write-Output "PASS clean Windows extraction, attestation, both executable checksums and CLI commands"

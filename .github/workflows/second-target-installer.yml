@@ -6,6 +6,7 @@ on:
       - .github/workflows/second-target-installer.yml
       - packaging/**
       - scripts/measure-windows-release.ps1
+      - tests/check_packaged_graph_cli.py
       - tests/test_second_target_git_reuse.py
       - crates/integration/**
       - apps/cli/**
@@ -52,7 +53,7 @@ jobs:
           cargo test --workspace --all-targets --locked
           if ($LASTEXITCODE -ne 0) { throw "Native Windows Rust tests failed" }
       - name: Compile existing Composer release executable
-        run: cargo build --release -p composer-cli --bin composer --locked
+        run: cargo build --release -p composer-cli --bin composer --bin composer-discovered-graph --locked
       - name: Measure the exact Windows release binary before packaging
         shell: pwsh
         run: |
@@ -106,9 +107,15 @@ jobs:
             $makensis = (Get-Command makensis -ErrorAction Stop).Source
           }
           $source = Join-Path $PWD "target\release\composer.exe"
+          $graph = Join-Path $PWD "target\release\composer-discovered-graph.exe"
+          if (-not (Test-Path $graph -PathType Leaf)) { throw "Graph constructor missing" }
+          $graphHash = (Get-FileHash $graph -Algorithm SHA256).Hash.ToLowerInvariant()
+          python tests/check_packaged_graph_cli.py $graph $graphHash
+          if ($LASTEXITCODE -ne 0) { throw "Graph constructor smoke failed before packaging" }
+          @{ commit = $env:GITHUB_SHA; sha256 = $graphHash; executable = "composer-discovered-graph.exe" } | ConvertTo-Json | Set-Content dist/composer-graph-build.json
           $output = Join-Path $PWD "dist\composer-setup.exe"
           if (-not (Test-Path $source)) { throw "Cargo release CLI missing" }
-          & $makensis "/V2" "/DCOMPOSER_SOURCE=$source" "/DCOMPOSER_OUTPUT=$output" "packaging\composer-cli.nsi"
+          & $makensis "/V2" "/DCOMPOSER_SOURCE=$source" "/DCOMPOSER_GRAPH_SOURCE=$graph" "/DCOMPOSER_OUTPUT=$output" "packaging\composer-cli.nsi"
           if ($LASTEXITCODE -ne 0) { throw "NSIS setup build failed" }
           if (-not (Test-Path $output)) { throw "NSIS setup EXE missing" }
           $hash = (Get-FileHash $output -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -126,6 +133,10 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # pinned upstream
         with:
           subject-path: dist/composer-windows-analysis-performance.json
+      - name: Attest exact graph constructor identity
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # pinned upstream
+        with:
+          subject-path: dist/composer-graph-build.json
       - name: Upload signed provenance and installer to temporary workflow artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # pinned upstream
         with:
@@ -135,6 +146,7 @@ jobs:
             dist/composer-setup.exe.sha256
             dist/composer-windows-performance.json
             dist/composer-windows-analysis-performance.json
+            dist/composer-graph-build.json
           if-no-files-found: error
           retention-days: 7
 
@@ -193,6 +205,11 @@ jobs:
             -SourceRef $env:GITHUB_REF `
             -RunId $env:GITHUB_RUN_ID `
             -RunAttempt $env:GITHUB_RUN_ATTEMPT
+          $graphManifest = Join-Path $PWD "input\composer-graph-build.json"
+          if (-not (Test-Path $graphManifest -PathType Leaf)) { throw "Missing graph constructor identity" }
+          & ./scripts/verify-github-build-attestation.ps1 -ArtifactPath $graphManifest -WorkflowFile 'second-target-installer.yml' -Repository $env:GITHUB_REPOSITORY -Commit $env:GITHUB_SHA -SourceRef $env:GITHUB_REF -RunId $env:GITHUB_RUN_ID -RunAttempt $env:GITHUB_RUN_ATTEMPT
+          $graphIdentity = Get-Content $graphManifest -Raw | ConvertFrom-Json
+          if ($graphIdentity.commit -ne $env:GITHUB_SHA -or $graphIdentity.executable -ne "composer-discovered-graph.exe" -or $graphIdentity.sha256 -cnotmatch '^[a-f0-9]{64}$') { throw "Invalid graph constructor identity" }
           $performance = Get-Content $performanceFile -Raw | ConvertFrom-Json
           $analysisPerformance = Get-Content $analysisPerformanceFile -Raw | ConvertFrom-Json
           foreach ($evidence in @($performance, $analysisPerformance)) {
@@ -207,6 +224,7 @@ jobs:
 
           $installed = Join-Path $env:LOCALAPPDATA "Programs\Composer"
           $exe = Join-Path $installed "composer.exe"
+          $graphExe = Join-Path $installed "composer-discovered-graph.exe"
           $uninstaller = Join-Path $installed "Uninstall.exe"
           $registry = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ComposerCLI"
           $sentinel = Join-Path $env:LOCALAPPDATA "Programs\composer-do-not-touch.txt"
@@ -233,17 +251,24 @@ jobs:
             & $exe $command --help | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "Installed CLI missing command $command" }
           }
-          Write-Output "PASS freshly installed Composer CLI and integration commands"
+          python tests/check_packaged_graph_cli.py $graphExe $graphIdentity.sha256
+          if ($LASTEXITCODE -ne 0) { throw "Installed graph constructor smoke failed" }
+          $insideSentinel = Join-Path $installed "unrelated-user-data.txt"
+          Set-Content $insideSentinel -Value "Preserve unrelated installation-directory data"
+          Write-Output "PASS freshly installed Composer CLI and graph entry point"
 
           $uninstallProc = Start-Process -FilePath $uninstaller -ArgumentList "/S" -Wait -PassThru
           if ($uninstallProc.ExitCode -ne 0) {
             throw "Silent Composer uninstall failed: $($uninstallProc.ExitCode)"
           }
           for ($i = 0; $i -lt 40; $i++) {
-            if (-not (Test-Path $exe) -and -not (Test-Path $registry)) { break }
+            if (-not (Test-Path $exe) -and -not (Test-Path $graphExe) -and -not (Test-Path $registry)) { break }
             Start-Sleep -Milliseconds 500
           }
           if (Test-Path $exe) { throw "Composer executable remained after uninstall" }
+          if (Test-Path $graphExe) { throw "Graph constructor remained after uninstall" }
+          if (-not (Test-Path $insideSentinel)) { throw "Uninstaller removed unrelated install-directory data" }
+          Remove-Item -LiteralPath $insideSentinel
           if (Test-Path $registry) { throw "Uninstall registry entry remained" }
           if (-not (Test-Path $sentinel)) { throw "Uninstaller removed unrelated user data" }
           Remove-Item $sentinel
