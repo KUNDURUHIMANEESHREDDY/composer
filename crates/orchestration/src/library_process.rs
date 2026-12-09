@@ -371,6 +371,191 @@ let phase="request";
     Ok(code)
 }
 
+/// Draft a unary scalar bridge from a verified parent capsule. Selection is
+/// deterministic only when exactly one statically observed callable matches.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CallableDraftRequest {
+    pub capsule_root: std::path::PathBuf,
+    pub capsule_manifest_sha256: String,
+    pub entrypoint: std::path::PathBuf,
+    pub interface: ReviewedProcessInterface,
+    #[serde(default)]
+    pub symbol: Option<String>,
+    pub output_root: std::path::PathBuf,
+}
+
+pub fn draft_prepared_callable(req: &CallableDraftRequest) -> Result<serde_json::Value, String> {
+    crate::inferred_polyglot_graph::validate_interface(&req.interface)?;
+    if req.interface.input.len() != 1 || req.interface.output.len() != 1 {
+        return Err("draft requires one scalar input and output".into());
+    }
+    let parent = verify_capsule(&req.capsule_root).map_err(|e| e.to_string())?;
+    if parent.verification.manifest_sha256 != req.capsule_manifest_sha256 {
+        return Err("parent capsule manifest digest mismatch".into());
+    }
+    if !req.output_root.is_absolute() || req.output_root.exists() {
+        return Err("draft requires new absolute output destination".into());
+    }
+    let output = req
+        .output_root
+        .parent()
+        .ok_or("missing output parent")?
+        .canonicalize()
+        .map_err(|e| e.to_string())?
+        .join(req.output_root.file_name().ok_or("missing output name")?);
+    if output.starts_with(&parent.root) || parent.root.starts_with(&output) {
+        return Err("draft output overlaps parent capsule".into());
+    }
+    let entry = inventory_path(&req.entrypoint)?;
+    let language =
+        SourceLanguage::from_path(&req.entrypoint).ok_or("unsupported draft language")?;
+    let label = match language {
+        SourceLanguage::Python => "Python",
+        SourceLanguage::JavaScript => "JavaScript",
+        _ => return Err("unsupported draft language".into()),
+    };
+    let file = parent
+        .manifest
+        .files
+        .iter()
+        .find(|f| {
+            f.file_kind == "source" && f.source_path.as_deref() == Some(req.entrypoint.as_path())
+        })
+        .ok_or("entrypoint not in verified parent capsule")?;
+    if file.size_bytes > 128 * 1024 {
+        return Err("callable source exceeds static inspection limit".into());
+    }
+    let bytes = fs::read(parent.root.join(&file.capsule_path)).map_err(|e| e.to_string())?;
+    if hash(&bytes) != file.sha256.to_ascii_lowercase() {
+        return Err("callable source changed".into());
+    }
+    let source = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+    let input = &req.interface.input[0];
+    let out = &req.interface.output[0];
+    let inventory = composer_integration::inspect_unary_source(label, &entry, source);
+    let compatible = |observed: &str, expected: ApiScalar| {
+        observed == "unknown"
+            || observed == kind(expected)
+            || (matches!(expected, ApiScalar::Text) && matches!(observed, "str" | "string"))
+            || (matches!(expected, ApiScalar::Integer) && observed == "int")
+            || (matches!(expected, ApiScalar::Boolean) && observed == "bool")
+    };
+    let names = inventory
+        .iter()
+        .filter(|a| {
+            callable_ident(language, &a.symbol)
+                && compatible(&a.input, input.kind)
+                && compatible(&a.output, out.kind)
+        })
+        .map(|a| a.symbol.clone())
+        .collect::<BTreeSet<_>>();
+    let symbol = match &req.symbol {
+        Some(name) if names.contains(name) => name.clone(),
+        Some(_) => return Err("requested callable is not in compatible static inventory".into()),
+        None if names.len() == 1 => names.iter().next().unwrap().clone(),
+        None => {
+            return Err(
+                "ambiguous or empty compatible callable inventory; explicit selection required"
+                    .into(),
+            );
+        }
+    };
+    let plan = if language == SourceLanguage::Python {
+        Some(python_roots(&parent.manifest, &entry)?)
+    } else {
+        None
+    };
+    let code = render(
+        language,
+        &entry,
+        &symbol,
+        &[(input.name.clone(), input.kind)],
+        &(out.name.clone(), out.kind),
+        plan.as_ref(),
+    )?;
+    let name = if language == SourceLanguage::Python {
+        "composer_library_process.py"
+    } else {
+        "composer_library_process.cjs"
+    };
+    let mut manifest = parent.manifest.clone();
+    let rel = format!("source/{name}");
+    if manifest.files.iter().any(|f| {
+        f.capsule_path.replace('\\', "/").eq_ignore_ascii_case(&rel)
+            || f.source_path
+                .as_ref()
+                .is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(name))
+    }) {
+        return Err("generated adapter collision".into());
+    }
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let stage = output
+        .parent()
+        .unwrap()
+        .join(format!(".composer-draft-{}-{nonce}", std::process::id()));
+    fs::create_dir(&stage).map_err(|e| e.to_string())?;
+    struct DraftScratch(std::path::PathBuf);
+    impl Drop for DraftScratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let scratch = DraftScratch(stage);
+    let capsule = scratch.0.join("capsule");
+    fs::create_dir(&capsule).map_err(|e| e.to_string())?;
+    for f in &manifest.files {
+        let dest = capsule.join(&f.capsule_path);
+        fs::create_dir_all(dest.parent().ok_or("invalid artifact parent")?)
+            .map_err(|e| e.to_string())?;
+        fs::copy(parent.root.join(&f.capsule_path), dest).map_err(|e| e.to_string())?;
+    }
+    fs::write(capsule.join(&rel), &code).map_err(|e| e.to_string())?;
+    let bridge_hash = hash(code.as_bytes());
+    manifest.files.push(CapsuleFile {
+        source_path: Some(name.into()),
+        capsule_path: rel,
+        file_kind: "source".into(),
+        size_bytes: code.len() as u64,
+        sha256: bridge_hash.clone(),
+    });
+    manifest.included_source_files.push(name.into());
+    manifest.capsule_id = format!(
+        "library-{}",
+        hash(format!("{}{}", req.capsule_manifest_sha256, bridge_hash).as_bytes())
+    );
+    manifest.boundary_warnings.push(format!(
+        "Generated scalar bridge is derived, not upstream commit content; parent manifest {}",
+        req.capsule_manifest_sha256
+    ));
+    fs::write(
+        capsule.join("manifest.json"),
+        serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let verified = verify_capsule(&capsule).map_err(|e| e.to_string())?;
+    let result = json!({"draft_only":true,"execution_authorized":false,"behavior_verified":false,"review_granted":false,
+        "parent_manifest_sha256":req.capsule_manifest_sha256,"derived_manifest_sha256":verified.verification.manifest_sha256,
+        "source_entrypoint":req.entrypoint,"generated_entrypoint":name,"generated_sha256":bridge_hash,
+        "capsule_root":output.join("capsule"),"symbol":symbol,"interface":req.interface,
+        "source_repository_url":manifest.source_repository_url,"source_commit_sha":manifest.source_commit_sha,
+        "static_callable_inventory":names,"verified_files":verified.verification.verified_files,
+        "scope":"static unary scalar bridge draft; exact derived capsule, contracts, runtime and dependencies require independent review"});
+    fs::write(
+        scratch.0.join("draft.json"),
+        serde_json::to_vec_pretty(&result).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    if output.exists() {
+        return Err("draft destination already exists".into());
+    }
+    fs::rename(&scratch.0, &output).map_err(|e| e.to_string())?;
+    Ok(result)
+}
+
 pub(crate) struct LibraryProcessRequest<'a> {
     pub original: &'a Path,
     pub derived: &'a Path,
@@ -649,6 +834,138 @@ pub(crate) fn prepare_library_process(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires pinned cached Python and Node images; first-party fixtures only"]
+    fn live_prepared_callable_drafts() {
+        use composer_intelligence::{CapsuleOptions, analyze_repository, create_feature_capsule};
+        let root = std::env::temp_dir().join(format!(
+            "composer-draft-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        for (id, entry, body, language, image) in [
+            (
+                "py",
+                "math.py",
+                "def twice(x: int) -> int:\n    return x * 2\n",
+                SourceLanguage::Python,
+                "COMPOSER_PYTHON_IMAGE_ID",
+            ),
+            (
+                "js",
+                "math.js",
+                "module.exports = function twice(x) { return x * 2; };\n",
+                SourceLanguage::JavaScript,
+                "COMPOSER_NODE_IMAGE_ID",
+            ),
+        ] {
+            let source = root.join(format!("{id}-source"));
+            fs::create_dir(&source).unwrap();
+            fs::write(source.join(entry), body).unwrap();
+            fs::write(source.join("LICENSE"), "Locally authored test fixture\n").unwrap();
+            let graph = analyze_repository(&source).unwrap();
+            let seeds = graph
+                .symbols
+                .iter()
+                .filter(|s| s.file_path == Path::new(entry))
+                .map(|s| s.id.clone())
+                .collect::<Vec<_>>();
+            assert!(!seeds.is_empty());
+            let original = root.join(format!("{id}-original"));
+            create_feature_capsule(
+                &graph,
+                &CapsuleOptions {
+                    capability_id: format!("draft-{id}"),
+                    description: "double integer".into(),
+                    seed_symbol_ids: seeds,
+                    output_dir: original.clone(),
+                },
+            )
+            .unwrap();
+            let hash = verify_capsule(&original)
+                .unwrap()
+                .verification
+                .manifest_sha256;
+            let interface=serde_json::from_value(json!({"description":"double integer","input":[{"name":"x","kind":"integer","description":"input"}],"output":[{"name":"y","kind":"integer","description":"result"}]})).unwrap();
+            let mut req = CallableDraftRequest {
+                capsule_root: original.clone(),
+                capsule_manifest_sha256: hash.clone(),
+                entrypoint: entry.into(),
+                interface,
+                symbol: None,
+                output_root: root.join(format!("{id}-draft")),
+            };
+            let result = draft_prepared_callable(&req).unwrap();
+            assert_eq!(result["execution_authorized"], false);
+            assert_eq!(result["behavior_verified"], false);
+            assert_eq!(result["parent_manifest_sha256"], hash);
+            let capsule = req.output_root.join("capsule");
+            let verified = verify_capsule(&capsule).unwrap();
+            assert_eq!(
+                result["derived_manifest_sha256"],
+                verified.verification.manifest_sha256
+            );
+            let component = PolyglotComponent {
+                capsule_root: capsule,
+                language,
+                entrypoint: result["generated_entrypoint"].as_str().unwrap().into(),
+                runtime_image_id: std::env::var(image).unwrap(),
+                contract_cases: vec![
+                    PolyglotContractCase {
+                        input: json!({"x":3}),
+                        expected_output: json!({"y":6}),
+                    },
+                    PolyglotContractCase {
+                        input: json!({"x":-4}),
+                        expected_output: json!({"y":-8}),
+                    },
+                ],
+            };
+            composer_integration::preflight_verified_process_component(
+                &component,
+                &root.join(format!("{id}-verify")),
+            )
+            .unwrap();
+            req.output_root = root.join(format!("{id}-bad"));
+            req.symbol = Some("not_exported".into());
+            assert!(
+                draft_prepared_callable(&req)
+                    .unwrap_err()
+                    .contains("static inventory")
+            );
+            assert!(!req.output_root.exists());
+            req.symbol = None;
+            req.capsule_manifest_sha256 = "0".repeat(64);
+            assert!(
+                draft_prepared_callable(&req)
+                    .unwrap_err()
+                    .contains("digest mismatch")
+            );
+            assert!(!req.output_root.exists());
+            assert_eq!(
+                verify_capsule(&original)
+                    .unwrap()
+                    .verification
+                    .manifest_sha256,
+                hash
+            );
+            println!(
+                "{id}: generated bridge 2 contracts passed; invalid callable and parent digest rejected"
+            );
+        }
+    }
     #[test]
     fn bridge_diagnostics_never_return_untrusted_payload() {
         assert_eq!(

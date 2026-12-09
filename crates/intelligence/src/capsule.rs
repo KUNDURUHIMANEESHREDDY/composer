@@ -337,6 +337,9 @@ fn root_license_evidence(repository_root: &Path) -> Result<Vec<PathBuf>, Capsule
         if name == "LICENSE"
             || name.starts_with("LICENSE.")
             || name.starts_with("LICENSE-")
+            || name == "LICENCE"
+            || name.starts_with("LICENCE.")
+            || name.starts_with("LICENCE-")
             || name == "COPYING"
             || name.starts_with("COPYING.")
             || name.starts_with("COPYING-")
@@ -557,6 +560,45 @@ mod tests {
             }],
             summary: AnalysisSummary::default(),
         }
+    }
+
+    #[test]
+    fn collects_british_spelling_license_evidence_without_granting_review() {
+        let temporary = std::env::temp_dir().join(format!("composer-licence-{}", Uuid::new_v4()));
+        let source = temporary.join("source-repo");
+        fs::create_dir_all(source.join("src")).unwrap();
+        fs::write(source.join("src/auth.rs"), "pub fn authenticate_user() {}").unwrap();
+        fs::write(source.join("src/token.rs"), "pub fn verify_token() {}").unwrap();
+        for name in ["LICENCE", "Licence.txt", "LICENCE-MIT", "LICENCEfoo"] {
+            fs::write(source.join(name), "Locally authored fixture evidence\n").unwrap();
+        }
+        fs::create_dir(source.join("LICENCE.dir")).unwrap();
+        let result = create_feature_capsule(
+            &sample_graph(source),
+            &CapsuleOptions {
+                capability_id: "licence".into(),
+                description: "License evidence fixture".into(),
+                seed_symbol_ids: vec!["sym-seed".into()],
+                output_dir: temporary.join("capsule"),
+            },
+        )
+        .unwrap();
+        let names = result
+            .manifest
+            .license_evidence_files
+            .iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            names,
+            ["LICENCE", "Licence.txt", "LICENCE-MIT"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        );
+        assert!(result.manifest.license_review_required);
+        assert!(result.output_dir.join("licenses/LICENCE").is_file());
+        fs::remove_dir_all(temporary).unwrap();
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use composer_orchestration::{
-    CapsulePreparationRequest, DiscoveredGraphRequest, HttpCompositionModel, ModelProvider,
-    construct_discovered_polyglot_graph, discover_graph_component_candidates,
-    dispatch_discovered_adapter, prepare_discovered_capsule,
+    CallableDraftRequest, CapsulePreparationRequest, DiscoveredGraphRequest, HttpCompositionModel,
+    ModelProvider, construct_discovered_polyglot_graph, discover_graph_component_candidates,
+    dispatch_discovered_adapter, draft_prepared_callable, prepare_discovered_capsule,
 };
 use std::{
     error::Error,
@@ -10,6 +10,17 @@ use std::{
 };
 fn main() -> Result<(), Box<dyn Error>> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args.first().is_some_and(|a| a == "draft") {
+        if args.len() != 2 {
+            return Err(
+                "usage: composer-discovered-graph draft <callable-draft-request.json>".into(),
+            );
+        }
+        let request: CallableDraftRequest = serde_json::from_slice(&read_bounded(&args[1])?)?;
+        let result = draft_prepared_callable(&request).map_err(io::Error::other)?;
+        println!("{}", serde_json::to_string_pretty(&result)?);
+        return Ok(());
+    }
     if args.first().is_some_and(|a| a == "prepare") {
         if args.len() != 3 {
             return Err("usage: composer-discovered-graph prepare <discovery-report.json> <preparation-request.json>".into());

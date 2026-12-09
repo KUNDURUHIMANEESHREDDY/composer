@@ -202,6 +202,7 @@ pub use discovered_polyglot_graph::{
     construct_discovered_polyglot_graph, discover_graph_component_candidates,
     prepare_discovered_capsule,
 };
+pub use library_process::{CallableDraftRequest, draft_prepared_callable};
 
 mod record_pipeline;
 pub use unified_construction::construct_verified_record_application;

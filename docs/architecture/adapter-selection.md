@@ -157,3 +157,23 @@ No model call, package installation, source execution or review grant
 occurs. The human reviewer must still review the source, dependency
 closure, interface, runtime and independent contracts before dispatch.
 A library callable may require a separately reviewed generated bridge.
+
+## Prepared callable draft
+
+    composer-discovered-graph draft <callable-draft-request.json>
+
+The request contains capsule_root, capsule_manifest_sha256, entrypoint,
+interface (one scalar input and one scalar output), optional symbol, and
+output_root (new absolute destination). The bounded static callable
+inventory filters explicit type contradictions; unknown types remain
+unverified. A unique compatible callable is selected automatically;
+otherwise a compatible explicit symbol is required. The renderer emits
+a deterministic Python or JavaScript bridge into a derived capsule,
+preserving the parent files and recording parent and bridge digests.
+No runtime, model or upstream code is invoked during drafting. The
+generated entrypoint is not upstream commit content. Independent review
+of the derived bytes, contracts, dependencies and runtime remains
+mandatory. Discovery-bound dispatch of generated entrypoints still
+requires a separate binding implementation.
+Root-level regular-file LICENCE, LICENCE.* and LICENCE-* evidence is
+now recognized alongside LICENSE; collection does not grant license review.
