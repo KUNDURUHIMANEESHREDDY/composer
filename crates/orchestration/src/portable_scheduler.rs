@@ -353,6 +353,29 @@ pub fn portable_case_sha256(
 }
 
 impl PortableScheduler {
+    /// Trusted host dispatch for reviewed Docker workers. Refuses incompatible
+    /// contract policies before measurement, registration or container creation.
+    /// Approvals remain independent; this method cannot issue or replace them.
+    pub fn drive_isolated_case(
+        &mut self,
+        id: &str,
+        binding: PortableExecutionBinding,
+        trusted_approved_binding_sha256: &str,
+        expected_output: &[u8],
+        trusted_approved_case_sha256: &str,
+        adapter: &mut crate::IsolatedWorkerAdapter,
+    ) -> Result<PortableExecutionReceipt, PortableDriveError> {
+        adapter.check_contract(&self.node(id)?.stage.contract.runtime, expected_output)?;
+        self.drive_approved_case(
+            id,
+            binding,
+            trusted_approved_binding_sha256,
+            expected_output,
+            trusted_approved_case_sha256,
+            adapter,
+        )
+    }
+
     /// Drive one dependency-ready stage against an independently approved exact
     /// input/output case. No arbitrary commands, generated approvals, automatic
     /// retries or runtime attestation. The trusted adapter is responsible for
@@ -846,6 +869,48 @@ mod tests {
                     .is_err()
             );
             assert_eq!(a.runs, 1);
+        }
+    }
+    #[test]
+    fn isolated_dispatch_rejects_incompatible_runtime_before_registration() {
+        for mode in 0..5 {
+            let d = Scratch::new();
+            let mut c = contract("first", &["value"], vec![]);
+            match mode {
+                0 => c.runtime.network = NetworkRequirement::Required,
+                1 => c.runtime.storage = StorageRequirement::Persistent,
+                2 => c.runtime.minimum_memory_bytes = Some(512 * 1024 * 1024 + 1),
+                3 => c.runtime.maximum_duration_ms = Some(1000),
+                _ => {}
+            }
+            let expected = c
+                .encode_output_frame(&record(&[("result", "expected")]))
+                .unwrap();
+            let wrong = c
+                .encode_output_frame(&record(&[("result", "wrong")]))
+                .unwrap();
+            let mut s = PortableScheduler::new(vec![root(c)], &d.0).unwrap();
+            let b = binding(&s, "first", 1);
+            let approved = b.binding_sha256().unwrap();
+            let case = portable_case_sha256(&b, &expected).unwrap();
+            let mut adapter = crate::IsolatedWorkerAdapter::new(
+                "https://example.invalid/fixture".into(),
+                "a".repeat(40),
+                format!("sha256:{}", "c".repeat(64)),
+                "python3".into(),
+                "main.py".into(),
+                b"never executed".to_vec(),
+                vec![],
+                if mode == 4 { &wrong } else { &expected },
+            )
+            .unwrap();
+            assert_eq!(
+                s.drive_isolated_case("first", b, &approved, &expected, &case, &mut adapter),
+                Err(PortableDriveError::Adapter(
+                    PortableAdapterFailure::Measurement
+                ))
+            );
+            assert_eq!(s.status("first"), Ok(PortableStageStatus::Ready));
         }
     }
 }

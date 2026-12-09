@@ -3010,9 +3010,9 @@ mod tests {
         interface.input.push(crate::DescribedField {
             name: "locale".into(),
             kind: composer_integration::ApiScalar::Text,
-            description: "Ã©".repeat(512),
+            description: "ÃƒÂ©".repeat(512),
         });
-        let purpose = contract_search_purpose(&interface, &"Ã©".repeat(512));
+        let purpose = contract_search_purpose(&interface, &"ÃƒÂ©".repeat(512));
         assert!(purpose.len() <= 512);
         assert!(purpose.contains("outputs: result text"));
         assert!(purpose.contains("inputs: text text"));
@@ -4553,8 +4553,7 @@ mod offline_bundle_tests {
                 &[],
                 &mut ProtocolCache::default(),
             )
-            .err()
-            .expect("fixture must stop before capsule or execution");
+            .expect_err("fixture must stop before capsule or execution");
             assert!(
                 error.message.contains(expected),
                 "unexpected failure: {:?}",

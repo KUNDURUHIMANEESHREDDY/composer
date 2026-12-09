@@ -206,6 +206,29 @@ impl IsolatedWorkerAdapter {
         self.measured_input = None;
         Ok(self)
     }
+    /// Match the adapter's actual bounded policy to a reviewed contract.
+    /// Duration refers to worker execution, excluding Docker control calls.
+    pub(crate) fn check_contract(
+        &self,
+        runtime: &composer_core::RuntimeRequirements,
+        expected: &[u8],
+    ) -> Result<(), E> {
+        use composer_core::{NetworkRequirement, StorageRequirement};
+        if runtime.network != NetworkRequirement::None
+            || runtime.storage != StorageRequirement::None
+            || runtime
+                .minimum_memory_bytes
+                .is_some_and(|n| n > 512 * 1024 * 1024)
+            || runtime
+                .maximum_duration_ms
+                .is_some_and(|n| u128::from(n) < self.timeout.as_millis())
+            || hash(expected) != self.expected_sha256
+        {
+            return Err(E::Measurement);
+        }
+        Ok(())
+    }
+
     fn inspect_image(&self) -> Result<(), E> {
         let out = supervisor::run(
             Command::new("docker").args(["image", "inspect", "--format", "{{.Id}}", &self.image]),

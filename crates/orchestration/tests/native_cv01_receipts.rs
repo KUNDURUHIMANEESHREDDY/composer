@@ -441,7 +441,7 @@ fn live_native_cv01_measured_durable_pipeline() {
         let case = portable_case_sha256(&binding, &expected_frame).unwrap();
         let mut adapter = generic_adapter(worker, &path, &expected_frame);
         let receipt = scheduler
-            .drive_approved_case(
+            .drive_isolated_case(
                 &c.capability_id,
                 binding.clone(),
                 &approved,
@@ -466,7 +466,7 @@ fn live_native_cv01_measured_durable_pipeline() {
         );
         assert!(
             scheduler
-                .drive_approved_case(
+                .drive_isolated_case(
                     &c.capability_id,
                     binding.clone(),
                     &approved,
@@ -710,7 +710,7 @@ fn live_generic_adapter_failures_block_downstream_and_cleanup() {
         let approved = binding.binding_sha256().unwrap();
         let case = portable_case_sha256(&binding, &expected).unwrap();
         let start = Instant::now();
-        let result = scheduler.drive_approved_case(
+        let result = scheduler.drive_isolated_case(
             &c.capability_id,
             binding,
             &approved,
@@ -810,7 +810,7 @@ fn live_generic_sibling_workers_bind_dependencies_and_admit_exact_cases() {
         .unwrap();
         assert!(
             scheduler
-                .drive_approved_case(
+                .drive_isolated_case(
                     &c.capability_id,
                     binding.clone(),
                     &approved,
@@ -825,7 +825,7 @@ fn live_generic_sibling_workers_bind_dependencies_and_admit_exact_cases() {
             Ok(PortableStageStatus::Ready)
         );
         scheduler
-            .drive_approved_case(
+            .drive_isolated_case(
                 &c.capability_id,
                 binding,
                 &approved,
