@@ -20,8 +20,10 @@ MAX_REPLY = 2 * 1024 * 1024
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 NAME = re.compile(r"composer-verify-[0-9a-f]{32}")
 RUNTIME_NAME = re.compile(r"composer-combined-[0-9a-f]{32}")
+REGISTRY_STAGE = "set -eu; mkdir -p /tmp/cargo/registry; for d in cache index; do if [ -d /registry-input/$d ]; then cp -R /registry-input/$d /tmp/cargo/registry/; fi; done; "
 SCRIPTS = {
     "set -eu; cp -R /input/. /work/; cargo generate-lockfile --offline; cp Cargo.lock /results/Cargo.lock",
+    "set -eu; cp -R /input/. /work/; cargo tree --offline --depth 2; cp Cargo.lock /results/Cargo.lock",
     "set -eu; cp -R /input/. /work/; cargo check --locked --offline --all-targets; cp Cargo.lock /results/Cargo.lock",
     "set -eu; cp -R /input/. /work/; cargo test --locked --offline --all-targets; cargo tree --locked --offline --depth 2; cp Cargo.lock /results/Cargo.lock",
 }
@@ -54,7 +56,7 @@ class Policy:
         require(path != self.root and path.is_relative_to(self.root), "mount outside dedicated job")
         require(not path.is_symlink(), "symlink mount rejected")
         # No broad job mount, no broker socket, no credentials.
-        if target == "/tmp/cargo/registry":
+        if target == "/registry-input":
             require(path == self.root / "cargo" / "registry", "unexpected registry path")
         elif target == "/input":
             require(path.name == "assembled" or re.fullmatch(r"\.composer-upstream-[0-9a-f-]+\.tmp", path.name),
@@ -104,8 +106,8 @@ class Policy:
                     "expected three restricted mounts")
             self.mount(args[n+1],"/input",True)
             self.mount(args[n+3],"/results",False)
-            self.mount(args[n+5],"/tmp/cargo/registry",True)
-            require(args[n+6:n+10]==["--entrypoint","sh",self.verifier,"-c"] and args[-1] in SCRIPTS,
+            self.mount(args[n+5],"/registry-input",True)
+            require(args[n+6:n+10]==["--entrypoint","sh",self.verifier,"-c"] and args[-1] in {REGISTRY_STAGE + script for script in SCRIPTS},
                     "unexpected verifier program")
         elif args[:3]==["run","--rm","-i"]:
             require(len(args)>6 and RUNTIME_NAME.fullmatch(args[5]),"invalid runtime name")

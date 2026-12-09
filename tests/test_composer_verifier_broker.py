@@ -7,7 +7,7 @@ from unittest.mock import patch
 from subprocess import CompletedProcess
 
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]/"scripts"))
-from composer_verifier_broker import Policy, Rejected, RUNTIME, SCRIPTS
+from composer_verifier_broker import Policy, Rejected, RUNTIME, SCRIPTS, REGISTRY_STAGE
 
 class BrokerPolicy(unittest.TestCase):
     def setUp(self):
@@ -41,8 +41,8 @@ class BrokerPolicy(unittest.TestCase):
                 "--env=CARGO_HOME=/tmp/cargo","--env=CARGO_NET_OFFLINE=true",
                 "--env=CARGO_BUILD_JOBS=1","--env=RUSTFLAGS=-C debuginfo=0",
                 *self.mount(self.stage,"/input"),*self.mount(self.results,"/results",False),
-                *self.mount(self.registry,"/tmp/cargo/registry"),
-                "--entrypoint","sh",self.verifier,"-c",script or sorted(SCRIPTS)[0]]
+                *self.mount(self.registry,"/registry-input"),
+                "--entrypoint","sh",self.verifier,"-c",REGISTRY_STAGE + (script or sorted(SCRIPTS)[0])]
 
     def runtime(self):
         return ["run","--rm","-i","--pull=never","--name",self.runtime_name,
@@ -82,6 +82,30 @@ class BrokerPolicy(unittest.TestCase):
         self.reject(["exec","-it",self.name,"sh"])
         self.reject(["rm","-f","unrelated-container"])
         self.reject(["image","inspect","--format","{{.Id}}","unapproved:latest"])
+
+    def test_registry_staging_policy(self):
+        args=self.build()
+        self.assertEqual(self.policy.authorize(args,""),(args,None))
+        self.policy.active.clear()
+        legacy=args.copy()
+        legacy[-1]=legacy[-1].removeprefix(REGISTRY_STAGE)
+        self.reject(legacy)
+        modified=args.copy()
+        modified[-1]=modified[-1].replace("cache index", "cache index src")
+        self.reject(modified)
+        modified=args.copy()
+        modified[-1]+="; echo unexpected"
+        self.reject(modified)
+        i=next(i for i,a in enumerate(args) if "target=/registry-input" in a)
+        for value in (
+            args[i].replace("target=/registry-input","target=/tmp/cargo/registry"),
+            args[i].removesuffix(",readonly"),
+            args[i].replace(str(self.registry),str(self.vendor)),
+        ):
+            modified=args.copy()
+            modified[i]=value
+            self.reject(modified)
+        self.assertEqual(self.policy.active,set())
 
     def test_collision_cannot_remove_unrelated_worker(self):
         self.policy.active.add(self.name)
