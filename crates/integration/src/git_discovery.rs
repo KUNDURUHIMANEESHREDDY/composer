@@ -1266,20 +1266,65 @@ pub fn discover_npm_process_git_with_reviewed_tags(
     independently_reviewed: &dyn Fn(&str, &str) -> bool,
     tag_hints: &mut Vec<NpmReleaseTagHint>,
 ) -> Result<Vec<ProcessGitCandidate>, VerifiedRustError> {
+    discover_npm_process_git_window(
+        query,
+        limit,
+        excluded,
+        counts,
+        independently_reviewed,
+        tag_hints,
+        None,
+    )
+}
+
+/// One bounded wider search of public metadata for an already-reviewed
+/// repository. The query is requirement-derived, never an approval identity.
+/// Only returned registry rows are inspected; all existing source checks
+/// remain mandatory. This is discovery, not execution authorization.
+pub fn discover_reviewed_npm_process_git_context(
+    query: &str,
+    limit: usize,
+    excluded: &[String],
+    counts: &mut DiscoveryRejections,
+    independently_reviewed: &dyn Fn(&str, &str) -> bool,
+    tag_hints: &mut Vec<NpmReleaseTagHint>,
+    reviewed_repository: &dyn Fn(&str) -> bool,
+) -> Result<Vec<ProcessGitCandidate>, VerifiedRustError> {
+    discover_npm_process_git_window(
+        query,
+        limit,
+        excluded,
+        counts,
+        independently_reviewed,
+        tag_hints,
+        Some(reviewed_repository),
+    )
+}
+
+fn discover_npm_process_git_window(
+    query: &str,
+    limit: usize,
+    excluded: &[String],
+    counts: &mut DiscoveryRejections,
+    independently_reviewed: &dyn Fn(&str, &str) -> bool,
+    tag_hints: &mut Vec<NpmReleaseTagHint>,
+    reviewed_repository: Option<&dyn Fn(&str) -> bool>,
+) -> Result<Vec<ProcessGitCandidate>, VerifiedRustError> {
     if !valid_query(query) || !(1..=5).contains(&limit) {
         return Err(VerifiedRustError::Unsafe(
             "invalid npm discovery query".into(),
         ));
     }
+    let window = if reviewed_repository.is_some() { 16 } else { 8 };
     let search = npm_metadata(&format!(
-        "-/v1/search?text={}&size=8",
+        "-/v1/search?text={}&size={window}",
         query.trim().replace(' ', "%20")
     ))?;
     let mut out = vec![];
     let Some(rows) = search["objects"].as_array() else {
         return Ok(out);
     };
-    for row in rows.iter().take(8) {
+    for row in rows.iter().take(window) {
         if out.len() >= limit {
             break;
         }
@@ -1309,6 +1354,11 @@ pub fn discover_npm_process_git_with_reviewed_tags(
         let Some(repo) = meta["repository"]["url"].as_str().and_then(registry_repo) else {
             continue;
         };
+        // Avoid expensive Git inspection for unrelated rows in the wider
+        // window. Repository membership does not establish an approved pin.
+        if reviewed_repository.is_some_and(|contains| !contains(&repo.clone_url)) {
+            continue;
+        }
         let Some(license) = meta["license"].as_str().filter(|s| {
             matches!(
                 *s,
@@ -1471,6 +1521,12 @@ pub fn discover_npm_process_git_with_reviewed_tags(
             }
             chosen_pin = tag_pin;
             recovered = true;
+        }
+        if reviewed_repository.is_some()
+            && !independently_reviewed(&canonical.clone_url, &chosen_pin)
+        {
+            reject(counts, "context_release_requires_independent_review");
+            continue;
         }
         let description = meta["description"]
             .as_str()

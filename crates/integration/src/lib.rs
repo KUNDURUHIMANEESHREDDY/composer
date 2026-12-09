@@ -122,7 +122,7 @@ pub use git_discovery::{
     ProcessProtocolHint, discover_npm_process_git, discover_npm_process_git_with_rejections,
     discover_npm_process_git_with_reviewed_tags, discover_public_process_git,
     discover_public_process_git_with_rejections, discover_pypi_process_git,
-    discover_pypi_process_git_with_rejections,
+    discover_pypi_process_git_with_rejections, discover_reviewed_npm_process_git_context,
 };
 pub use polyglot::{
     compose_verified_graph_with_dependencies, compose_verified_polyglot_graph,

@@ -384,6 +384,64 @@ pub(crate) fn recovery_queries(purpose: &str, queries: Vec<String>) -> Vec<Strin
     result
 }
 
+// A literal operation plus the first named context after a purpose relation.
+// This narrowly reserves a query for requirements with a coordinated operand
+// and explicit destination/context; no inferred package identities are used.
+pub(crate) fn operation_context_query(description: &str) -> Option<String> {
+    let words = description
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>();
+    let [operation, rest @ ..] = words.as_slice() else {
+        return None;
+    };
+    let boundary = rest.iter().position(|w| w.eq_ignore_ascii_case("for"))?;
+    if boundary < 3
+        || !rest[..boundary]
+            .iter()
+            .any(|w| w.eq_ignore_ascii_case("and"))
+    {
+        return None;
+    }
+    let context = rest.get(boundary + 1)?;
+    let valid = |w: &str| (3..=24).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_alphabetic());
+    if !valid(operation) || !valid(context) || !context.bytes().all(|b| b.is_ascii_uppercase()) {
+        return None;
+    }
+    Some(format!(
+        "{} {}",
+        operation.to_ascii_lowercase(),
+        context.to_ascii_lowercase()
+    ))
+}
+
+#[cfg(test)]
+#[test]
+fn literal_operation_context_query_is_bounded_and_not_identity_driven() {
+    assert_eq!(
+        operation_context_query("Escape ampersands and angle brackets for HTML text content")
+            .as_deref(),
+        Some("escape html")
+    );
+    assert_eq!(
+        operation_context_query("Encode commas and quotes for CSV records").as_deref(),
+        Some("encode csv")
+    );
+    assert_eq!(
+        operation_context_query("Normalize tags and attributes for XML documents").as_deref(),
+        Some("normalize xml")
+    );
+    for input in [
+        "Parse an integer",
+        "Encode commas for CSV records",
+        "Escape tags and values for ordinary text",
+        "Escape tags and values for X",
+        "Escape tags and values for",
+    ] {
+        assert_eq!(operation_context_query(input), None, "{input}");
+    }
+}
+
 // Reserve a separate, bounded description-search seam for scalar transformations.
 pub(crate) fn description_recovery_query(
     purpose: &str,

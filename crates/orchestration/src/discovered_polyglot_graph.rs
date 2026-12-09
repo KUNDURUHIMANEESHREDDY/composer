@@ -521,6 +521,39 @@ fn lookup_registry_release(
     })
 }
 
+fn reviewed_context_candidates(
+    query: &str,
+    r: &DiscoveredGraphRequest,
+    counts: &mut DiscoveryRejections,
+    hints: &mut Vec<composer_integration::NpmReleaseTagHint>,
+) -> Result<Vec<ProcessGitCandidate>, VerifiedRustError> {
+    let matches_repo = |a: &ReviewedSourceApproval, repo: &str| {
+        a.license_reviewed
+            && valid_pin(&a.commit)
+            && normalize_repo(&a.repository)
+                .ok()
+                .zip(normalize_repo(repo).ok())
+                .is_some_and(|(left, right)| left == right)
+    };
+    let rows = composer_integration::discover_reviewed_npm_process_git_context(
+        query,
+        3,
+        &r.excluded_owners,
+        counts,
+        &|repo, pin| {
+            r.approved_sources
+                .iter()
+                .any(|a| matches_repo(a, repo) && a.commit.eq_ignore_ascii_case(pin))
+        },
+        hints,
+        &|repo| r.approved_sources.iter().any(|a| matches_repo(a, repo)),
+    )?;
+    Ok(rows
+        .into_iter()
+        .filter(|c| approved(c, &r.approved_sources))
+        .collect())
+}
+
 fn callable_observations(
     interface: &ReviewedProcessInterface,
     purpose: &str,
@@ -717,8 +750,17 @@ fn discover(
         } else {
             None
         };
+        let context_query = if slot.required_language.as_deref() == Some("JavaScript")
+            && !r.approved_sources.is_empty()
+        {
+            discovery_query_recovery::operation_context_query(&slot.interface.description)
+        } else {
+            None
+        };
         queries.truncate(
-            8 - usize::from(description_query.is_some()) - usize::from(readme_predicate.is_some()),
+            8 - usize::from(description_query.is_some())
+                - usize::from(readme_predicate.is_some())
+                - usize::from(context_query.is_some()),
         );
         let accepts = |language: &str| {
             slot.required_language
@@ -936,6 +978,27 @@ fn discover(
                     for c in report.candidates {
                         if seen.insert(candidate_identity(&c)) {
                             pool.push(c);
+                        }
+                    }
+                }
+                Err(_) => errors += 1,
+            }
+        }
+        // Use the reserved context query only when ordinary discovery did
+        // not find an approved candidate. Public results must still pass
+        // immutable identity, protocol and exact entrypoint checks.
+        if let Some(query) = context_query
+            && !pool.iter().any(|c| approved(c, &r.approved_sources))
+        {
+            query_count += 1;
+            attempted_queries.push(
+                json!({"query":query,"description_search":false,"reviewed_registry_context":true}),
+            );
+            match reviewed_context_candidates(&query, r, &mut npm_counts, &mut tag_hints) {
+                Ok(rows) => {
+                    for candidate in rows {
+                        if seen.insert(candidate_identity(&candidate)) {
+                            pool.push(candidate);
                         }
                     }
                 }
@@ -3663,4 +3726,42 @@ mod tests {
         assert!(!approved(&c, &[a]));
         assert!(!approved(&c, &[]));
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "read-only public metadata and pinned source inspection; no upstream execution"]
+fn live_h13_reviewed_context_retrieval() {
+    let query = discovery_query_recovery::operation_context_query(
+        "Escape ampersands and angle brackets for HTML text content",
+    )
+    .unwrap();
+    let approved_source = ReviewedSourceApproval {
+        repository: "https://github.com/jstransformers/jstransformer-escape-html.git".into(),
+        commit: "0f03a5e07c889b5543442b22e214e0fb50174ae6".into(),
+        license_reviewed: true,
+        entrypoint: Some("index.js".into()),
+    };
+    let root = std::env::temp_dir().join("composer-readonly-h13-context");
+    let request = DiscoveredGraphRequest {
+        requirement: "HTML text transformation".into(),
+        slots: vec![],
+        graph_cases: vec![],
+        target_root: root.join("target"),
+        output_root: root.join("output"),
+        python_image_id: String::new(),
+        node_image_id: String::new(),
+        approved_sources: vec![approved_source.clone()],
+        excluded_owners: vec![],
+        allow_single_runtime: true,
+        manifest_provisioning: None,
+    };
+    let mut counts = DiscoveryRejections::new();
+    let rows = reviewed_context_candidates(&query, &request, &mut counts, &mut vec![]).unwrap();
+    println!("READ_ONLY_CONTEXT query={query:?} rows={rows:?} counts={counts:?}");
+    assert_eq!(rows.len(), 1);
+    assert!(approved(&rows[0], &[approved_source]));
+    let mut wrong = request;
+    wrong.approved_sources[0].entrypoint = Some("other.js".into());
+    assert!(!approved(&rows[0], &wrong.approved_sources));
 }
