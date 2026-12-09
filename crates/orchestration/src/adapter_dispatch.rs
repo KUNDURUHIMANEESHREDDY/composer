@@ -227,10 +227,10 @@ fn validate_discovery_binding(req: &Request, report: &[u8]) -> Result<(), String
         .unwrap_or(review.entrypoint.as_path())
         .to_str()
         .ok_or("invalid reviewed entrypoint")?;
-    if let Some(d) = &binding.derived {
-        if slot["description"].as_str() != Some(d.interface.description.as_str()) {
-            return Err("derived interface does not match discovered slot".into());
-        }
+    if let Some(d) = &binding.derived
+        && slot["description"].as_str() != Some(d.interface.description.as_str())
+    {
+        return Err("derived interface does not match discovered slot".into());
     }
     let count = candidates
         .iter()

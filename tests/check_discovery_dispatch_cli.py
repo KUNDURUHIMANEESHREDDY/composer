@@ -170,6 +170,78 @@ def main():
         assert readme.read_bytes()==b"original target\n"
         print("PASS 2 live CLI applications, 6 rejection controls, unchanged target",flush=True)
 
+        # Exercise the actual draft and dispatch entry points with a derived
+        # capsule, not a hand-authored executable bridge.
+        unary, unary_hash = capsule(root,"unary-prepare","main.py",
+            "import json,sys\nx=json.load(sys.stdin)['x']\nprint(json.dumps({'value':x}))\n")
+        options["components"][0]["capsule_root"]=unary
+        options["components"][0]["contract_cases"]=[
+            case({"x":4},{"value":4}),case({"x":-4},{"value":-4})]
+        contracts[:]=[case({"value":4},{"result":13}),case({"value":-4},{"result":-3})]
+        interface=dict(description="local fixture",
+            input=[dict(name="value",kind="integer",description="Input")],
+            output=[dict(name="result",kind="integer",description="Output")])
+        for label,lang,entry,body,symbol,runtime in [
+            ("derived-python","Python","math.py","def combine(x: int) -> int:\n    return 2*x+5\n","combine",python),
+            ("derived-js","JavaScript","math.js","module.exports = function combine(x) { return 2*x+5; };\n","default",node)
+        ]:
+            packet,rep=packet_for(label,lang,entry,body,runtime)
+            parent=packet["routes"][0]["capsule"]
+            parent_hash=packet["routes"][0]["review"]["manifest_sha256"]
+            packet["base_manifest_sha256"][0]=unary_hash
+            rep["slots"][0]["description"]=interface["description"]
+            packet["discovery_binding"]["report_sha256"]=sha(encode(rep))
+            draft_req=dict(capsule_root=parent,capsule_manifest_sha256=parent_hash,
+                entrypoint=entry,interface=interface,symbol=symbol,output_root=str(root/f"{label}-draft"))
+            request_file=root/"draft-request.json"
+            request_file.write_bytes(encode(draft_req))
+            res=subprocess.run([str(exe),"draft",str(request_file)],cwd=root,capture_output=True,
+                timeout=120,encoding="utf-8",errors="replace")
+            assert res.returncode==0,(res.returncode,res.stderr)
+            draft=json.loads(res.stdout)
+            assert draft["draft_only"] and not draft["execution_authorized"]
+            assert not draft["behavior_verified"] and not draft["review_granted"]
+            assert draft["parent_manifest_sha256"]==parent_hash and draft["symbol"]==symbol
+            derived=Path(draft["capsule_root"])
+            assert sha((derived/"manifest.json").read_bytes())==draft["derived_manifest_sha256"]
+            assert sha((derived/"source"/draft["generated_entrypoint"]).read_bytes())==draft["generated_sha256"]
+            packet["routes"][0]["capsule"]=str(derived)
+            packet["routes"][0]["review"]["manifest_sha256"]=draft["derived_manifest_sha256"]
+            packet["routes"][0]["review"]["entrypoint"]=draft["generated_entrypoint"]
+            packet["discovery_binding"]["derived"]=dict(parent_capsule=parent,
+                parent_manifest_sha256=parent_hash,source_entrypoint=entry,interface=interface,symbol=symbol)
+            bad=copy.deepcopy(packet)
+            bad["discovery_binding"]["derived"]["parent_manifest_sha256"]="0"*64
+            reject(bad,rep,"manifest changed")
+            bad=copy.deepcopy(packet)
+            bad["routes"][0]["review"]["manifest_sha256"]="0"*64
+            reject(bad,rep,"reproduction differs")
+            bad=copy.deepcopy(packet)
+            bad["discovery_binding"]["derived"]["symbol"]="not_callable"
+            reject(bad,rep,"static inventory")
+            bad=copy.deepcopy(packet)
+            del bad["discovery_binding"]["derived"]
+            reject(bad,rep,"exactly one discovered")
+            bad=copy.deepcopy(packet)
+            bad["discovery_binding"]["derived"]["interface"]["description"]="wrong slot"
+            reject(bad,rep,"derived interface does not match")
+            result=invoke(packet,rep)
+            assert result.returncode==0,(result.returncode,result.stderr)
+            v=json.loads(result.stdout)
+            assert v["integration_verified"] and v["executed_route"]=="process_bridge"
+            assert v["discovery_binding"]["derived_bridge_reproduced"]
+            assert not v["new_execution_authority_granted"]
+            verification=v["verification"]
+            assert verification["pipeline_cases_passed"]==2
+            assert len(verification["components"])==3
+            assert all(c["contract_cases_passed"]==2 for c in verification["components"])
+            assert Path(verification["evidence_path"]).is_file()
+            assert Path(packet["options"]["output_root"]).is_dir()
+            assert sha((Path(parent)/"manifest.json").read_bytes())==parent_hash
+            print("PASS standalone derived",lang,"6 component contracts, 2 pipeline contracts",flush=True)
+        assert readme.read_bytes()==b"original target\n"
+        print("PASS 2 derived CLI applications, 10 rejection controls, unchanged target",flush=True)
+
 
 if __name__=="__main__":
     main()
