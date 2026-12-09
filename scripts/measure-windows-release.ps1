@@ -8,6 +8,7 @@ param(
     [double]$MaxPeakWorkingSetMiB = 256,
     [double]$MaxExeMiB = 32,
     [string]$ProbeArguments = "--version",
+    [ValidateRange(1, 120)][int]$ProbeTimeoutSeconds = 30,
     [string]$OutputPath = "composer-windows-performance.json"
 )
 
@@ -36,34 +37,63 @@ function Invoke-ComposerProbe {
 
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     $process = [System.Diagnostics.Process]::Start($startInfo)
-    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
-    $stderrTask = $process.StandardError.ReadToEndAsync()
-    $peakBytes = 0L
-    while (-not $process.HasExited) {
-        try {
-            $process.Refresh()
-            $workingSet = $process.WorkingSet64
-            if ($workingSet -gt $peakBytes) { $peakBytes = $workingSet }
-        } catch [System.InvalidOperationException] {
-            break
-        }
-        Start-Sleep -Milliseconds 1
-    }
-    $process.WaitForExit()
-    $stdout = $stdoutTask.GetAwaiter().GetResult()
-    $stderr = $stderrTask.GetAwaiter().GetResult()
-    $watch.Stop()
-
-    $exitCode = $process.ExitCode
     try {
-        $reportedPeak = $process.PeakWorkingSet64
-        if ($reportedPeak -gt $peakBytes) { $peakBytes = $reportedPeak }
-    } catch [System.InvalidOperationException] {
-        # The live samples above remain valid if the exited process can no longer refresh.
+        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+        $peakBytes = 0L
+        $deadlineMs = $ProbeTimeoutSeconds * 1000
+        while (-not $process.HasExited) {
+            if ($watch.ElapsedMilliseconds -ge $deadlineMs) {
+                throw "Composer probe timed out after $ProbeTimeoutSeconds seconds"
+            }
+            try {
+                $process.Refresh()
+                $workingSet = $process.WorkingSet64
+                if ($workingSet -gt $peakBytes) { $peakBytes = $workingSet }
+            } catch [System.InvalidOperationException] {
+                break
+            }
+            Start-Sleep -Milliseconds 1
+        }
+        # A descendant may retain a redirected handle after the probe exits.
+        # Never wait indefinitely for either stream, even after process exit.
+        $remaining = [int][math]::Max(0, $deadlineMs - $watch.ElapsedMilliseconds)
+        if (-not $process.WaitForExit($remaining)) {
+            throw "Composer probe timed out after $ProbeTimeoutSeconds seconds"
+        }
+        $remaining = [int][math]::Max(0, $deadlineMs - $watch.ElapsedMilliseconds)
+        if (-not [System.Threading.Tasks.Task]::WaitAll(
+            [System.Threading.Tasks.Task[]]@($stdoutTask, $stderrTask), $remaining)) {
+            throw "Composer probe output timed out after $ProbeTimeoutSeconds seconds"
+        }
+        $stdout = $stdoutTask.GetAwaiter().GetResult()
+        $stderr = $stderrTask.GetAwaiter().GetResult()
+        $watch.Stop()
+        $exitCode = $process.ExitCode
+        try {
+            $reportedPeak = $process.PeakWorkingSet64
+            if ($reportedPeak -gt $peakBytes) { $peakBytes = $reportedPeak }
+        } catch [System.InvalidOperationException] {
+            # The live samples remain valid if the exited process cannot refresh.
+        }
+        $peakMiB = [math]::Round($peakBytes / 1MB, 3)
+        $elapsedMs = [math]::Round($watch.Elapsed.TotalMilliseconds, 3)
+    } finally {
+        try {
+            if (-not $process.HasExited) {
+                try {
+                    $process.Kill()
+                } catch [System.InvalidOperationException] {
+                    if (-not $process.HasExited) { throw }
+                }
+                if (-not $process.WaitForExit(2000)) {
+                    throw "Composer probe did not terminate after cleanup"
+                }
+            }
+        } finally {
+            $process.Dispose()
+        }
     }
-    $peakMiB = [math]::Round($peakBytes / 1MB, 3)
-    $elapsedMs = [math]::Round($watch.Elapsed.TotalMilliseconds, 3)
-    $process.Dispose()
 
     if ($exitCode -ne 0) {
         throw "Composer probe failed with exit code $exitCode. stderr: $stderr"
@@ -123,6 +153,7 @@ $evidence = [ordered]@{
     executable_size_bytes = $exeInfo.Length
     executable_size_mib = $exeMiB
     probe_arguments = $ProbeArguments
+    probe_timeout_seconds = $ProbeTimeoutSeconds
     warmup_runs = $Warmup
     measured_runs = $Iterations
     median_elapsed_ms = $medianMs

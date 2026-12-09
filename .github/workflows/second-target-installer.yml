@@ -6,6 +6,7 @@ on:
       - .github/workflows/second-target-installer.yml
       - packaging/**
       - scripts/measure-windows-release.ps1
+      - tests/test_windows_performance_timeout.ps1
       - tests/check_packaged_graph_cli.py
       - tests/test_second_target_git_reuse.py
       - crates/integration/**
@@ -52,6 +53,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Rust format failed" }
           cargo test --workspace --all-targets --locked
           if ($LASTEXITCODE -ne 0) { throw "Native Windows Rust tests failed" }
+      - name: Verify bounded Windows performance probes
+        shell: pwsh
+        run: ./tests/test_windows_performance_timeout.ps1
       - name: Compile existing Composer release executable
         run: cargo build --release -p composer-cli --bin composer --bin composer-discovered-graph --locked
       - name: Measure the exact Windows release binary before packaging
