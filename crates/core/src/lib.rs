@@ -2,6 +2,7 @@
 
 mod architecture;
 mod capability_contract;
+mod capability_values;
 mod specification;
 
 pub use architecture::{
@@ -22,3 +23,5 @@ pub use capability_contract::{
     ContractField, ContractType, JSON_SAFE_INTEGER_MAX, NetworkRequirement, RuntimeRequirements,
     StorageRequirement, validate_capability_contracts,
 };
+
+pub use capability_values::{CapabilityValueError, ContractValue};
