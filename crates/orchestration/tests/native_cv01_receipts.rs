@@ -7,9 +7,10 @@ use composer_core::{
     StorageRequirement,
 };
 use composer_orchestration::{
-    DurablePortableExecutionLedger, PortableBindingError, PortableExecutionBinding,
-    PortableImplementationIdentity, PortableScheduleError, PortableScheduler, PortableStage,
-    PortableStageInput, PortableStageStatus,
+    DurablePortableExecutionLedger, PortableAdapterFailure, PortableBindingError,
+    PortableExecutionBinding, PortableImplementationIdentity, PortableScheduleError,
+    PortableScheduler, PortableStage, PortableStageInput, PortableStageStatus,
+    PortableWorkerAdapter, portable_case_sha256,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -205,6 +206,26 @@ fn execute(worker: &Worker, path: &Path, input: &[u8], name: &str) -> Vec<u8> {
     output.stdout
 }
 
+// Trusted first-party adapter, fixed image, entrypoint, and script.
+// The host-side expected frame is used in measurement only.
+struct NativeFixtureAdapter<'a> {
+    worker: &'a Worker,
+    path: &'a Path,
+    expected: &'a [u8],
+    name: &'a str,
+}
+impl PortableWorkerAdapter for NativeFixtureAdapter<'_> {
+    fn measure(
+        &mut self,
+        input: &[u8],
+    ) -> Result<PortableImplementationIdentity, PortableAdapterFailure> {
+        Ok(measured(self.worker, self.path, input, self.expected))
+    }
+    fn execute(&mut self, input: &[u8]) -> Result<Vec<u8>, PortableAdapterFailure> {
+        Ok(execute(self.worker, self.path, input, self.name))
+    }
+}
+
 #[test]
 #[ignore = "requires exact cached Python and Node images; first-party fixture only"]
 fn live_native_cv01_measured_durable_pipeline() {
@@ -328,45 +349,49 @@ fn live_native_cv01_measured_durable_pipeline() {
             Err(PortableBindingError::Approval)
         );
         assert_eq!(prepare(), binding);
-        scheduler
-            .register_approved(&c.capability_id, binding.clone(), &approved)
-            .unwrap();
-        assert!(scheduler.ready().is_empty());
         let name = format!("composer-native-receipt-{}-{}", &id[..20], index);
-        let actual = execute(worker, &path, &input, &name);
-        // Verification is on actual native worker bytes, not an encoded
-        // expected value. No intermediate JSON conversion of capability data.
+        let case = portable_case_sha256(&binding, &expected_frame).unwrap();
+        let mut adapter = NativeFixtureAdapter {
+            worker,
+            path: &path,
+            expected: &expected_frame,
+            name: &name,
+        };
+        let receipt = scheduler
+            .drive_approved_case(
+                &c.capability_id,
+                binding.clone(),
+                &approved,
+                &expected_frame,
+                &case,
+                &mut adapter,
+            )
+            .unwrap();
+        let actual = scheduler.admitted_frame(&c.capability_id).unwrap().to_vec();
         assert_eq!(c.decode_output_frame(&actual).unwrap(), *expected);
         assert_eq!(actual, expected_frame);
-        let observed = prepare();
-        assert_eq!(observed, binding);
-        let evidence = serde_json::to_vec(&serde_json::json!({
-            "fixture_only":true,"worker":worker.id,"binding_sha256":approved,
-            "input_sha256":hash(&input),"actual_cv01_sha256":hash(&actual),
-            "reviewed_cv01_sha256":hash(&expected_frame),"actual_bytes_equal_reviewed":true,
-            "output_origin":"native_worker_stdout"
-        }))
-        .unwrap();
-        let receipt = scheduler
-            .admit_host_verified(&c.capability_id, &observed, &actual, &evidence)
-            .unwrap();
         assert_eq!(receipt.output_sha256, hash(&actual));
         assert_eq!(
             scheduler.status(&c.capability_id),
             Ok(PortableStageStatus::Admitted)
         );
-        assert_eq!(
-            scheduler.admitted_frame(&c.capability_id).unwrap(),
-            actual.as_slice()
-        );
         let reopened = DurablePortableExecutionLedger::open(&ledger_dir).unwrap();
+        // Consumed requests are refused before evidence comparison.
         assert_eq!(
-            reopened.accept_once(&receipt, c, &input, &actual, &evidence),
+            reopened.accept_once(&receipt, c, &input, &actual, b"replay"),
             Err(PortableBindingError::Replay)
         );
-        assert_eq!(
-            scheduler.admit_host_verified(&c.capability_id, &observed, &actual, &evidence),
-            Err(PortableScheduleError::State)
+        assert!(
+            scheduler
+                .drive_approved_case(
+                    &c.capability_id,
+                    binding.clone(),
+                    &approved,
+                    &expected_frame,
+                    &case,
+                    &mut adapter
+                )
+                .is_err()
         );
         println!(
             "{} native output sha256 {} admitted once",

@@ -286,6 +286,148 @@ impl PortableScheduler {
     }
 }
 
+/// Trusted host adapter, not an untrusted worker interface. Implementors
+/// must enforce reviewed isolation, time and output limits, and measure
+/// the actual staged artifacts. This trait does not provide a sandbox.
+pub trait PortableWorkerAdapter {
+    fn measure(
+        &mut self,
+        input: &[u8],
+    ) -> Result<crate::PortableImplementationIdentity, PortableAdapterFailure>;
+    fn execute(&mut self, input: &[u8]) -> Result<Vec<u8>, PortableAdapterFailure>;
+}
+
+#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+pub enum PortableAdapterFailure {
+    #[error("artifact measurement failed")]
+    Measurement,
+    #[error("isolated worker execution failed")]
+    Execution,
+    #[error("worker exceeded reviewed resource bounds")]
+    Resource,
+}
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum PortableDriveError {
+    #[error("portable scheduler rejected transition: {0}")]
+    Schedule(#[from] PortableScheduleError),
+    #[error("independent case approval does not match exact binding and expected output")]
+    CaseApproval,
+    #[error("approved output frame rejected")]
+    ExpectedFrame,
+    #[error("measured implementation differs from approved binding")]
+    MeasurementMismatch,
+    #[error("worker output does not match reviewed case")]
+    Behavior,
+    #[error("trusted adapter failed: {0}")]
+    Adapter(#[from] PortableAdapterFailure),
+}
+
+fn frame_sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+/// Domain-separated digest of a specific execution binding and exact expected
+/// CV01 output. The digest is submitted to the independent review channel;
+/// computing it does not authorize either the case or the implementation.
+pub fn portable_case_sha256(
+    binding: &PortableExecutionBinding,
+    expected_output: &[u8],
+) -> Result<String, PortableDriveError> {
+    use sha2::{Digest, Sha256};
+    if expected_output.len() > composer_core::MAX_CAPABILITY_FRAME_BYTES {
+        return Err(PortableDriveError::ExpectedFrame);
+    }
+    let approved = binding
+        .binding_sha256()
+        .map_err(PortableScheduleError::from)?;
+    let mut hash = Sha256::new();
+    hash.update(b"composer-portable-exact-case-v1\0");
+    hash.update(approved.as_bytes());
+    hash.update(frame_sha256(expected_output).as_bytes());
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+impl PortableScheduler {
+    /// Drive one dependency-ready stage against an independently approved exact
+    /// input/output case. No arbitrary commands, generated approvals, automatic
+    /// retries or runtime attestation. The trusted adapter is responsible for
+    /// bounding execution and for measuring the reviewed runtime configuration.
+    /// Pre-registration refusal leaves the stage ready; post-registration
+    /// failure is terminal. Receipt consumption precedes downstream readiness.
+    pub fn drive_approved_case(
+        &mut self,
+        id: &str,
+        binding: PortableExecutionBinding,
+        trusted_approved_binding_sha256: &str,
+        expected_output: &[u8],
+        trusted_approved_case_sha256: &str,
+        adapter: &mut impl PortableWorkerAdapter,
+    ) -> Result<PortableExecutionReceipt, PortableDriveError> {
+        use PortableDriveError as E;
+        let input = self.ready_input(id)?;
+        let c = &self.node(id)?.stage.contract;
+        c.decode_output_frame(expected_output)
+            .map_err(|_| E::ExpectedFrame)?;
+        if binding
+            .binding_sha256()
+            .map_err(PortableScheduleError::from)?
+            != trusted_approved_binding_sha256
+        {
+            return Err(E::Schedule(PortableScheduleError::Binding(
+                PortableBindingError::Approval,
+            )));
+        }
+        let case = portable_case_sha256(&binding, expected_output)?;
+        if case != trusted_approved_case_sha256 {
+            return Err(E::CaseApproval);
+        }
+        // Validate exact stage/input through the binding before invoking the
+        // trusted measurement adapter. Registration repeats the validation.
+        binding
+            .validate(c, &input)
+            .map_err(PortableScheduleError::from)?;
+        if adapter.measure(&input)? != binding.implementation {
+            return Err(E::MeasurementMismatch);
+        }
+        self.register_approved(id, binding.clone(), trusted_approved_binding_sha256)?;
+        let result = (|| {
+            let actual = adapter.execute(&input)?;
+            if actual.len() > composer_core::MAX_CAPABILITY_FRAME_BYTES {
+                return Err(E::Adapter(PortableAdapterFailure::Resource));
+            }
+            if actual != expected_output {
+                return Err(E::Behavior);
+            }
+            let measured = adapter.measure(&input)?;
+            if measured != binding.implementation {
+                return Err(E::MeasurementMismatch);
+            }
+            let evidence = serde_json::to_vec(&serde_json::json!({
+                "schema_version":1,
+                "verification":"independently_approved_exact_cv01_case",
+                "binding_sha256":trusted_approved_binding_sha256,
+                "case_sha256":case,
+                "input_sha256":frame_sha256(&input),
+                "actual_output_sha256":frame_sha256(&actual),
+                "expected_output_sha256":frame_sha256(expected_output),
+                "pre_post_implementation_match":true
+            }))
+            .map_err(|_| {
+                E::Schedule(PortableScheduleError::Binding(
+                    PortableBindingError::Evidence,
+                ))
+            })?;
+            Ok(self.admit_host_verified(id, &binding, &actual, &evidence)?)
+        })();
+        if result.is_err() && self.status(id)? == PortableStageStatus::Registered {
+            self.fail(id)?;
+        }
+        result
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -567,5 +709,140 @@ mod tests {
             ))
         );
         assert_eq!(next.status("second"), Ok(PortableStageStatus::Waiting));
+    }
+
+    struct Adapter {
+        identity: PortableImplementationIdentity,
+        output: Vec<u8>,
+        measurements: usize,
+        runs: usize,
+        change_at: Option<usize>,
+        execution_failure: bool,
+    }
+    impl PortableWorkerAdapter for Adapter {
+        fn measure(
+            &mut self,
+            _: &[u8],
+        ) -> Result<PortableImplementationIdentity, PortableAdapterFailure> {
+            self.measurements += 1;
+            let mut identity = self.identity.clone();
+            if self.change_at == Some(self.measurements) {
+                identity.runtime_sha256 = "f".repeat(64);
+            }
+            Ok(identity)
+        }
+        fn execute(&mut self, _: &[u8]) -> Result<Vec<u8>, PortableAdapterFailure> {
+            self.runs += 1;
+            if self.execution_failure {
+                return Err(PortableAdapterFailure::Execution);
+            }
+            Ok(self.output.clone())
+        }
+    }
+    fn adapter_fixture(s: &PortableScheduler) -> (PortableExecutionBinding, Vec<u8>, Adapter) {
+        let b = binding(s, "first", 1);
+        let output = s
+            .node("first")
+            .unwrap()
+            .stage
+            .contract
+            .encode_output_frame(&record(&[("result", "A")]))
+            .unwrap();
+        let adapter = Adapter {
+            identity: b.implementation.clone(),
+            output: output.clone(),
+            measurements: 0,
+            runs: 0,
+            change_at: None,
+            execution_failure: false,
+        };
+        (b, output, adapter)
+    }
+    #[test]
+    fn driver_requires_approved_binding_and_exact_case_before_execution() {
+        let d = Scratch::new();
+        let mut s = PortableScheduler::new(graph(), &d.0).unwrap();
+        let (b, output, mut a) = adapter_fixture(&s);
+        let approved = b.binding_sha256().unwrap();
+        let case = portable_case_sha256(&b, &output).unwrap();
+        assert_eq!(
+            s.drive_approved_case("first", b.clone(), &"0".repeat(64), &output, &case, &mut a),
+            Err(PortableDriveError::Schedule(
+                PortableScheduleError::Binding(PortableBindingError::Approval)
+            ))
+        );
+        let other = s
+            .node("first")
+            .unwrap()
+            .stage
+            .contract
+            .encode_output_frame(&record(&[("result", "WRONG")]))
+            .unwrap();
+        assert_eq!(
+            s.drive_approved_case("first", b.clone(), &approved, &other, &case, &mut a),
+            Err(PortableDriveError::CaseApproval)
+        );
+        assert_eq!((a.measurements, a.runs), (0, 0));
+        a.change_at = Some(1);
+        assert_eq!(
+            s.drive_approved_case("first", b.clone(), &approved, &output, &case, &mut a),
+            Err(PortableDriveError::MeasurementMismatch)
+        );
+        assert_eq!(a.runs, 0);
+        assert_eq!(s.status("first"), Ok(PortableStageStatus::Ready));
+        a.change_at = None;
+        let receipt = s
+            .drive_approved_case("first", b.clone(), &approved, &output, &case, &mut a)
+            .unwrap();
+        assert_eq!(receipt.output_sha256, frame_sha256(&output));
+        assert_eq!(a.runs, 1);
+        assert_eq!(s.ready(), vec!["second"]);
+        assert!(
+            s.drive_approved_case("first", b, &approved, &output, &case, &mut a)
+                .is_err()
+        );
+        assert_eq!(a.runs, 1);
+    }
+    #[test]
+    fn driver_fails_closed_after_registration_on_behavior_runtime_or_worker_failure() {
+        for mode in ["behavior", "runtime", "worker", "resource"] {
+            let d = Scratch::new();
+            let mut s = PortableScheduler::new(graph(), &d.0).unwrap();
+            let (b, output, mut a) = adapter_fixture(&s);
+            let approved = b.binding_sha256().unwrap();
+            let case = portable_case_sha256(&b, &output).unwrap();
+            let error = match mode {
+                "behavior" => {
+                    a.output = b"wrong".to_vec();
+                    PortableDriveError::Behavior
+                }
+                "runtime" => {
+                    a.change_at = Some(2);
+                    PortableDriveError::MeasurementMismatch
+                }
+                "worker" => {
+                    a.execution_failure = true;
+                    PortableDriveError::Adapter(PortableAdapterFailure::Execution)
+                }
+                "resource" => {
+                    a.output = vec![0; composer_core::MAX_CAPABILITY_FRAME_BYTES + 1];
+                    PortableDriveError::Adapter(PortableAdapterFailure::Resource)
+                }
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                s.drive_approved_case("first", b.clone(), &approved, &output, &case, &mut a),
+                Err(error)
+            );
+            assert_eq!(s.status("first"), Ok(PortableStageStatus::Failed));
+            assert_eq!(s.status("second"), Ok(PortableStageStatus::Blocked));
+            assert_eq!(s.status("third"), Ok(PortableStageStatus::Blocked));
+            assert!(s.admitted_frame("first").is_err());
+            assert!(
+                s.drive_approved_case("first", b, &approved, &output, &case, &mut a)
+                    .is_err()
+            );
+            assert_eq!(a.runs, 1);
+        }
     }
 }

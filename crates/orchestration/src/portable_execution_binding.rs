@@ -200,7 +200,7 @@ impl PortableExecutionBinding {
         Ok(binding)
     }
 
-    fn validate(
+    pub(crate) fn validate(
         &self,
         contract: &CapabilityContract,
         input: &[u8],

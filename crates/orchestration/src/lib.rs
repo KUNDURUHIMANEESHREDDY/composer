@@ -238,3 +238,7 @@ pub use portable_scheduler::{
     PortableScheduleError, PortableScheduler, PortableStage, PortableStageInput,
     PortableStageStatus,
 };
+
+pub use portable_scheduler::{
+    PortableAdapterFailure, PortableDriveError, PortableWorkerAdapter, portable_case_sha256,
+};
