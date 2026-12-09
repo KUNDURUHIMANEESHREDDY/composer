@@ -14,6 +14,8 @@ use thiserror::Error;
 use url::Url;
 use uuid::Uuid;
 
+mod bundle_budget;
+
 const MAX_INVENTORY_FILES: usize = 20_000;
 const MAX_INVENTORY_DEPTH: usize = 6;
 // Git for Windows helpers can fail before MAX_PATH even with core.longpaths.
@@ -446,6 +448,8 @@ pub fn acquire_scoped_bundle(
                 "offline bundle SHA-256 mismatch".into(),
             ));
         }
+        bundle_budget::check_pack_header(&bytes)
+            .map_err(|message| RepositoryError::CloneFailed(message.into()))?;
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -1144,6 +1148,19 @@ mod tests {
             )
             .is_err()
         );
+        // A matching digest is not sufficient for admitting excessive pack
+        // counts. Refuse the header before invoking Git's object importer.
+        let mut excessive = fs::read(&bundle).unwrap();
+        let pack = excessive.windows(2).position(|p| p == b"\n\n").unwrap() + 2;
+        excessive[pack + 8..pack + 12].copy_from_slice(&100_001_u32.to_be_bytes());
+        let excessive_path = base.join("excessive.bundle");
+        let excessive_digest = format!("{:x}", Sha256::digest(&excessive));
+        fs::write(&excessive_path, excessive).unwrap();
+        let failure = acquire_scoped_bundle(url, &pin, &tree, &excessive_digest, &excessive_path)
+            .err()
+            .expect("excessive object count must fail before import");
+        assert!(matches!(failure, RepositoryError::CloneFailed(ref detail)
+            if detail == "offline bundle pack object count exceeds budget"));
         let corrupt = base.join("corrupt.bundle");
         let mut bytes = fs::read(&bundle).unwrap();
         bytes.truncate(bytes.len() - 12);
