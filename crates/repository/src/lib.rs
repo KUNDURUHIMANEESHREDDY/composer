@@ -1171,8 +1171,7 @@ mod tests {
         let excessive_digest = format!("{:x}", Sha256::digest(&excessive));
         fs::write(&excessive_path, excessive).unwrap();
         let failure = acquire_scoped_bundle(url, &pin, &tree, &excessive_digest, &excessive_path)
-            .err()
-            .expect("excessive object count must fail before import");
+            .expect_err("excessive object count must fail before import");
         assert!(matches!(failure, RepositoryError::CloneFailed(ref detail)
             if detail == "offline bundle pack object count exceeds budget"));
         let corrupt = base.join("corrupt.bundle");
