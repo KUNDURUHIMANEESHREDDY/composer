@@ -3,7 +3,6 @@ use std::{
     fs,
     path::{Component, Path, PathBuf},
     process::Command,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
@@ -37,6 +36,7 @@ pub struct CapsuleManifest {
     pub capsule_id: String,
     pub capability_id: String,
     pub description: String,
+    /// Legacy field: zero means wall-clock creation time is not recorded.
     pub created_at_unix: u64,
     pub source_repository_url: Option<String>,
     pub source_commit_sha: Option<String>,
@@ -178,7 +178,7 @@ fn build_capsule_in_directory(
     let (source_repository_url, source_commit_sha, source_tree_sha) =
         source_git_metadata(repository_root);
 
-    let external_or_unresolved_imports = boundary
+    let mut external_or_unresolved_imports: Vec<String> = boundary
         .unresolved_imports
         .iter()
         .map(|item| {
@@ -192,7 +192,7 @@ fn build_capsule_in_directory(
         })
         .collect();
 
-    let unfollowed_symbol_references = boundary
+    let mut unfollowed_symbol_references: Vec<String> = boundary
         .unfollowed_symbol_references
         .iter()
         .map(|item| {
@@ -206,15 +206,16 @@ fn build_capsule_in_directory(
         })
         .collect();
 
-    let manifest = CapsuleManifest {
+    // The boundary traversal order is not part of the capsule identity.
+    external_or_unresolved_imports.sort();
+    unfollowed_symbol_references.sort();
+    let mut manifest = CapsuleManifest {
         schema_version: 1,
-        capsule_id: Uuid::new_v4().to_string(),
+        capsule_id: String::new(),
         capability_id: boundary.capability_id.clone(),
         description: boundary.description.clone(),
-        created_at_unix: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs(),
+        // Keep the legacy schema readable without claiming a fabricated timestamp.
+        created_at_unix: 0,
         source_repository_url,
         source_commit_sha,
         source_tree_sha,
@@ -228,6 +229,13 @@ fn build_capsule_in_directory(
         license_review_required: true,
         boundary_warnings: boundary.warnings.clone(),
     };
+
+    // Bind all manifest fields (including provenance, warnings and file hashes),
+    // except the self-referential ID, using the versioned serialization domain.
+    let mut digest = Sha256::new();
+    digest.update(b"composer-source-capsule-v1\0");
+    digest.update(serde_json::to_vec(&manifest)?);
+    manifest.capsule_id = format!("capsule-{:x}", digest.finalize());
 
     fs::write(
         output_dir.join("manifest.json"),
@@ -641,6 +649,51 @@ mod tests {
         assert!(result.output_dir.join("licenses/LICENSE-MIT").is_file());
         assert!(result.output_dir.join("source/src/auth.rs").is_file());
         let _ = fs::remove_dir_all(temporary);
+    }
+
+    #[test]
+    fn capsule_manifest_is_reproducible_and_binds_source_content() {
+        let root = std::env::temp_dir().join(format!("composer-repro-{}", Uuid::new_v4()));
+        let source = root.join("repo");
+        fs::create_dir_all(source.join("src")).unwrap();
+        fs::write(source.join("src/auth.rs"), "pub fn authenticate_user() {}").unwrap();
+        fs::write(source.join("src/token.rs"), "pub fn verify_token() {}").unwrap();
+        fs::write(source.join("LICENSE"), "First-party test evidence").unwrap();
+        let graph = sample_graph(source.clone());
+        let build = |name: &str, graph: &RepositoryGraph, description: &str| {
+            create_feature_capsule(
+                graph,
+                &CapsuleOptions {
+                    capability_id: "authentication".into(),
+                    description: description.into(),
+                    seed_symbol_ids: vec!["sym-seed".into()],
+                    output_dir: root.join(name),
+                },
+            )
+            .unwrap()
+        };
+        let a = build("first", &graph, "Authenticate users");
+        let mut reordered = graph.clone();
+        reordered.files.reverse();
+        reordered.symbols.reverse();
+        let b = build("second", &reordered, "Authenticate users");
+        assert_eq!(a.manifest.created_at_unix, 0);
+        assert!(a.manifest.capsule_id.starts_with("capsule-"));
+        assert_eq!(a.manifest.capsule_id, b.manifest.capsule_id);
+        assert_eq!(
+            fs::read(a.output_dir.join("manifest.json")).unwrap(),
+            fs::read(b.output_dir.join("manifest.json")).unwrap()
+        );
+        let c = build("description", &graph, "Different capability description");
+        assert_ne!(a.manifest.capsule_id, c.manifest.capsule_id);
+        fs::write(
+            source.join("src/token.rs"),
+            "pub fn verify_token() { let _ = 1; }",
+        )
+        .unwrap();
+        let d = build("changed", &graph, "Authenticate users");
+        assert_ne!(a.manifest.capsule_id, d.manifest.capsule_id);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

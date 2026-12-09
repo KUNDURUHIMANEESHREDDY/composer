@@ -1259,6 +1259,159 @@ mod tests {
         }
     }
     #[test]
+    #[ignore = "requires exact previously reviewed offline bundles; static only, no execution"]
+    fn reviewed_scalar_capsules_reproduce_parent_and_derived_manifests() {
+        use composer_intelligence::{CapsuleOptions, analyze_repository, create_feature_capsule};
+        use composer_repository::acquire_scoped_bundle;
+        struct Select(&'static str);
+        impl CompositionModel for Select {
+            fn complete(&self, _: &str, input: &serde_json::Value) -> Result<String, String> {
+                assert_eq!(input["input"]["candidates"].as_array().unwrap().len(), 1);
+                assert_eq!(input["input"]["candidates"][0]["symbol"], self.0);
+                assert!(!input.to_string().contains("expected_output"));
+                Ok(json!({"candidate_id":"call-0"}).to_string())
+            }
+        }
+        let evidence: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../docs/validation/identifier-utf8-dependency-and-fixture-preflight-20261209.json"
+        )).unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "composer-repro-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        for (i, env, digest, language, symbol, selected, interface, cases) in [
+            (
+                0,
+                "COMPOSER_REVIEWED_PY_BUNDLE",
+                "c62d9fb7f8e0482ffbac2ac394ad0ffa675506d356a697ee3364aeedc4baf6e3",
+                SourceLanguage::Python,
+                "snakecase",
+                "snakecase",
+                json!({"description":"Convert a camelCase identifier to snake_case","input":[{"name":"text","kind":"text","description":"identifier"}],"output":[{"name":"converted","kind":"text","description":"converted"}]}),
+                vec![PolyglotContractCase {
+                    input: json!({"text":"camelCase"}),
+                    expected_output: json!({"converted":"camel_case"}),
+                }],
+            ),
+            (
+                1,
+                "COMPOSER_REVIEWED_JS_BUNDLE",
+                "23552aa771ca0f0b09fa4336a4c55ff713c0dd35d204e610878c8619c8c2d77d",
+                SourceLanguage::JavaScript,
+                "sizeof",
+                "default",
+                json!({"description":"Count UTF-8 bytes in a string","input":[{"name":"converted","kind":"text","description":"text"}],"output":[{"name":"bytes","kind":"integer","description":"byte count"}]}),
+                vec![PolyglotContractCase {
+                    input: json!({"converted":"camel_case"}),
+                    expected_output: json!({"bytes":10}),
+                }],
+            ),
+        ] {
+            let candidate = &evidence["candidates"][i];
+            let url = candidate["repository"].as_str().unwrap();
+            let pin = candidate["commit"].as_str().unwrap();
+            let tree = candidate["tree"].as_str().unwrap();
+            let entry = Path::new(candidate["entrypoint"].as_str().unwrap());
+            let bundle =
+                std::path::PathBuf::from(std::env::var_os(env).expect("reviewed bundle path"));
+            let interface: ReviewedProcessInterface = serde_json::from_value(interface).unwrap();
+            let mut previous = None;
+            for repetition in 0..2 {
+                let repo = acquire_scoped_bundle(url, pin, tree, digest, &bundle).unwrap();
+                assert!(!repo.inventory_truncated);
+                let graph = analyze_repository(&repo.checkout_path).unwrap();
+                let seed = graph
+                    .symbols
+                    .iter()
+                    .find(|s| {
+                        s.file_path == entry && s.name == symbol && s.parent_symbol_id.is_none()
+                    })
+                    .unwrap();
+                let original = root.join(format!("parent-{i}-{repetition}"));
+                let derived = root.join(format!("derived-{i}-{repetition}"));
+                create_feature_capsule(
+                    &graph,
+                    &CapsuleOptions {
+                        capability_id: format!("reviewed-scalar-{i}"),
+                        description: interface.description.clone(),
+                        seed_symbol_ids: vec![seed.id.clone()],
+                        output_dir: original.clone(),
+                    },
+                )
+                .unwrap();
+                repo.close().unwrap();
+                let parent = verify_capsule(&original).unwrap();
+                assert_eq!(parent.manifest.source_commit_sha.as_deref(), Some(pin));
+                assert_eq!(parent.manifest.source_tree_sha.as_deref(), Some(tree));
+                assert_eq!(parent.manifest.source_repository_url.as_deref(), Some(url));
+                for file in &parent.manifest.files {
+                    let path = file
+                        .source_path
+                        .as_ref()
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    assert_eq!(
+                        candidate["files_sha256"][&path].as_str(),
+                        Some(file.sha256.as_str())
+                    );
+                }
+                // With no preflight requested this is static bridge preparation only.
+                // The fixed selection is a test fixture, not a live discovery result.
+                let component = prepare_library_process(
+                    &Select(selected),
+                    LibraryProcessRequest {
+                        original: &original,
+                        derived: &derived,
+                        entry,
+                        language,
+                        symbols: &[symbol.into()],
+                        interface: &interface,
+                        runtime_image_id: candidate["runtime_image_id"].as_str().unwrap(),
+                        cases: &cases,
+                        preflight_cases: None,
+                    },
+                )
+                .unwrap();
+                let verified = verify_capsule(&component.capsule_root).unwrap();
+                assert!(
+                    verified
+                        .manifest
+                        .boundary_warnings
+                        .iter()
+                        .any(|w| w.ends_with(&parent.verification.manifest_sha256))
+                );
+                let observed = (
+                    fs::read(original.join("manifest.json")).unwrap(),
+                    fs::read(component.capsule_root.join("manifest.json")).unwrap(),
+                );
+                if let Some(previous) = &previous {
+                    assert_eq!(&observed, previous);
+                }
+                previous = Some(observed);
+                println!(
+                    "REPRO_STATIC component={i} repetition={repetition} parent={} derived={} files={} upstream_execution=false",
+                    parent.verification.manifest_sha256,
+                    verified.verification.manifest_sha256,
+                    verified.verification.verified_files
+                );
+            }
+        }
+    }
+
+    #[test]
     fn bridge_diagnostics_never_return_untrusted_payload() {
         assert_eq!(
             bridge_failure_category(
