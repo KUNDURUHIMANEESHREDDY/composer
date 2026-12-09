@@ -136,3 +136,24 @@ review. The report is untrusted and its digest is not a signature;
 a caller can fabricate a report but cannot thereby satisfy independent
 artifact review. The existing graph constructor is unchanged. Current
 public discovery inventories do not expose native ABI candidates.
+
+## Static capsule preparation
+
+    composer-discovered-graph prepare <discovery-report.json> <preparation-request.json>
+
+PreparationRequest fields: report_sha256 (exact report bytes), slot,
+candidate_index (zero-based), interface (description, input and output
+described fields), output_root (new absolute destination).
+Field kinds are text, integer and boolean. The slot description must
+match the supplied interface description. Preparation selects a pinned
+Python or JavaScript candidate from an unprivileged report, rejects
+ambiguous identities and unsafe paths, and uses scoped public Git
+acquisition and static capsule extraction. The output contains capsule/
+and preparation.json with manifest hash, source commit/tree, license
+evidence and unresolved imports. Checkout cleanup and re-verification
+precede publication of the review bundle. This is not publication of an
+executable application. The report is caller-supplied, not authenticated.
+No model call, package installation, source execution or review grant
+occurs. The human reviewer must still review the source, dependency
+closure, interface, runtime and independent contracts before dispatch.
+A library callable may require a separately reviewed generated bridge.

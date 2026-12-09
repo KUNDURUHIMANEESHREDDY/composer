@@ -1207,6 +1207,194 @@ pub fn discover_graph_component_candidates(
         "scope":"bounded public metadata and pinned source marker inspection; no source execution"}),
     )
 }
+/// A static preparation request, not an execution approval.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CapsulePreparationRequest {
+    pub report_sha256: String,
+    pub slot: usize,
+    pub candidate_index: usize,
+    pub interface: ReviewedProcessInterface,
+    pub output_root: PathBuf,
+}
+
+fn select_preparation_candidate(
+    report: &[u8],
+    req: &CapsulePreparationRequest,
+) -> Result<ProcessGitCandidate, String> {
+    use sha2::{Digest, Sha256};
+    if report.len() > 2 * 1024 * 1024
+        || format!("{:x}", Sha256::digest(report)) != req.report_sha256
+    {
+        return Err("discovery report digest mismatch or size exceeded".into());
+    }
+    let v: Value = serde_json::from_slice(report).map_err(|e| e.to_string())?;
+    if v["discovery_only"] != true
+        || v["execution_authorized"] != false
+        || v["behavior_verified"] != false
+    {
+        return Err("expected unprivileged discovery-only report".into());
+    }
+    let slots = v["slots"].as_array().ok_or("missing discovery slots")?;
+    let mut matches = slots
+        .iter()
+        .filter(|s| s["slot"].as_u64() == Some(req.slot as u64));
+    let slot = matches.next().ok_or("discovery slot missing")?;
+    if matches.next().is_some() {
+        return Err("duplicate discovery slot".into());
+    }
+    if slot["description"].as_str() != Some(req.interface.description.as_str()) {
+        return Err("interface description does not match discovery slot".into());
+    }
+    let pool = slot["candidates"]
+        .as_array()
+        .ok_or("missing discovery candidates")?;
+    if pool.len() > 128 {
+        return Err("candidate inventory exceeds limit".into());
+    }
+    let c: ProcessGitCandidate = serde_json::from_value(
+        pool.get(req.candidate_index)
+            .ok_or("candidate index outside inventory")?
+            .clone(),
+    )
+    .map_err(|e| e.to_string())?;
+    if !valid_pin(&c.commit) || normalize_repo(&c.repository).is_err() {
+        return Err("candidate requires exact public Git revision".into());
+    }
+    let entry = Path::new(&c.entrypoint);
+    let language = match c.language.as_str() {
+        "Python" => SourceLanguage::Python,
+        "JavaScript" => SourceLanguage::JavaScript,
+        _ => return Err("unsupported preparation language".into()),
+    };
+    if !entry
+        .components()
+        .all(|p| matches!(p, std::path::Component::Normal(_)))
+        || SourceLanguage::from_path(entry) != Some(language)
+        || !match language {
+            SourceLanguage::Python => composer_integration::valid_python_entry(&c.entrypoint),
+            _ => {
+                entry.components().count() == 1
+                    || composer_integration::valid_javascript_entry(&c.entrypoint)
+            }
+        }
+    {
+        return Err("invalid process entrypoint".into());
+    }
+    if pool
+        .iter()
+        .filter(|x| {
+            x["repository"] == c.repository
+                && x["commit"] == c.commit
+                && x["language"] == c.language
+                && x["entrypoint"] == c.entrypoint
+        })
+        .count()
+        != 1
+    {
+        return Err("duplicate candidate identity".into());
+    }
+    if req.interface.description.trim().is_empty() || req.interface.description.len() > 512 {
+        return Err("invalid interface description".into());
+    }
+    crate::inferred_polyglot_graph::validate_interface(&req.interface)?;
+    Ok(c)
+}
+
+/// Read-only acquisition and static extraction into a new review bundle.
+/// Never invokes a model, dependency installer, runtime or candidate code.
+pub fn prepare_discovered_capsule(
+    report: &[u8],
+    req: &CapsulePreparationRequest,
+) -> Result<Value, String> {
+    let c = select_preparation_candidate(report, req)?;
+    if !req.output_root.is_absolute() || req.output_root.exists() {
+        return Err("preparation requires new absolute output destination".into());
+    }
+    let output = req
+        .output_root
+        .parent()
+        .ok_or("missing output parent")?
+        .canonicalize()
+        .map_err(|e| e.to_string())?
+        .join(req.output_root.file_name().ok_or("missing output name")?);
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let stage = output
+        .parent()
+        .unwrap()
+        .join(format!(".composer-prep-{}-{nonce}", std::process::id()));
+    fs::create_dir(&stage).map_err(|e| e.to_string())?;
+    let scratch = Scratch(stage);
+    let repo = acquire_scoped_revision(&c.repository, &c.commit).map_err(|e| e.to_string())?;
+    if repo.inventory_truncated || !repo.commit_sha.eq_ignore_ascii_case(&c.commit) {
+        return Err("incomplete pinned checkout".into());
+    }
+    let entry = PathBuf::from(&c.entrypoint);
+    let language = SourceLanguage::from_path(&entry).ok_or("unknown language")?;
+    let analysis = analyze_repository(&repo.checkout_path).map_err(|e| e.to_string())?;
+    if !analysis
+        .files
+        .iter()
+        .any(|f| f.path == entry && f.language == language && !f.has_syntax_errors)
+    {
+        return Err("entrypoint not successfully analyzed".into());
+    }
+    let source = fs::read_to_string(repo.checkout_path.join(&entry)).map_err(|e| e.to_string())?;
+    let (seeds, shortlist) =
+        materialization_seeds(&analysis, &entry, language, &req.interface, &source)?;
+    let capsule = scratch.0.join("capsule");
+    create_feature_capsule(
+        &analysis,
+        &CapsuleOptions {
+            capability_id: format!("prepared-process-{}", req.slot),
+            description: req.interface.description.clone(),
+            seed_symbol_ids: seeds,
+            output_dir: capsule.clone(),
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    let verified = verify_capsule(&capsule).map_err(|e| e.to_string())?;
+    let m = &verified.manifest;
+    if m.source_commit_sha.as_deref() != Some(repo.commit_sha.as_str())
+        || m.source_tree_sha.as_deref() != Some(repo.tree_sha.as_str())
+        || m.source_repository_url
+            .as_deref()
+            .and_then(|u| normalize_repo(u).ok())
+            != Some(normalize_repo(&c.repository)?)
+        || !m.included_source_files.contains(&entry)
+        || m.license_evidence_files.is_empty()
+    {
+        return Err("capsule provenance, entrypoint or license evidence incomplete".into());
+    }
+    let result = json!({"preparation_only":true,"execution_authorized":false,"behavior_verified":false,
+        "source_review_required":true,"review_granted":false,
+        "discovery_binding":{"report_sha256":req.report_sha256,"slot":req.slot},
+        "candidate":c,"candidate_index":req.candidate_index,"interface":req.interface,
+        "capsule_root":output.join("capsule"),"capsule_manifest_sha256":verified.verification.manifest_sha256,
+        "source_repository_url":m.source_repository_url,"source_commit_sha":m.source_commit_sha,"source_tree_sha":m.source_tree_sha,
+        "verified_files":verified.verification.verified_files,"license_evidence_files":m.license_evidence_files,
+        "callable_shortlist":shortlist,"unresolved_imports":m.external_or_unresolved_imports,
+        "boundary_warnings":m.boundary_warnings,"scope":"static extraction only; interface, dependencies, runtime and independent contracts require review"});
+    repo.close().map_err(|e| e.to_string())?;
+    let after = verify_capsule(&capsule).map_err(|e| e.to_string())?;
+    if after.verification.manifest_sha256 != verified.verification.manifest_sha256 {
+        return Err("capsule changed during checkout cleanup".into());
+    }
+    fs::write(
+        scratch.0.join("preparation.json"),
+        serde_json::to_vec_pretty(&result).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    if output.exists() {
+        return Err("preparation output already exists".into());
+    }
+    fs::rename(&scratch.0, &output).map_err(|e| e.to_string())?;
+    Ok(result)
+}
+
 fn materialization_seeds(
     analysis: &composer_intelligence::RepositoryGraph,
     entry: &Path,
@@ -1788,6 +1976,69 @@ pub fn construct_discovered_polyglot_graph(
 }
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn preparation_selection_is_hash_bound_and_non_authorizing() {
+        use sha2::{Digest, Sha256};
+        let report = json!({"discovery_only":true,"execution_authorized":false,"behavior_verified":false,
+            "slots":[{"slot":1,"description":"double integer","candidates":[
+                {"repository":"https://github.com/example/fixture.git","commit":"a".repeat(40),
+                "language":"Python","entrypoint":"main.py","description":"fixture","declared_license":"MIT"}]}]});
+        let bytes = serde_json::to_vec(&report).unwrap();
+        let mut req:CapsulePreparationRequest=serde_json::from_value(json!({
+            "report_sha256":format!("{:x}",Sha256::digest(&bytes)),"slot":1,"candidate_index":0,
+            "interface":{"description":"double integer","input":[{"name":"x","kind":"integer","description":"input"}],
+                "output":[{"name":"y","kind":"integer","description":"result"}]},
+            "output_root":"unused"})).unwrap();
+        assert_eq!(
+            select_preparation_candidate(&bytes, &req)
+                .unwrap()
+                .entrypoint,
+            "main.py"
+        );
+        assert!(
+            select_preparation_candidate(b"{}", &req)
+                .unwrap_err()
+                .contains("digest")
+        );
+        req.candidate_index = 1;
+        assert!(
+            select_preparation_candidate(&bytes, &req)
+                .unwrap_err()
+                .contains("outside inventory")
+        );
+        req.candidate_index = 0;
+        let mut bad = report.clone();
+        bad["slots"][0]["candidates"][0]["entrypoint"] = json!("../main.py");
+        let bad_bytes = serde_json::to_vec(&bad).unwrap();
+        req.report_sha256 = format!("{:x}", Sha256::digest(&bad_bytes));
+        assert!(
+            select_preparation_candidate(&bad_bytes, &req)
+                .unwrap_err()
+                .contains("entrypoint")
+        );
+        let mut duplicate = report.clone();
+        duplicate["slots"][0]["candidates"]
+            .as_array_mut()
+            .unwrap()
+            .push(report["slots"][0]["candidates"][0].clone());
+        let bad_bytes = serde_json::to_vec(&duplicate).unwrap();
+        req.report_sha256 = format!("{:x}", Sha256::digest(&bad_bytes));
+        assert!(
+            select_preparation_candidate(&bad_bytes, &req)
+                .unwrap_err()
+                .contains("duplicate")
+        );
+        let mut authorized = report;
+        authorized["execution_authorized"] = json!(true);
+        let bad_bytes = serde_json::to_vec(&authorized).unwrap();
+        req.report_sha256 = format!("{:x}", Sha256::digest(&bad_bytes));
+        assert!(
+            select_preparation_candidate(&bad_bytes, &req)
+                .unwrap_err()
+                .contains("unprivileged")
+        );
+    }
     use super::*;
 
     #[test]

@@ -1,7 +1,7 @@
 use composer_orchestration::{
-    DiscoveredGraphRequest, HttpCompositionModel, ModelProvider,
+    CapsulePreparationRequest, DiscoveredGraphRequest, HttpCompositionModel, ModelProvider,
     construct_discovered_polyglot_graph, discover_graph_component_candidates,
-    dispatch_discovered_adapter,
+    dispatch_discovered_adapter, prepare_discovered_capsule,
 };
 use std::{
     error::Error,
@@ -10,6 +10,16 @@ use std::{
 };
 fn main() -> Result<(), Box<dyn Error>> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if args.first().is_some_and(|a| a == "prepare") {
+        if args.len() != 3 {
+            return Err("usage: composer-discovered-graph prepare <discovery-report.json> <preparation-request.json>".into());
+        }
+        let request: CapsulePreparationRequest = serde_json::from_slice(&read_bounded(&args[2])?)?;
+        let result = prepare_discovered_capsule(&read_bounded(&args[1])?, &request)
+            .map_err(io::Error::other)?;
+        println!("{}", serde_json::to_string_pretty(&result)?);
+        return Ok(());
+    }
     if args.first().is_some_and(|a| a == "dispatch") {
         if args.len() != 4 {
             return Err("usage: composer-discovered-graph dispatch <approved-packet-sha256> <packet.json> <discovery-report.json>".into());

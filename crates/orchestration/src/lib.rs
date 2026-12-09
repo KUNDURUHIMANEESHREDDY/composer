@@ -198,8 +198,9 @@ pub use inferred_polyglot_graph::{ReviewedProcessInterface, construct_inferred_p
 mod discovered_polyglot_graph;
 mod library_process;
 pub use discovered_polyglot_graph::{
-    DiscoveredGraphRequest, DiscoverySlot, ReviewedSourceApproval,
+    CapsulePreparationRequest, DiscoveredGraphRequest, DiscoverySlot, ReviewedSourceApproval,
     construct_discovered_polyglot_graph, discover_graph_component_candidates,
+    prepare_discovered_capsule,
 };
 
 mod record_pipeline;

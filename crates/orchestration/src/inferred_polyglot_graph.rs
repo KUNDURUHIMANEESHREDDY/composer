@@ -82,17 +82,21 @@ pub(crate) fn validate_interfaces(interfaces: &[ReviewedProcessInterface]) -> Re
         return Err("requires 2-16 reviewed process interfaces".into());
     }
     for p in interfaces {
-        if p.description.trim().is_empty()
-            || p.description.len() > 512
-            || p.description.chars().any(char::is_control)
-        {
-            return Err("invalid reviewed component description".into());
-        }
-        validate_fields(&p.input)?;
-        validate_fields(&p.output)?;
-        if p.output.is_empty() {
-            return Err("reviewed output cannot be empty".into());
-        }
+        validate_interface(p)?;
+    }
+    Ok(())
+}
+pub(crate) fn validate_interface(p: &ReviewedProcessInterface) -> Result<(), String> {
+    if p.description.trim().is_empty()
+        || p.description.len() > 512
+        || p.description.chars().any(char::is_control)
+    {
+        return Err("invalid reviewed component description".into());
+    }
+    validate_fields(&p.input)?;
+    validate_fields(&p.output)?;
+    if p.output.is_empty() {
+        return Err("reviewed output cannot be empty".into());
     }
     Ok(())
 }
