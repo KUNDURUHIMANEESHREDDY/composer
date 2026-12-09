@@ -157,5 +157,6 @@ pub use adapter_selection::{
 
 mod adapter_evidence;
 pub use adapter_evidence::{
-    ProcessAdapterObservation, ProcessAdapterReview, observe_process_adapter,
+    FfiAdapterReview, ProcessAdapterObservation, ProcessAdapterReview, ffi_adapter_fingerprint,
+    observe_ffi_adapter, observe_process_adapter,
 };

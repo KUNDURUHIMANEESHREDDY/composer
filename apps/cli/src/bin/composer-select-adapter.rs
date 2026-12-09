@@ -1,7 +1,8 @@
 //! Advisory adapter selection; does not invoke or authorize any runtime.
 use clap::Parser;
 use composer_integration::{
-    AdapterCandidate, AdapterPolicy, ProcessAdapterReview, observe_process_adapter, select_adapter,
+    AdapterCandidate, AdapterPolicy, FfiAdapterReview, OwnedNativeAbiSpec, ProcessAdapterReview,
+    ffi_adapter_fingerprint, observe_ffi_adapter, observe_process_adapter, select_adapter,
 };
 use serde::Deserialize;
 use std::{fs::File, io::Read, path::PathBuf};
@@ -20,6 +21,17 @@ struct Args {
 enum Spec {
     PolicyOnly {
         candidates: Vec<AdapterCandidate>,
+        #[serde(default)]
+        policy: AdapterPolicy,
+    },
+    FingerprintFfi {
+        signature: OwnedNativeAbiSpec,
+        translation_units: Vec<String>,
+    },
+    ObserveFfi {
+        capsule: PathBuf,
+        contracts: PathBuf,
+        review: FfiAdapterReview,
         #[serde(default)]
         policy: AdapterPolicy,
     },
@@ -47,6 +59,35 @@ fn run(args: Args) -> Result<(), Box<dyn std::error::Error>> {
             None,
             "policy_only_unchecked",
         ),
+        Spec::FingerprintFfi {
+            signature,
+            translation_units,
+        } => {
+            let fingerprint = ffi_adapter_fingerprint(&signature, &translation_units)?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "status":"draft_fingerprint",
+                    "abi_sha256":fingerprint,
+                    "execution_authorized":false,
+                    "integration_verified":false
+                }))?
+            );
+            return Ok(());
+        }
+        Spec::ObserveFfi {
+            capsule,
+            contracts,
+            review,
+            policy,
+        } => {
+            let (candidate, observation) = observe_ffi_adapter(&capsule, &contracts, &review)?;
+            (
+                select_adapter(&[candidate], policy)?,
+                Some(observation),
+                "artifact_observation",
+            )
+        }
         Spec::ObserveProcess {
             capsule,
             contracts,

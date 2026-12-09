@@ -36,3 +36,21 @@ The review is still supplied by a reviewer; the observer does not attest
 upstream authenticity or independently establish semantic/legal approval.
 Policy-only mode remains explicitly unchecked and non-executing.
 Other adapter routes still require route-specific artifact collectors.
+
+## Artifact-backed bounded C++/Python FFI selection
+
+The observe_ffi mode binds the review's exact capsule and contract hashes
+to an OwnedNativeAbiSpec, ordered list of one to eight flat .cpp units,
+and SHA256 of that spec, units, and generated ABI draft. A review supplies
+source_review (the same fields as ProcessAdapterReview, with entrypoint set
+to the reviewed header, source=cpp, target=python), signature,
+translation_units, and abi_sha256. Use fingerprint_ffi with signature and
+translation_units to obtain the digest before independent review.
+
+The observer checks header/unit membership, generated path collisions,
+contract JSON shape and arity, and an immutable local image ID.
+It does not compile the ABI or establish that the image contains g++ and
+Python. The actual isolated native ABI verifier must still run before any
+integration claim. Runtime capability, dependency, license and contract
+review assertions remain explicit. The fingerprint is not a signature.
+Other routes and upstream Git object comparison remain separate tasks.

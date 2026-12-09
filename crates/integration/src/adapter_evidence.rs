@@ -1,13 +1,14 @@
 //! Artifact-backed evidence for the existing isolated JSON process route.
 //! A review is an explicit external assertion, never inferred from file presence.
 use crate::{
-    AdapterCandidate, AdapterEvidence, AdapterKind, AdapterLanguage, PolyglotContractCase,
-    verify_capsule,
+    AdapterCandidate, AdapterEvidence, AdapterKind, AdapterLanguage, OwnedNativeAbiSpec,
+    PolyglotContractCase, compile_owned_native_abi, verify_capsule,
 };
 use composer_intelligence::SourceLanguage;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -35,6 +36,8 @@ pub struct ProcessAdapterReview {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ProcessAdapterObservation {
+    pub route: AdapterKind,
+    pub abi_sha256: Option<String>,
     pub manifest_sha256: String,
     pub contracts_sha256: String,
     pub verified_files: usize,
@@ -141,23 +144,159 @@ pub fn observe_process_adapter(
     contracts: &Path,
     review: &ProcessAdapterReview,
 ) -> Result<(AdapterCandidate, ProcessAdapterObservation), String> {
-    observe(capsule, contracts, review, |id| {
-        Command::new("docker")
-            .args(["image", "inspect", "--format", "{{.Id}}", id])
-            .output()
-            .ok()
-            .is_some_and(|out| {
-                out.status.success()
-                    && std::str::from_utf8(&out.stdout)
-                        .ok()
-                        .is_some_and(|s| s.trim() == id)
-            })
-    })
+    observe(capsule, contracts, review, inspect_image)
+}
+fn inspect_image(id: &str) -> bool {
+    Command::new("docker")
+        .args(["image", "inspect", "--format", "{{.Id}}", id])
+        .output()
+        .ok()
+        .is_some_and(|out| {
+            out.status.success()
+                && std::str::from_utf8(&out.stdout)
+                    .ok()
+                    .is_some_and(|s| s.trim() == id)
+        })
 }
 fn observe(
     capsule: &Path,
     contracts: &Path,
     r: &ProcessAdapterReview,
+    inspect: impl FnOnce(&str) -> bool,
+) -> Result<(AdapterCandidate, ProcessAdapterObservation), String> {
+    observe_route(
+        capsule,
+        contracts,
+        r,
+        AdapterKind::ProcessBridge,
+        None,
+        |manifest, _cases| valid_entrypoint(r, manifest),
+        inspect,
+    )
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FfiAdapterReview {
+    /// Review binds the capsule, contracts, runtime and source identity.
+    /// For FFI entrypoint is the reviewed header; source=cpp and target=python.
+    pub source_review: ProcessAdapterReview,
+    pub signature: OwnedNativeAbiSpec,
+    pub translation_units: Vec<String>,
+    /// Digest of the exact spec, ordered units, and generated adapter draft.
+    pub abi_sha256: String,
+}
+
+fn flat_cpp_unit(s: &str) -> bool {
+    s.strip_suffix(".cpp").is_some_and(|n| {
+        !n.is_empty()
+            && n.len() <= 48
+            && n.as_bytes()[0].is_ascii_alphabetic()
+            && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    }) && !s.to_ascii_lowercase().starts_with("composer_")
+}
+
+pub fn ffi_adapter_fingerprint(
+    signature: &OwnedNativeAbiSpec,
+    units: &[String],
+) -> Result<String, String> {
+    if !(1..=8).contains(&units.len())
+        || units.iter().any(|u| !flat_cpp_unit(u))
+        || units
+            .iter()
+            .map(|u| u.to_ascii_lowercase())
+            .collect::<BTreeSet<_>>()
+            .len()
+            != units.len()
+    {
+        return Err("invalid native translation unit list".into());
+    }
+    let draft = compile_owned_native_abi(signature)?;
+    let bytes = serde_json::to_vec(&("composer-owned-abi-observation-v1", signature, units, draft))
+        .map_err(|e| e.to_string())?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
+fn ffi_membership(
+    review: &FfiAdapterReview,
+    manifest: &composer_intelligence::CapsuleManifest,
+    cases: &[PolyglotContractCase],
+) -> bool {
+    let r = &review.source_review;
+    let members = |name: &str| {
+        manifest
+            .files
+            .iter()
+            .any(|f| f.file_kind == "source" && f.source_path.as_deref() == Some(Path::new(name)))
+    };
+    let generated = ["composer_abi.h", "composer_abi.cpp", "composer_abi_main.py"];
+    let collision = manifest.files.iter().any(|f| {
+        generated.iter().any(|name| {
+            f.source_path
+                .as_ref()
+                .is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(name))
+                || f.capsule_path
+                    .replace('\\', "/")
+                    .eq_ignore_ascii_case(&format!("source/{name}"))
+        })
+    });
+    r.source == AdapterLanguage::Cpp
+        && r.target == AdapterLanguage::Python
+        && r.entrypoint == Path::new(&review.signature.header)
+        && members(&review.signature.header)
+        && review.translation_units.iter().all(|u| members(u))
+        && !collision
+        && cases.iter().all(|c| {
+            c.input.as_object().is_some_and(|o| {
+                o.len() == 1
+                    && o.get("args")
+                        .and_then(|a| a.as_array())
+                        .is_some_and(|a| a.len() == review.signature.parameters.len())
+            }) && c
+                .expected_output
+                .as_object()
+                .is_some_and(|o| o.len() == 1 && o.contains_key("result"))
+        })
+}
+
+/// Read-only bounded C++/Python FFI candidate observation. The runtime image
+/// must be reviewed separately; its presence alone does not prove tools exist.
+/// No C++ compilation, Python execution, or ABI conformance claim is made.
+pub fn observe_ffi_adapter(
+    capsule: &Path,
+    contracts: &Path,
+    review: &FfiAdapterReview,
+) -> Result<(AdapterCandidate, ProcessAdapterObservation), String> {
+    observe_ffi(capsule, contracts, review, inspect_image)
+}
+fn observe_ffi(
+    capsule: &Path,
+    contracts: &Path,
+    review: &FfiAdapterReview,
+    inspect: impl FnOnce(&str) -> bool,
+) -> Result<(AdapterCandidate, ProcessAdapterObservation), String> {
+    let fingerprint = ffi_adapter_fingerprint(&review.signature, &review.translation_units)?;
+    let exact = review.abi_sha256 == fingerprint;
+    observe_route(
+        capsule,
+        contracts,
+        &review.source_review,
+        AdapterKind::Ffi,
+        Some(fingerprint),
+        |manifest, cases| exact && ffi_membership(review, manifest, cases),
+        inspect,
+    )
+}
+fn observe_route(
+    capsule: &Path,
+    contracts: &Path,
+    r: &ProcessAdapterReview,
+    route: AdapterKind,
+    abi_sha256: Option<String>,
+    interface_matches: impl FnOnce(
+        &composer_intelligence::CapsuleManifest,
+        &[PolyglotContractCase],
+    ) -> bool,
     inspect: impl FnOnce(&str) -> bool,
 ) -> Result<(AdapterCandidate, ProcessAdapterObservation), String> {
     let verified = verify_capsule(capsule).map_err(|e| e.to_string())?;
@@ -168,7 +307,7 @@ fn observe(
         && manifest.source_commit_sha.as_deref() == Some(r.commit_sha.as_str())
         && !r.repository_url.is_empty()
         && manifest.source_repository_url.as_deref() == Some(r.repository_url.as_str());
-    let entry_matches = valid_entrypoint(r, manifest);
+    let entry_matches = interface_matches(manifest, &cases);
     let review_matches = hex(&r.manifest_sha256, 64)
         && r.manifest_sha256 == verification.manifest_sha256
         && r.contracts_sha256 == contracts_sha256
@@ -184,7 +323,11 @@ fn observe(
         blockers.push("source_pin_mismatch");
     }
     if !entry_matches {
-        blockers.push("entrypoint_not_in_verified_capsule");
+        blockers.push(if route == AdapterKind::Ffi {
+            "ffi_interface_or_fingerprint_mismatch"
+        } else {
+            "entrypoint_not_in_verified_capsule"
+        });
     }
     if !review_matches {
         blockers.push("review_does_not_match_artifacts");
@@ -196,7 +339,7 @@ fn observe(
         blockers.push("license_artifact_missing");
     }
     let candidate = AdapterCandidate {
-        kind: AdapterKind::ProcessBridge,
+        kind: route,
         source: r.source,
         target: r.target,
         evidence: AdapterEvidence {
@@ -213,6 +356,8 @@ fn observe(
     Ok((
         candidate,
         ProcessAdapterObservation {
+            route,
+            abi_sha256,
             manifest_sha256: verification.manifest_sha256.clone(),
             contracts_sha256,
             verified_files: verification.verified_files,
@@ -372,6 +517,145 @@ mod tests {
             None
         );
     }
+    fn ffi_fixture() -> (Fixture, FfiAdapterReview) {
+        use crate::NativeValue;
+        let mut f = fixture();
+        let path = f.capsule.join("manifest.json");
+        let mut manifest: composer_intelligence::CapsuleManifest =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for (name, source) in [
+            ("math.hpp", "int64_t twice(int64_t);\n"),
+            (
+                "math.cpp",
+                "#include \"math.hpp\"\nint64_t twice(int64_t x){return x*2;}\n",
+            ),
+        ] {
+            let relative = format!("source/{name}");
+            fs::write(f.capsule.join(&relative), source).unwrap();
+            manifest.files.push(composer_intelligence::CapsuleFile {
+                source_path: Some(name.into()),
+                capsule_path: relative,
+                file_kind: "source".into(),
+                size_bytes: source.len() as u64,
+                sha256: format!("{:x}", Sha256::digest(source.as_bytes())),
+            });
+            manifest.included_source_files.push(name.into());
+        }
+        fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        fs::write(
+            &f.contracts,
+            br#"[{"input":{"args":[2]},"expected_output":{"result":4}}]"#,
+        )
+        .unwrap();
+        f.review.manifest_sha256 = verify_capsule(&f.capsule)
+            .unwrap()
+            .verification
+            .manifest_sha256;
+        f.review.contracts_sha256 = read_contracts(&f.contracts).unwrap().0;
+        f.review.entrypoint = "math.hpp".into();
+        f.review.source = AdapterLanguage::Cpp;
+        f.review.target = AdapterLanguage::Python;
+        let signature = OwnedNativeAbiSpec {
+            header: "math.hpp".into(),
+            function: "twice".into(),
+            parameters: vec![NativeValue::I64],
+            result: NativeValue::I64,
+        };
+        let units = vec!["math.cpp".to_string()];
+        let review = FfiAdapterReview {
+            source_review: f.review.clone(),
+            abi_sha256: ffi_adapter_fingerprint(&signature, &units).unwrap(),
+            signature,
+            translation_units: units,
+        };
+        (f, review)
+    }
+
+    #[test]
+    fn ffi_artifacts_and_exact_signature_fingerprint_are_checked() {
+        let (f, mut r) = ffi_fixture();
+        let (candidate, observation) = observe_ffi(&f.capsule, &f.contracts, &r, |_| true).unwrap();
+        assert_eq!(selected(candidate), Some(AdapterKind::Ffi));
+        assert_eq!(
+            observation.abi_sha256.as_deref(),
+            Some(r.abi_sha256.as_str())
+        );
+        assert!(!observation.upstream_authenticity_attested);
+        r.signature.function = "different".into();
+        assert_eq!(
+            selected(
+                observe_ffi(&f.capsule, &f.contracts, &r, |_| true)
+                    .unwrap()
+                    .0
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn ffi_rejects_unverified_units_and_malformed_contracts() {
+        let (f, mut r) = ffi_fixture();
+        r.translation_units = vec!["absent.cpp".into()];
+        r.abi_sha256 = ffi_adapter_fingerprint(&r.signature, &r.translation_units).unwrap();
+        assert_eq!(
+            selected(
+                observe_ffi(&f.capsule, &f.contracts, &r, |_| true)
+                    .unwrap()
+                    .0
+            ),
+            None
+        );
+        r.translation_units = vec!["../math.cpp".into()];
+        assert!(observe_ffi(&f.capsule, &f.contracts, &r, |_| panic!("invalid units")).is_err());
+        r.translation_units = vec!["math.cpp".into()];
+        r.abi_sha256 = ffi_adapter_fingerprint(&r.signature, &r.translation_units).unwrap();
+        fs::write(
+            &f.contracts,
+            br#"[{"input":{"args":[2,3]},"expected_output":{"result":4}}]"#,
+        )
+        .unwrap();
+        r.source_review.contracts_sha256 = read_contracts(&f.contracts).unwrap().0;
+        assert_eq!(
+            selected(
+                observe_ffi(&f.capsule, &f.contracts, &r, |_| true)
+                    .unwrap()
+                    .0
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn ffi_review_and_runtime_gates_are_preserved() {
+        let (f, mut r) = ffi_fixture();
+        assert_eq!(
+            selected(
+                observe_ffi(&f.capsule, &f.contracts, &r, |_| false)
+                    .unwrap()
+                    .0
+            ),
+            None
+        );
+        r.source_review.license_reviewed = false;
+        assert_eq!(
+            selected(
+                observe_ffi(&f.capsule, &f.contracts, &r, |_| true)
+                    .unwrap()
+                    .0
+            ),
+            None
+        );
+        r.source_review.target = AdapterLanguage::Rust;
+        assert_eq!(
+            selected(
+                observe_ffi(&f.capsule, &f.contracts, &r, |_| true)
+                    .unwrap()
+                    .0
+            ),
+            None
+        );
+    }
+
     #[test]
     fn contradictory_cases_rejected() {
         let f = fixture();
