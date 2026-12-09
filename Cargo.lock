@@ -311,6 +311,7 @@ name = "composer-repository"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "sha2",
  "thiserror",
  "url",
  "uuid",

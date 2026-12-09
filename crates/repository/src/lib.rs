@@ -405,6 +405,7 @@ pub fn acquire_scoped_bundle(
     repository_url: &str,
     revision: &str,
     expected_tree: &str,
+    expected_sha256: &str,
     bundle: &Path,
 ) -> Result<ScopedRepositoryInspection, RepositoryError> {
     const MAX_BUNDLE_BYTES: u64 = 64 * 1024 * 1024;
@@ -437,6 +438,12 @@ pub fn acquire_scoped_bundle(
         {
             return Err(RepositoryError::CloneFailed(
                 "invalid or oversized Git bundle".into(),
+            ));
+        }
+        use sha2::{Digest, Sha256};
+        if format!("{:x}", Sha256::digest(&bytes)) != expected_sha256 {
+            return Err(RepositoryError::CloneFailed(
+                "offline bundle SHA-256 mismatch".into(),
             ));
         }
         let mut file = fs::OpenOptions::new()
@@ -1110,7 +1117,10 @@ mod tests {
         )
         .unwrap();
         let url = "https://github.com/example/owned-fixture.git";
-        let acquired = acquire_scoped_bundle(url, &pin, &tree, &bundle).unwrap();
+        use sha2::{Digest, Sha256};
+        let digest = format!("{:x}", Sha256::digest(fs::read(&bundle).unwrap()));
+        assert!(acquire_scoped_bundle(url, &pin, &tree, &"0".repeat(64), &bundle).is_err());
+        let acquired = acquire_scoped_bundle(url, &pin, &tree, &digest, &bundle).unwrap();
         assert_eq!(acquired.commit_sha, pin);
         assert_eq!(acquired.tree_sha, tree);
         assert_eq!(acquired.repository_url, url);
@@ -1122,17 +1132,26 @@ mod tests {
         let scratch = acquired.checkout_path.parent().unwrap().to_path_buf();
         acquired.close().unwrap();
         assert!(!scratch.exists());
-        assert!(acquire_scoped_bundle(url, &pin, &"0".repeat(40), &bundle).is_err());
-        assert!(acquire_scoped_bundle(url, &"0".repeat(40), &tree, &bundle).is_err());
+        assert!(acquire_scoped_bundle(url, &pin, &"0".repeat(40), &digest, &bundle).is_err());
+        assert!(acquire_scoped_bundle(url, &"0".repeat(40), &tree, &digest, &bundle).is_err());
         assert!(
-            acquire_scoped_bundle("https://example.invalid/repo", &pin, &tree, &bundle).is_err()
+            acquire_scoped_bundle(
+                "https://example.invalid/repo",
+                &pin,
+                &tree,
+                &digest,
+                &bundle
+            )
+            .is_err()
         );
         let corrupt = base.join("corrupt.bundle");
         let mut bytes = fs::read(&bundle).unwrap();
         bytes.truncate(bytes.len() - 12);
         fs::write(&corrupt, bytes).unwrap();
-        assert!(acquire_scoped_bundle(url, &pin, &tree, &corrupt).is_err());
-        assert!(acquire_scoped_bundle(url, &pin, &tree, &fixture).is_err());
+        let corrupt_digest = format!("{:x}", Sha256::digest(fs::read(&corrupt).unwrap()));
+        assert!(acquire_scoped_bundle(url, &pin, &tree, &digest, &corrupt).is_err());
+        assert!(acquire_scoped_bundle(url, &pin, &tree, &corrupt_digest, &corrupt).is_err());
+        assert!(acquire_scoped_bundle(url, &pin, &tree, &digest, &fixture).is_err());
         fs::remove_dir_all(base).unwrap();
     }
 

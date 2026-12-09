@@ -14,7 +14,7 @@ use composer_intelligence::{
 };
 #[cfg(test)]
 use composer_repository::acquire_and_inspect_revision;
-use composer_repository::{GitHubRepository, acquire_scoped_revision};
+use composer_repository::{GitHubRepository, acquire_scoped_bundle, acquire_scoped_revision};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -54,6 +54,9 @@ pub struct DiscoveredGraphRequest {
     pub node_image_id: String,
     #[serde(default)]
     pub approved_sources: Vec<ReviewedSourceApproval>,
+    /// Explicit caller-reviewed offline inputs; never used as a discovery catalog.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reviewed_bundles: Vec<ReviewedSourceBundle>,
     #[serde(default)]
     pub excluded_owners: Vec<String>,
     /// Explicit opt-in for a verified single-runtime graph, not polyglot evidence.
@@ -63,6 +66,17 @@ pub struct DiscoveredGraphRequest {
     #[serde(default)]
     pub manifest_provisioning: Option<ManifestProvisioning>,
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewedSourceBundle {
+    pub repository: String,
+    pub commit: String,
+    pub tree: String,
+    pub entrypoint: String,
+    pub sha256: String,
+    pub path: PathBuf,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ManifestProvisioning {
@@ -224,6 +238,56 @@ fn choose_eligible_candidate<'a>(
     )
 }
 
+fn validate_reviewed_bundles(
+    bundles: &[ReviewedSourceBundle],
+    approvals: &[ReviewedSourceApproval],
+) -> Result<(), String> {
+    if bundles.len() > approvals.len() || bundles.len() > 32 {
+        return Err("offline source bundle inventory exceeds approvals".into());
+    }
+    let mut seen = BTreeSet::new();
+    for b in bundles {
+        let repo = normalize_repo(&b.repository)?;
+        if !valid_pin(&b.commit)
+            || !valid_pin(&b.tree)
+            || b.sha256.len() != 64
+            || !b
+                .sha256
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+            || !b.path.is_absolute()
+            || !seen.insert((
+                repo.clone(),
+                b.commit.to_ascii_lowercase(),
+                b.entrypoint.clone(),
+            ))
+            || !approvals.iter().any(|a| {
+                a.license_reviewed
+                    && a.commit.eq_ignore_ascii_case(&b.commit)
+                    && normalize_repo(&a.repository).is_ok_and(|r| r == repo)
+                    && a.entrypoint.as_deref() == Some(b.entrypoint.as_str())
+            })
+        {
+            return Err(
+                "offline bundle requires unique exact reviewed source, tree and SHA-256".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn reviewed_bundle<'a>(
+    candidate: &ProcessGitCandidate,
+    bundles: &'a [ReviewedSourceBundle],
+) -> Option<&'a ReviewedSourceBundle> {
+    let repo = normalize_repo(&candidate.repository).ok()?;
+    bundles.iter().find(|b| {
+        normalize_repo(&b.repository).is_ok_and(|r| r == repo)
+            && b.commit.eq_ignore_ascii_case(&candidate.commit)
+            && b.entrypoint == candidate.entrypoint
+    })
+}
+
 fn validate_request(r: &DiscoveredGraphRequest) -> Result<(), String> {
     if !(2..=5).contains(&r.slots.len())
         || r.requirement.trim().is_empty()
@@ -245,6 +309,7 @@ fn validate_request(r: &DiscoveredGraphRequest) -> Result<(), String> {
     }) {
         return Err("invalid source approval; exact commit and license review required".into());
     }
+    validate_reviewed_bundles(&r.reviewed_bundles, &r.approved_sources)?;
     if r.slots.iter().any(|s| {
         s.interface.description.trim().is_empty()
             || s.interface.description.len() > 512
@@ -1670,7 +1735,19 @@ fn materialize(
         return Err("invalid process entrypoint".into());
     }
     let repo = crate::construction_timing::measure("source_acquisition", || {
-        acquire_scoped_revision(&c.repository, &c.commit)
+        if let Some(bundle) = reviewed_bundle(c, &r.reviewed_bundles) {
+            // An explicitly reviewed offline input is authoritative for this
+            // acquisition only. Corrupt or substituted bytes fail closed.
+            acquire_scoped_bundle(
+                &c.repository,
+                &c.commit,
+                &bundle.tree,
+                &bundle.sha256,
+                &bundle.path,
+            )
+        } else {
+            acquire_scoped_revision(&c.repository, &c.commit)
+        }
     })
     .map_err(|e| e.to_string())?;
     if !repo.commit_sha.eq_ignore_ascii_case(&c.commit) || repo.inventory_truncated {
@@ -2103,6 +2180,7 @@ pub fn construct_discovered_polyglot_graph(
             };
             let discovery = json!({"selected":selected,"discovered_pools":pools,"exact_source_approvals":r.approved_sources,
         "manual_component_catalog_supplied":false,"automatic_license_clearance":false,
+        "reviewed_offline_bundles":r.reviewed_bundles.iter().map(|b|json!({"repository":b.repository,"commit":b.commit,"entrypoint":b.entrypoint,"tree":b.tree,"sha256":b.sha256})).collect::<Vec<_>>(),
          "manifest_provisioning":dependency_evidence,"candidate_recovery":recovery_evidence,"adapter_evidence":adapter_evidence,
         "architecture_bound_before_discovery":true,"discovery_purposes":purposes,"discovery_diagnostics":diagnostics,"protocol_inspection_cache_hits":cache.hits()});
             let proof = crate::construction_timing::measure("graph_verification", || {
@@ -2932,9 +3010,9 @@ mod tests {
         interface.input.push(crate::DescribedField {
             name: "locale".into(),
             kind: composer_integration::ApiScalar::Text,
-            description: "é".repeat(512),
+            description: "Ã©".repeat(512),
         });
-        let purpose = contract_search_purpose(&interface, &"é".repeat(512));
+        let purpose = contract_search_purpose(&interface, &"Ã©".repeat(512));
         assert!(purpose.len() <= 512);
         assert!(purpose.contains("outputs: result text"));
         assert!(purpose.contains("inputs: text text"));
@@ -3563,6 +3641,7 @@ mod tests {
             python_image_id: String::new(),
             node_image_id: String::new(),
             approved_sources: vec![],
+            reviewed_bundles: vec![],
             excluded_owners: vec![],
             allow_single_runtime: true,
             manifest_provisioning: None,
@@ -4342,6 +4421,7 @@ fn live_h13_reviewed_context_retrieval() {
         python_image_id: String::new(),
         node_image_id: String::new(),
         approved_sources: vec![approved_source.clone()],
+        reviewed_bundles: vec![],
         excluded_owners: vec![],
         allow_single_runtime: true,
         manifest_provisioning: None,
@@ -4354,6 +4434,47 @@ fn live_h13_reviewed_context_retrieval() {
     let mut wrong = request;
     wrong.approved_sources[0].entrypoint = Some("other.js".into());
     assert!(!approved(&rows[0], &wrong.approved_sources));
+}
+
+#[cfg(test)]
+mod offline_bundle_tests {
+    use super::*;
+    #[test]
+    fn offline_bundle_requires_exact_path_scoped_source_approval() {
+        let approval = ReviewedSourceApproval {
+            repository: "https://github.com/example/project.git".into(),
+            commit: "1".repeat(40),
+            license_reviewed: true,
+            entrypoint: Some("index.js".into()),
+        };
+        let bundle = ReviewedSourceBundle {
+            repository: approval.repository.clone(),
+            commit: approval.commit.clone(),
+            tree: "2".repeat(40),
+            entrypoint: "index.js".into(),
+            sha256: "3".repeat(64),
+            path: std::env::temp_dir().join("reviewed.bundle"),
+        };
+        let approvals = [approval.clone()];
+        assert!(validate_reviewed_bundles(std::slice::from_ref(&bundle), &approvals).is_ok());
+        assert!(validate_reviewed_bundles(std::slice::from_ref(&bundle), &[]).is_err());
+        assert!(validate_reviewed_bundles(&[bundle.clone(), bundle.clone()], &approvals).is_err());
+        let mut wrong = bundle.clone();
+        wrong.entrypoint = "other.js".into();
+        assert!(validate_reviewed_bundles(&[wrong], &approvals).is_err());
+        let mut wrong = bundle.clone();
+        wrong.commit = "4".repeat(40);
+        assert!(validate_reviewed_bundles(&[wrong], &approvals).is_err());
+        let mut wrong = bundle.clone();
+        wrong.sha256 = "invalid".into();
+        assert!(validate_reviewed_bundles(&[wrong], &approvals).is_err());
+        let mut wrong = bundle.clone();
+        wrong.path = PathBuf::from("relative.bundle");
+        assert!(validate_reviewed_bundles(&[wrong], &approvals).is_err());
+        let mut wide = approval;
+        wide.entrypoint = None;
+        assert!(validate_reviewed_bundles(&[bundle], &[wide]).is_err());
+    }
 }
 
 #[cfg(test)]
