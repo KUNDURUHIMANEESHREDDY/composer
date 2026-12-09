@@ -371,6 +371,127 @@ let phase="request";
     Ok(code)
 }
 
+// Offer only a bounded list-of-text length projection for a reviewed count
+// contract. The static array hint is not proof of element type or behavior.
+const LIST_LENGTH_MAX_ITEMS: usize = 4096;
+
+fn list_length_projection_allowed(interface: &ReviewedProcessInterface) -> bool {
+    use composer_core::{
+        CAPABILITY_CONTRACT_VERSION, CapabilityContract, CapabilityDependency,
+        CapabilityOutputProjection, ContractField, ContractType, NetworkRequirement,
+        OutputTransform, RuntimeRequirements, StorageRequirement,
+    };
+    if interface.input.len() != 1
+        || interface.output.len() != 1
+        || !matches!(interface.input[0].kind, ApiScalar::Text)
+        || !matches!(interface.output[0].kind, ApiScalar::Integer)
+        || !interface
+            .description
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .find(|w| !w.is_empty())
+            .is_some_and(|w| w.eq_ignore_ascii_case("count"))
+    {
+        return false;
+    }
+    let field = |name: &str, data_type| ContractField {
+        name: name.into(),
+        description: "adapter boundary".into(),
+        data_type,
+        unit: None,
+    };
+    let source = CapabilityContract {
+        schema_version: CAPABILITY_CONTRACT_VERSION,
+        capability_id: "library-source".into(),
+        revision: 1,
+        description: "statically observed candidate shape".into(),
+        inputs: vec![field(&interface.input[0].name, ContractType::Text)],
+        outputs: vec![field(
+            "items",
+            ContractType::List {
+                item: Box::new(ContractType::Text),
+            },
+        )],
+        dependencies: vec![],
+        runtime: RuntimeRequirements {
+            network: NetworkRequirement::None,
+            storage: StorageRequirement::None,
+            minimum_memory_bytes: None,
+            maximum_duration_ms: None,
+        },
+    };
+    let source_id = CapabilityDependency {
+        capability_id: source.capability_id.clone(),
+        revision: 1,
+    };
+    let mut destination = source.clone();
+    destination.capability_id = "library-projection".into();
+    destination.dependencies = vec![source_id.clone()];
+    destination.outputs = vec![field(
+        &interface.output[0].name,
+        ContractType::Integer {
+            minimum: 0,
+            maximum: LIST_LENGTH_MAX_ITEMS as i64,
+        },
+    )];
+    CapabilityOutputProjection {
+        source: source_id,
+        destination: CapabilityDependency {
+            capability_id: destination.capability_id.clone(),
+            revision: 1,
+        },
+        source_field: "items".into(),
+        destination_field: interface.output[0].name.clone(),
+        transform: OutputTransform::ListLength {
+            max_items: LIST_LENGTH_MAX_ITEMS,
+        },
+    }
+    .validate(&source, &destination)
+    .is_ok()
+}
+
+fn render_list_length(
+    entry: &str,
+    symbol: &str,
+    fields: &[(String, ApiScalar)],
+    output: &(String, ApiScalar),
+) -> Result<String, String> {
+    if fields.len() != 1
+        || !matches!(fields[0].1, ApiScalar::Text)
+        || !matches!(output.1, ApiScalar::Integer)
+    {
+        return Err("list length requires unary text to integer".into());
+    }
+    let direct = render(
+        SourceLanguage::JavaScript,
+        entry,
+        symbol,
+        fields,
+        output,
+        None,
+    )?;
+    let anchor = " const result=await fn(...spec.fields.map(([n])=>req[n]));";
+    if direct.matches(anchor).count() != 1 {
+        return Err("unexpected bridge template".into());
+    }
+    let projection = format!(
+        r#" const collection=await fn(...spec.fields.map(([n])=>req[n]));
+ phase="result_validation";
+ if(!Array.isArray(collection)||collection.length>{LIST_LENGTH_MAX_ITEMS}) throw Error("wrong collection shape");
+ const length=collection.length;
+ let bytes=0;
+ for(let i=0;i<length;i++){{
+   const item=Object.getOwnPropertyDescriptor(collection,String(i));
+   if(!item||!Object.hasOwn(item,"value")||typeof item.value!=="string"||item.value.length>1048576) throw Error("wrong collection item");
+   const encoded=Buffer.from(item.value,"utf8");
+   if(encoded.toString("utf8")!==item.value) throw Error("invalid collection text");
+   bytes+=encoded.length;
+   if(bytes>1048560) throw Error("collection too large");
+ }}
+ const result=length;"#
+    );
+    Ok(direct.replacen(anchor, &projection, 1))
+}
+
 /// Draft a unary scalar bridge from a verified parent capsule. Selection is
 /// deterministic only when exactly one statically observed callable matches.
 #[derive(Debug, Clone, Deserialize)]
@@ -631,6 +752,7 @@ pub(crate) fn prepare_library_process(
         names.insert("default".into());
     }
     let mut evidenced_default = false;
+    let mut projected_names = BTreeSet::new();
     if language == SourceLanguage::JavaScript {
         let verified = verify_capsule(original).map_err(|e| e.to_string())?;
         let file = verified
@@ -641,6 +763,17 @@ pub(crate) fn prepare_library_process(
             .ok_or("missing verified callable source")?;
         let source = fs::read_to_string(verified.root.join(&file.capsule_path))
             .map_err(|e| e.to_string())?;
+        if preflight_cases.is_some_and(|cases| !cases.is_empty())
+            && list_length_projection_allowed(interface)
+        {
+            // Use only exact acquired source bytes and exported unary evidence.
+            projected_names.extend(
+                composer_intelligence::inspect_js_unary_callables(&source)
+                    .into_iter()
+                    .filter(|api| api.output.as_deref() == Some("array"))
+                    .map(|api| api.symbol),
+            );
+        }
         if let Some(declared) = composer_intelligence::inspect_js_esm_default_binding(&source)
             .or_else(|| composer_intelligence::inspect_js_commonjs_default_binding(&source))
             && names.remove(&declared)
@@ -683,10 +816,18 @@ pub(crate) fn prepare_library_process(
     }
     let mut orders = vec![];
     permutations(&mut vec![], fields.len(), &mut orders);
-    let candidates = names
+    let mut candidates = names
         .iter()
-        .flat_map(|n| orders.iter().map(move |o| (n, o)))
+        .flat_map(|n| orders.iter().map(move |o| (n, o, false)))
         .collect::<Vec<_>>();
+    // Append rather than renumber the original direct candidates.
+    if orders.len() == 1 {
+        candidates.extend(
+            names
+                .intersection(&projected_names)
+                .map(|n| (n, &orders[0], true)),
+        );
+    }
     if candidates.len() > 64 {
         return Err("library call candidate budget exceeded".into());
     }
@@ -695,7 +836,7 @@ pub(crate) fn prepare_library_process(
     let mut last_failure = None;
     for attempt in 0..max_attempts {
         let choices = candidates.iter().enumerate().filter(|(i, _)| !rejected.contains(i))
-            .map(|(i,(n,o))|json!({"candidate_id":format!("call-{i}"),"symbol":n,"argument_order":o.iter().map(|&i|&fields[i].0).collect::<Vec<_>>()})).collect::<Vec<_>>();
+            .map(|(i,(n,o,projected))|{ let mut choice=json!({"candidate_id":format!("call-{i}"),"symbol":n,"argument_order":o.iter().map(|&i|&fields[i].0).collect::<Vec<_>>()}); if *projected { choice["output_projection"]=json!({"operation":"list_length","max_items":LIST_LENGTH_MAX_ITEMS,"item_type":"text"}); } choice }).collect::<Vec<_>>();
         if choices.is_empty() {
             break;
         }
@@ -706,7 +847,7 @@ pub(crate) fn prepare_library_process(
             candidates
                 .iter()
                 .enumerate()
-                .find(|(i, (name, _))| !rejected.contains(i) && name.as_str() == "default")
+                .find(|(i, (name, _, _))| !rejected.contains(i) && name.as_str() == "default")
                 .map(|(i, _)| i)
         } else {
             None
@@ -725,7 +866,7 @@ pub(crate) fn prepare_library_process(
             retry_path.as_path()
         };
         let build = || -> Result<PolyglotComponent, String> {
-            let (symbol, order) = candidates[i];
+            let (symbol, order, projected) = candidates[i];
             let ordered = order.iter().map(|&i| fields[i].clone()).collect::<Vec<_>>();
             let verified = verify_capsule(original).map_err(|e| e.to_string())?;
             let plan = if language == SourceLanguage::Python {
@@ -733,7 +874,14 @@ pub(crate) fn prepare_library_process(
             } else {
                 None
             };
-            let code = render(language, entry, symbol, &ordered, &output, plan.as_ref())?;
+            let code = if projected {
+                if language != SourceLanguage::JavaScript || preflight_cases.is_none() {
+                    return Err("projection requires independent preflight".into());
+                }
+                render_list_length(entry, symbol, &ordered, &output)?
+            } else {
+                render(language, entry, symbol, &ordered, &output, plan.as_ref())?
+            };
             let name = if language == SourceLanguage::Python {
                 "composer_library_process.py"
             } else {
@@ -2014,5 +2162,287 @@ mod tests {
             assert!(render(lang, "../evil.py", "length", &fields, &output, None).is_err());
             assert!(render(lang, entry, "x;evil", &fields, &output, None).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod list_projection_tests {
+    use super::*;
+    #[test]
+    fn projection_candidate_requires_count_contract_and_exact_scalar_interface() {
+        let mut interface: ReviewedProcessInterface = serde_json::from_value(json!({
+            "description":"Count Unicode grapheme clusters",
+            "input":[{"name":"text","kind":"text","description":"input"}],
+            "output":[{"name":"count","kind":"integer","description":"result"}]
+        }))
+        .unwrap();
+        assert!(list_length_projection_allowed(&interface));
+        interface.description = "Convert text into a numeric identifier".into();
+        assert!(!list_length_projection_allowed(&interface));
+        interface.description = "Count items".into();
+        interface.output[0].kind = ApiScalar::Text;
+        assert!(!list_length_projection_allowed(&interface));
+    }
+
+    #[test]
+    fn projected_bridge_is_bounded_and_direct_bridge_unchanged() {
+        let fields = vec![("text".into(), ApiScalar::Text)];
+        let output = ("count".into(), ApiScalar::Integer);
+        let direct = render(
+            SourceLanguage::JavaScript,
+            "index.js",
+            "default",
+            &fields,
+            &output,
+            None,
+        )
+        .unwrap();
+        let projected = render_list_length("index.js", "default", &fields, &output).unwrap();
+        assert!(!direct.contains("wrong collection shape"));
+        assert!(projected.contains("collection.length>4096"));
+        assert!(projected.contains("getOwnPropertyDescriptor"));
+        assert!(projected.contains("wrong result type"));
+        assert!(
+            render_list_length(
+                "index.js",
+                "default",
+                &fields,
+                &("count".into(), ApiScalar::Boolean)
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    #[ignore = "requires pinned cached Node Docker image; first-party fixture only"]
+    fn live_owned_projection_selection_and_preflight() {
+        use composer_intelligence::{CapsuleOptions, analyze_repository, create_feature_capsule};
+        struct Select;
+        impl CompositionModel for Select {
+            fn complete(&self, _: &str, input: &serde_json::Value) -> Result<String, String> {
+                assert!(!input.to_string().contains("expected_output"));
+                let choices = input["input"]["candidates"].as_array().unwrap();
+                let projected = choices
+                    .iter()
+                    .find(|c| c["output_projection"]["operation"] == "list_length")
+                    .expect("missing typed projection candidate");
+                assert_eq!(projected["symbol"], "default");
+                assert_eq!(projected["output_projection"]["max_items"], 4096);
+                assert!(
+                    choices
+                        .iter()
+                        .any(|c| c["symbol"] == "default" && c.get("output_projection").is_none())
+                );
+                Ok(json!({"candidate_id":projected["candidate_id"]}).to_string())
+            }
+        }
+        let image = std::env::var("COMPOSER_NODE_IMAGE_ID").unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "composer-owned-projection-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let source = root.join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(
+            source.join("index.js"),
+            r#"module.exports = function split(text) {
+            const items = [];
+            if(text !== "") for(const item of text.split("|")) items.push(item);
+            return items;
+        };"#,
+        )
+        .unwrap();
+        fs::write(
+            source.join("LICENSE"),
+            "Locally authored fixture; no external source.
+",
+        )
+        .unwrap();
+        let analysis = analyze_repository(&source).unwrap();
+        let seeds = analysis
+            .symbols
+            .iter()
+            .filter(|s| s.file_path == Path::new("index.js"))
+            .map(|s| s.id.clone())
+            .collect::<Vec<_>>();
+        assert!(!seeds.is_empty());
+        let capsule = root.join("capsule");
+        create_feature_capsule(
+            &analysis,
+            &CapsuleOptions {
+                capability_id: "owned-projection".into(),
+                description: "owned delimiter fixture".into(),
+                seed_symbol_ids: seeds,
+                output_dir: capsule.clone(),
+            },
+        )
+        .unwrap();
+        let before = verify_capsule(&capsule)
+            .unwrap()
+            .verification
+            .manifest_sha256;
+        let interface: ReviewedProcessInterface = serde_json::from_value(json!({
+            "description":"Count pipe separated items in text",
+            "input":[{"name":"text","kind":"text","description":"input"}],
+            "output":[{"name":"count","kind":"integer","description":"result"}]
+        }))
+        .unwrap();
+        let cases = vec![
+            PolyglotContractCase {
+                input: json!({"text":""}),
+                expected_output: json!({"count":0}),
+            },
+            PolyglotContractCase {
+                input: json!({"text":"a"}),
+                expected_output: json!({"count":1}),
+            },
+            PolyglotContractCase {
+                input: json!({"text":"a|b|c"}),
+                expected_output: json!({"count":3}),
+            },
+        ];
+        let derived = root.join("derived");
+        let component = prepare_library_process(
+            &Select,
+            LibraryProcessRequest {
+                original: &capsule,
+                derived: &derived,
+                entry: Path::new("index.js"),
+                language: SourceLanguage::JavaScript,
+                symbols: &["default".into()],
+                interface: &interface,
+                runtime_image_id: &image,
+                cases: &cases,
+                preflight_cases: Some(&cases),
+            },
+        )
+        .unwrap();
+        let bridge = fs::read_to_string(
+            component
+                .capsule_root
+                .join("source/composer_library_process.cjs"),
+        )
+        .unwrap();
+        assert!(bridge.contains("wrong collection shape"));
+        assert_eq!(
+            before,
+            verify_capsule(&capsule)
+                .unwrap()
+                .verification
+                .manifest_sha256
+        );
+        verify_capsule(&component.capsule_root).unwrap();
+        let mut wrong = component.clone();
+        wrong.contract_cases[0].expected_output = json!({"count":7});
+        assert!(matches!(
+            composer_integration::preflight_verified_process_component(
+                &wrong,
+                &root.join("negative")
+            ),
+            Err(composer_integration::PolyglotError::OutputMismatch { .. })
+        ));
+        println!(
+            "OWNED_PROJECTION_SELECTION_PASS: 3 Docker preflight cases; wrong independent oracle rejected; parent unchanged"
+        );
+    }
+    #[test]
+    #[ignore = "requires local Node; only first-party generated fixtures"]
+    fn live_owned_list_length_bridge() {
+        use std::{
+            io::Write,
+            process::{Command, Stdio},
+        };
+        let root = std::env::temp_dir().join(format!(
+            "composer-list-projection-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        fs::write(root.join("index.js"),r#"module.exports = function split(s) {
+            if(s==="wrong") return "abc";
+            if(s==="mixed") return ["a",1];
+            if(s==="sparse") return new Array(2);
+            if(s==="getter") return Object.defineProperty(["a"],"0",{get(){throw Error("getter invoked")}});
+            if(s==="large") return Array(4097).fill("");
+            if(s==="payload") return ["x".repeat(1048576)];
+            if(s==="surrogate") return ["\uD800"];
+            return s==="" ? [] : s.split("|");
+        };"#).unwrap();
+        let fields = vec![("text".into(), ApiScalar::Text)];
+        let output = ("count".into(), ApiScalar::Integer);
+        fs::write(
+            root.join("bridge.cjs"),
+            render_list_length("index.js", "default", &fields, &output).unwrap(),
+        )
+        .unwrap();
+        let run = |value: &str| {
+            let mut child = Command::new("node")
+                .arg(root.join("bridge.cjs"))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(json!({"text":value}).to_string().as_bytes())
+                .unwrap();
+            child.wait_with_output().unwrap()
+        };
+        for (input, count) in [
+            ("", 0),
+            ("a", 1),
+            ("e\u{301}|\u{1f469}\u{200d}\u{1f4bb}", 2),
+            ("a|b|c", 3),
+        ] {
+            let result = run(input);
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap(),
+                json!({"count":count})
+            );
+        }
+        for input in [
+            "wrong",
+            "mixed",
+            "sparse",
+            "getter",
+            "large",
+            "payload",
+            "surrogate",
+        ] {
+            let result = run(input);
+            assert!(!result.status.success(), "{input}");
+            assert!(result.stdout.is_empty());
+        }
+        println!("4 independent count cases and 7 invalid collection cases passed");
     }
 }

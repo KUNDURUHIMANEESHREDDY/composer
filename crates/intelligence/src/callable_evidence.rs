@@ -258,8 +258,45 @@ pub fn inspect_js_unary_callables(source: &str) -> Vec<JsUnaryCallable> {
         } else {
             Some(body)
         };
+        // A terminal return of a locally declared const array is advisory
+        // shape evidence only. Earlier exits or mutations may change behavior;
+        // runtime projection and independent cases must still validate it.
+        let local_array = if body.kind() == "statement_block" {
+            let mut walk = body.walk();
+            let stmts = body
+                .named_children(&mut walk)
+                .filter(|n| n.kind() != "comment")
+                .collect::<Vec<_>>();
+            stmts
+                .last()
+                .filter(|n| n.kind() == "return_statement")
+                .and_then(|n| n.named_child(0))
+                .filter(|n| n.kind() == "identifier")
+                .and_then(|n| text(n, source))
+                .is_some_and(|returned| {
+                    stmts
+                        .iter()
+                        .filter(|n| {
+                            n.kind() == "lexical_declaration"
+                                && text(**n, source).is_some_and(|s| s.starts_with("const "))
+                        })
+                        .any(|decl| {
+                            let mut cursor = decl.walk();
+                            decl.named_children(&mut cursor).any(|d| {
+                                d.kind() == "variable_declarator"
+                                    && d.child_by_field_name("name").and_then(|n| text(n, source))
+                                        == Some(returned)
+                                    && d.child_by_field_name("value")
+                                        .is_some_and(|n| n.kind() == "array")
+                            })
+                        })
+                })
+        } else {
+            false
+        };
         let output = result
             .and_then(|n| match n.kind() {
+                "array" => Some("array"),
                 "string" => Some("text"),
                 "true" | "false" => Some("boolean"),
                 "unary_expression"
@@ -277,6 +314,7 @@ pub fn inspect_js_unary_callables(source: &str) -> Vec<JsUnaryCallable> {
                 }
                 _ => None,
             })
+            .or(local_array.then_some("array"))
             .map(str::to_owned);
         Some(JsUnaryCallable {
             symbol: symbol.into(),
@@ -591,4 +629,30 @@ mod tests {
         );
         assert!(inspect_js_unary_callables("export function malformed( {").is_empty());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn array_return_shape_is_only_observed_for_exported_unary_callables() {
+    for source in [
+        "module.exports = function split(s) { return [s]; };",
+        "export function split(s) { const items = []; items.push(s); return items; }",
+        "module.exports = s => [s];",
+    ] {
+        assert_eq!(
+            inspect_js_unary_callables(source)[0].output.as_deref(),
+            Some("array")
+        );
+    }
+    for source in [
+        "module.exports = function split(s) { const items = []; return s; };",
+        "module.exports = function split(s) { let items = []; return items; };",
+        "module.exports = function split(s) { return helper(s); };",
+    ] {
+        assert_ne!(
+            inspect_js_unary_callables(source)[0].output.as_deref(),
+            Some("array")
+        );
+    }
+    assert!(inspect_js_unary_callables("function split(s) { return [s]; }").is_empty());
 }
