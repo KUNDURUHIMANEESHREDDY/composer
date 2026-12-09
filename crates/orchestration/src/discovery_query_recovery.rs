@@ -372,6 +372,82 @@ pub(crate) fn literal_operation_query(purpose: &str) -> Option<String> {
     (query.len() <= 64).then_some(query)
 }
 
+// A reviewed transformation can specify its actual operation in a "by"
+// clause. Prefer a bounded verb + subject from that clause over a generic
+// normalization hint. No guessed library names or compatibility claims.
+fn explicit_method_query(purpose: &str) -> Option<String> {
+    let words: Vec<_> = purpose
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .take(32)
+        .map(str::to_ascii_lowercase)
+        .collect();
+    if !matches!(
+        words.first()?.as_str(),
+        "normalize" | "clean" | "standardize" | "simplify" | "transform" | "format" | "sanitize"
+    ) {
+        return None;
+    }
+    let boundary = words.iter().position(|w| w == "by")?;
+    if boundary < 2
+        || words[..boundary].iter().any(|w| {
+            matches!(
+                w.as_str(),
+                "not" | "never" | "without" | "except" | "avoid" | "avoiding"
+            )
+        })
+    {
+        return None;
+    }
+    let action = match words.get(boundary + 1)?.as_str() {
+        "collapsing" => "collapse",
+        "compressing" => "compress",
+        "deduplicating" => "deduplicate",
+        "merging" => "merge",
+        "removing" => "remove",
+        "replacing" => "replace",
+        "trimming" => "trim",
+        "rounding" => "round",
+        "escaping" => "escape",
+        "sorting" => "sort",
+        _ => return None,
+    };
+    let subject = words[boundary + 2..]
+        .iter()
+        .skip_while(|w| matches!(w.as_str(), "a" | "an" | "the" | "all"))
+        .next()?;
+    if !(3..=32).contains(&subject.len())
+        || !subject.bytes().all(|b| b.is_ascii_alphabetic())
+        || matches!(
+            subject.as_str(),
+            "not"
+                | "never"
+                | "without"
+                | "except"
+                | "and"
+                | "or"
+                | "using"
+                | "only"
+                | "each"
+                | "every"
+                | "other"
+                | "some"
+                | "input"
+                | "output"
+                | "value"
+                | "values"
+                | "data"
+                | "text"
+                | "string"
+                | "characters"
+        )
+        || !words[1..boundary].contains(subject)
+    {
+        return None;
+    }
+    Some(format!("{action} {subject}"))
+}
+
 pub(crate) fn recovery_queries(purpose: &str, queries: Vec<String>) -> Vec<String> {
     let mut seen = BTreeSet::new();
     let mut result = Vec::new();
@@ -431,6 +507,9 @@ pub(crate) fn recovery_queries(purpose: &str, queries: Vec<String>) -> Vec<Strin
         append(query);
     }
     if let Some(query) = literal_operation_query(purpose) {
+        append(query);
+    }
+    if let Some(query) = explicit_method_query(purpose) {
         append(query);
     }
     if let Some(query) = queries.first() {
@@ -901,5 +980,76 @@ mod unary_language_tests {
         }
         assert_eq!(counted_subject_query("Count items in a database"), None);
         assert_eq!(counted_subject_query("Reverse UTF-8 bytes in text"), None);
+    }
+}
+
+#[cfg(test)]
+mod explicit_method_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_reviewed_operation_precedes_broad_unicode_hints() {
+        let purpose = "Normalize Unicode whitespace by collapsing whitespace runs and trimming ends without changing other characters";
+        let result = language_bound_recovery_queries(
+            "Normalize Unicode",
+            purpose,
+            "Python",
+            vec![
+                "normalize unicode whitespace".into(),
+                "collapse whitespace runs".into(),
+                "normalize unicode".into(),
+                "other characters".into(),
+            ],
+        );
+        assert_eq!(
+            result.first().map(String::as_str),
+            Some("collapse whitespace"),
+            "{result:?}"
+        );
+        assert!(result.iter().any(|q| q == "normalize unicode whitespace"));
+        assert!(result.len() <= MAX_QUERIES);
+    }
+
+    #[test]
+    fn method_grounding_generalizes_without_package_identities() {
+        for (purpose, expected) in [
+            (
+                "Clean duplicate records by deduplicating records by identifier",
+                "deduplicate records",
+            ),
+            (
+                "Standardize trailing separators by trimming separators",
+                "trim separators",
+            ),
+            (
+                "Format decimal amounts by rounding amounts to two places",
+                "round amounts",
+            ),
+            (
+                "Normalize repeated delimiters by collapsing delimiters",
+                "collapse delimiters",
+            ),
+        ] {
+            let result = recovery_queries(purpose, (0..8).map(|i| format!("hint{i}")).collect());
+            assert_eq!(result[0], expected, "{result:?}");
+            assert!(result.iter().any(|q| q == "hint0"));
+            assert!(result.len() <= MAX_QUERIES);
+        }
+    }
+
+    #[test]
+    fn method_grounding_refuses_negated_or_unrelated_clauses() {
+        for purpose in [
+            "Normalize whitespace without collapsing whitespace",
+            "Normalize whitespace not by collapsing whitespace",
+            "Normalize whitespace by not collapsing whitespace",
+            "Normalize whitespace by replacing unrelated words",
+            "Normalize whitespace by collapsing",
+            "Normalize Unicode by collapsing text",
+            "Count Unicode extended grapheme clusters in a string",
+            "Sort records by descending size",
+        ] {
+            assert_eq!(explicit_method_query(purpose), None, "{purpose}");
+        }
     }
 }
