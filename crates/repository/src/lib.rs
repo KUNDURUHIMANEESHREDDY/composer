@@ -214,8 +214,70 @@ fn validate_checkout_budget(path: &Path) -> Result<(), RepositoryError> {
     Ok(())
 }
 
+// Git can remove a failed clone destination itself. An already absent
+// checkout is clean; every other cleanup failure must stop recovery.
+fn cleanup_failed_checkout(path: &Path) -> Result<(), RepositoryError> {
+    match fs::remove_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+// Git reports transport failures through stderr, not curl's process exit code.
+// Require the explicit RPC/curl diagnostic and a bounded transient code set.
+fn transient_acquisition_error(error: &RepositoryError) -> bool {
+    let detail = match error {
+        RepositoryError::CloneFailed(detail) => detail,
+        RepositoryError::GitMetadataFailed {
+            command: "fetch pinned commit",
+            stderr,
+        } => stderr,
+        _ => return false,
+    };
+    detail.lines().any(|line| {
+        let Some(after) = line.trim_start().strip_prefix("error: RPC failed; curl ") else {
+            return false;
+        };
+        let code = after
+            .split_ascii_whitespace()
+            .next()
+            .and_then(|code| code.parse::<u8>().ok());
+        matches!(code, Some(5 | 6 | 7 | 18 | 28 | 52 | 55 | 56))
+    })
+}
+
+fn recover_pinned_acquisition<T>(
+    pinned: bool,
+    mut attempt: impl FnMut() -> Result<T, RepositoryError>,
+    delay: impl FnOnce(),
+) -> Result<T, RepositoryError> {
+    let result = attempt();
+    if pinned && result.as_ref().is_err_and(transient_acquisition_error) {
+        // The previous attempt has already cleaned up its exclusively owned
+        // checkout. Re-enter with the same URL and pin, never a fallback HEAD.
+        delay();
+        attempt()
+    } else {
+        result
+    }
+}
+
 /// Acquire a public repository, optionally at an exact 40-hex commit.
+/// A pinned acquisition permits one fresh attempt on a transient Git RPC error.
 pub fn acquire_and_inspect_revision(
+    repository_url: &str,
+    workspace_root: &Path,
+    revision: Option<&str>,
+) -> Result<RepositoryInspection, RepositoryError> {
+    recover_pinned_acquisition(
+        revision.is_some(),
+        || acquire_revision_once(repository_url, workspace_root, revision),
+        || std::thread::sleep(std::time::Duration::from_secs(1)),
+    )
+}
+
+fn acquire_revision_once(
     repository_url: &str,
     workspace_root: &Path,
     revision: Option<&str>,
@@ -260,14 +322,14 @@ pub fn acquire_and_inspect_revision(
     let clone_output = match clone_output {
         Ok(output) => output,
         Err(error) => {
-            fs::remove_dir_all(&checkout_path)?;
+            cleanup_failed_checkout(&checkout_path)?;
             return Err(RepositoryError::GitUnavailable(error));
         }
     };
 
     if !clone_output.status.success() {
         let detail = output_detail(&clone_output);
-        let _ = fs::remove_dir_all(&checkout_path);
+        cleanup_failed_checkout(&checkout_path)?;
         return Err(RepositoryError::CloneFailed(detail));
     }
 
@@ -329,7 +391,8 @@ pub fn acquire_and_inspect_revision(
         })
     })();
     if result.is_err() {
-        let _ = fs::remove_dir_all(&checkout_path);
+        // A failed cleanup is not a retryable transport error.
+        cleanup_failed_checkout(&checkout_path)?;
     }
     result
 }
@@ -756,6 +819,103 @@ mod tests {
         );
         assert_eq!(inventory(), before, "failed fetch leaked a workspace");
         println!("FAILED_PINNED_FETCH_CLEANUP_VERIFIED");
+    }
+
+    #[test]
+    fn failed_checkout_cleanup_accepts_absent_and_removes_partial_tree() {
+        let root = std::env::temp_dir().join(format!("composer-cleanup-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let checkout = root.join("partial");
+        cleanup_failed_checkout(&checkout).unwrap();
+        fs::create_dir(&checkout).unwrap();
+        fs::write(checkout.join("partial-pack"), b"fixture").unwrap();
+        cleanup_failed_checkout(&checkout).unwrap();
+        assert!(!checkout.exists());
+        cleanup_failed_checkout(&checkout).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn exact_revision_acquisition_recovers_observed_rpc_timeout_once() {
+        let mut attempts = 0;
+        let mut delays = 0;
+        let result = recover_pinned_acquisition(
+            true,
+            || {
+                attempts += 1;
+                if attempts == 1 {
+                    Err(RepositoryError::CloneFailed(
+                        "Cloning into 'scratch'...\nerror: RPC failed; curl 28 Failed to connect to github.com:443 after 21280 ms: Could not connect to server\nfatal: expected flush after ref listing".into(),
+                    ))
+                } else {
+                    Ok("fresh exact revision")
+                }
+            },
+            || delays += 1,
+        );
+        assert_eq!(result.unwrap(), "fresh exact revision");
+        assert_eq!((attempts, delays), (2, 1));
+    }
+
+    #[test]
+    fn pinned_fetch_transport_recovery_is_bounded() {
+        let mut attempts = 0;
+        let result = recover_pinned_acquisition(
+            true,
+            || {
+                attempts += 1;
+                Err::<(), _>(RepositoryError::GitMetadataFailed {
+                    command: "fetch pinned commit",
+                    stderr: "error: RPC failed; curl 56 Recv failure".into(),
+                })
+            },
+            || {},
+        );
+        assert!(matches!(
+            result,
+            Err(RepositoryError::GitMetadataFailed { .. })
+        ));
+        assert_eq!(attempts, 2);
+    }
+
+    #[test]
+    fn acquisition_recovery_refuses_unpinned_and_permanent_failures() {
+        for (pinned, detail) in [
+            (false, "error: RPC failed; curl 28 Operation timed out"),
+            (true, "error: RPC failed; curl 60 SSL certificate problem"),
+            (true, "error: RPC failed; curl 22 HTTP 401"),
+            (true, "fatal: repository not found"),
+            (true, "checked-out commit does not match requested pin"),
+            (
+                true,
+                "remote: error: RPC failed; curl 28 Operation timed out",
+            ),
+        ] {
+            let mut attempts = 0;
+            let result = recover_pinned_acquisition(
+                pinned,
+                || {
+                    attempts += 1;
+                    Err::<(), _>(RepositoryError::CloneFailed(detail.into()))
+                },
+                || panic!("nonretryable failure"),
+            );
+            assert!(result.is_err());
+            assert_eq!(attempts, 1, "{detail}");
+        }
+        let mut attempts = 0;
+        let result = recover_pinned_acquisition(
+            true,
+            || {
+                attempts += 1;
+                Err::<(), _>(RepositoryError::WorkspaceIo(std::io::Error::other(
+                    "cleanup failed",
+                )))
+            },
+            || panic!("cleanup failure cannot retry"),
+        );
+        assert!(result.is_err());
+        assert_eq!(attempts, 1);
     }
 
     #[test]
