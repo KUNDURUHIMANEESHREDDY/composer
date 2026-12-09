@@ -232,3 +232,9 @@ pub use portable_execution_binding::{
 };
 
 pub use portable_execution_binding::DurablePortableExecutionLedger;
+
+mod portable_scheduler;
+pub use portable_scheduler::{
+    PortableScheduleError, PortableScheduler, PortableStage, PortableStageInput,
+    PortableStageStatus,
+};

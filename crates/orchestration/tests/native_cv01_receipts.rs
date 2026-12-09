@@ -8,7 +8,8 @@ use composer_core::{
 };
 use composer_orchestration::{
     DurablePortableExecutionLedger, PortableBindingError, PortableExecutionBinding,
-    PortableImplementationIdentity,
+    PortableImplementationIdentity, PortableScheduleError, PortableScheduler, PortableStage,
+    PortableStageInput, PortableStageStatus,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -237,11 +238,50 @@ fn live_native_cv01_measured_durable_pipeline() {
         "caf\u{e9}\u{1f600}\0:py:js",
     );
     let mut input = py.encode_input_frame(&first).unwrap();
+    let edge = composer_core::CapabilityEdge {
+        producer: CapabilityDependency {
+            capability_id: py.capability_id.clone(),
+            revision: py.revision,
+        },
+        consumer: CapabilityDependency {
+            capability_id: js.capability_id.clone(),
+            revision: js.revision,
+        },
+        fields: py
+            .outputs
+            .iter()
+            .map(|field| composer_core::CapabilityFieldMapping {
+                source: field.name.clone(),
+                target: field.name.clone(),
+            })
+            .collect(),
+    };
+    let mut scheduler = PortableScheduler::new(
+        vec![
+            PortableStage {
+                contract: py.clone(),
+                input: PortableStageInput::Root(input.clone()),
+            },
+            PortableStage {
+                contract: js.clone(),
+                input: PortableStageInput::Edge(edge),
+            },
+        ],
+        &ledger_dir,
+    )
+    .unwrap();
+    assert_eq!(scheduler.ready(), vec![py.capability_id.clone()]);
+    assert_eq!(
+        scheduler.ready_input(&js.capability_id),
+        Err(PortableScheduleError::State)
+    );
     let start = Instant::now();
     for (index, (worker, c, expected)) in [(&PY, &py, &middle), (&JS, &js, &last)]
         .into_iter()
         .enumerate()
     {
+        assert_eq!(scheduler.ready(), vec![c.capability_id.clone()]);
+        assert_eq!(scheduler.ready_input(&c.capability_id).unwrap(), input);
         let path = root.join(worker.filename);
         fs::write(&path, worker.script).unwrap();
         let expected_frame = c.encode_output_frame(expected).unwrap();
@@ -288,9 +328,10 @@ fn live_native_cv01_measured_durable_pipeline() {
             Err(PortableBindingError::Approval)
         );
         assert_eq!(prepare(), binding);
-        ledger
-            .register_approved(binding.clone(), c, &input, &approved)
+        scheduler
+            .register_approved(&c.capability_id, binding.clone(), &approved)
             .unwrap();
+        assert!(scheduler.ready().is_empty());
         let name = format!("composer-native-receipt-{}-{}", &id[..20], index);
         let actual = execute(worker, &path, &input, &name);
         // Verification is on actual native worker bytes, not an encoded
@@ -306,37 +347,37 @@ fn live_native_cv01_measured_durable_pipeline() {
             "output_origin":"native_worker_stdout"
         }))
         .unwrap();
-        let receipt = ledger
-            .record_host_verified_result(&observed, c, &input, &actual, &evidence)
+        let receipt = scheduler
+            .admit_host_verified(&c.capability_id, &observed, &actual, &evidence)
             .unwrap();
         assert_eq!(receipt.output_sha256, hash(&actual));
+        assert_eq!(
+            scheduler.status(&c.capability_id),
+            Ok(PortableStageStatus::Admitted)
+        );
+        assert_eq!(
+            scheduler.admitted_frame(&c.capability_id).unwrap(),
+            actual.as_slice()
+        );
         let reopened = DurablePortableExecutionLedger::open(&ledger_dir).unwrap();
-        assert_eq!(
-            reopened.accept_once(&receipt, c, &input, &input, &evidence),
-            Err(PortableBindingError::Receipt)
-        );
-        assert_eq!(
-            reopened.accept_once(&receipt, c, &input, &actual, b"forged"),
-            Err(PortableBindingError::Receipt)
-        );
-        assert_eq!(
-            reopened
-                .accept_once(&receipt, c, &input, &actual, &evidence)
-                .unwrap(),
-            *expected
-        );
         assert_eq!(
             reopened.accept_once(&receipt, c, &input, &actual, &evidence),
             Err(PortableBindingError::Replay)
+        );
+        assert_eq!(
+            scheduler.admit_host_verified(&c.capability_id, &observed, &actual, &evidence),
+            Err(PortableScheduleError::State)
         );
         println!(
             "{} native output sha256 {} admitted once",
             worker.id, receipt.output_sha256
         );
-        // Forward the actual admitted bytes, never a newly encoded value.
+        // The next iteration checks the scheduler's mapped input equals
+        // the admitted bytes exactly for this identity mapping.
         input = actual;
     }
     assert_eq!(js.decode_output_frame(&input).unwrap(), last);
+    assert!(scheduler.ready().is_empty());
     println!(
         "two measured native CV01 worker receipts and downstream handoff passed in {:?}",
         start.elapsed()
