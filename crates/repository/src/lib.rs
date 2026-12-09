@@ -448,7 +448,7 @@ pub fn acquire_scoped_bundle(
                 "offline bundle SHA-256 mismatch".into(),
             ));
         }
-        bundle_budget::check_pack_header(&bytes)
+        let declared_objects = bundle_budget::check_pack_header(&bytes)
             .map_err(|message| RepositoryError::CloneFailed(message.into()))?;
         let mut file = fs::OpenOptions::new()
             .write(true)
@@ -482,6 +482,20 @@ pub fn acquire_scoped_bundle(
             ],
             "import offline bundle",
         )?;
+        // Git has already imported the objects. This is a logical-size
+        // admission check before fsck and checkout, not a cap on resources
+        // consumed by the importer or the inventory command itself.
+        let objects = git_output(
+            &checkout,
+            &[
+                "cat-file",
+                "--batch-all-objects",
+                "--batch-check=%(objectname) %(objecttype) %(objectsize)",
+            ],
+            "inventory offline objects",
+        )?;
+        bundle_budget::check_object_inventory(&objects, declared_objects)
+            .map_err(|message| RepositoryError::CloneFailed(message.into()))?;
         let commit = git_output(
             &checkout,
             &["rev-parse", "--verify", &format!("{revision}^{{commit}}")],
@@ -1169,6 +1183,42 @@ mod tests {
         assert!(acquire_scoped_bundle(url, &pin, &tree, &digest, &corrupt).is_err());
         assert!(acquire_scoped_bundle(url, &pin, &tree, &corrupt_digest, &corrupt).is_err());
         assert!(acquire_scoped_bundle(url, &pin, &tree, &digest, &fixture).is_err());
+        // A real, authored large blob must be refused even when all Git and
+        // bundle identities are valid. No application source is executed.
+        let large = fs::File::create(fixture.join("large.bin")).unwrap();
+        large.set_len(bundle_budget::MAX_OBJECT_BYTES + 1).unwrap();
+        drop(large);
+        git_output(&fixture, &["add", "--", "large.bin"], "add large fixture").unwrap();
+        git_output(
+            &fixture,
+            &[
+                "-c",
+                "user.name=Composer Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "-qm",
+                "owned large fixture",
+            ],
+            "commit large fixture",
+        )
+        .unwrap();
+        let large_pin = git_output(&fixture, &["rev-parse", "HEAD"], "large pin").unwrap();
+        let large_tree = git_output(&fixture, &["rev-parse", "HEAD^{tree}"], "large tree").unwrap();
+        let large_bundle = base.join("large.bundle");
+        git_output(
+            &fixture,
+            &["bundle", "create", large_bundle.to_str().unwrap(), "HEAD"],
+            "large bundle",
+        )
+        .unwrap();
+        let large_digest = format!("{:x}", Sha256::digest(fs::read(&large_bundle).unwrap()));
+        let failure =
+            acquire_scoped_bundle(url, &large_pin, &large_tree, &large_digest, &large_bundle)
+                .err()
+                .expect("oversized logical object must fail before checkout");
+        assert!(matches!(failure, RepositoryError::CloneFailed(ref detail)
+            if detail == "offline Git object exceeds logical size budget"));
         fs::remove_dir_all(base).unwrap();
     }
 

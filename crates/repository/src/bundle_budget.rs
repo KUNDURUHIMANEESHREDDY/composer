@@ -30,6 +30,57 @@ pub(crate) fn check_pack_header(bytes: &[u8]) -> Result<u32, &'static str> {
     Ok(objects)
 }
 
+// Conservative admission policy for the logical sizes reported by Git.
+// These bounds do not constrain pack expansion during the earlier import.
+pub(crate) const MAX_OBJECT_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_LOGICAL_BYTES: u64 = 512 * 1024 * 1024;
+
+pub(crate) fn check_object_inventory(
+    inventory: &str,
+    declared_objects: u32,
+) -> Result<(), &'static str> {
+    if !(1..=MAX_PACK_OBJECTS).contains(&declared_objects) {
+        return Err("invalid declared offline object count");
+    }
+    let mut count = 0_u32;
+    let mut total = 0_u64;
+    for line in inventory.lines() {
+        count += 1;
+        if count > declared_objects {
+            return Err("offline object inventory exceeds declared count");
+        }
+        let mut fields = line.split_ascii_whitespace();
+        let oid = fields.next().ok_or("invalid offline object inventory")?;
+        let kind = fields.next().ok_or("invalid offline object inventory")?;
+        let size = fields.next().ok_or("invalid offline object inventory")?;
+        if fields.next().is_some()
+            || oid.len() != 40
+            || !oid
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || !matches!(kind, "blob" | "tree" | "commit" | "tag")
+            || size.is_empty()
+            || !size.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err("invalid offline object inventory");
+        }
+        let size: u64 = size.parse().map_err(|_| "invalid offline object size")?;
+        if size > MAX_OBJECT_BYTES {
+            return Err("offline Git object exceeds logical size budget");
+        }
+        total = total
+            .checked_add(size)
+            .ok_or("offline Git logical size overflow")?;
+        if total > MAX_LOGICAL_BYTES {
+            return Err("offline Git objects exceed aggregate logical size budget");
+        }
+    }
+    if count == 0 {
+        return Err("empty offline object inventory");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -65,6 +116,31 @@ mod tests {
         let offset = bad.windows(2).position(|p| p == b"\n\n").unwrap() + 2;
         bad[offset] = b'X';
         assert!(check_pack_header(&bad).is_err());
+    }
+
+    #[test]
+    fn validates_logical_object_budget_and_inventory_shape() {
+        let oid = "a".repeat(40);
+        let row = |size| format!("{oid} blob {size}");
+        assert!(check_object_inventory(&row(MAX_OBJECT_BYTES), 1).is_ok());
+        assert!(check_object_inventory(&row(MAX_OBJECT_BYTES + 1), 1).is_err());
+        let at_limit = (0..16)
+            .map(|_| row(MAX_OBJECT_BYTES))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(check_object_inventory(&at_limit, 16).is_ok());
+        assert!(check_object_inventory(&format!("{at_limit}\n{}", row(1)), 17).is_err());
+        assert!(check_object_inventory(&at_limit, 15).is_err());
+        for bad in [
+            "",
+            "missing",
+            "a blob 0",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa blob +1",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa other 1",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa blob 18446744073709551616",
+        ] {
+            assert!(check_object_inventory(bad, 1).is_err(), "{bad}");
+        }
     }
 
     #[test]
