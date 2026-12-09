@@ -149,6 +149,79 @@ pub(crate) fn bounded_command_with_timeout(
     result
 }
 
+// A shared retry allowance prevents one slow registry from multiplying the
+// existing per-discovery request bounds. Only online Cargo discovery uses it.
+const REGISTRY_RETRY_LIMIT: usize = 2;
+const REGISTRY_RETRY_BACKOFF: Duration = Duration::from_millis(250);
+
+fn transient_registry_error(error: &VerifiedRustError) -> bool {
+    let VerifiedRustError::Dependency(message) = error else {
+        return false;
+    };
+    let message = message.to_ascii_lowercase();
+    // These must never become retries or a route around security/configuration.
+    if [
+        "offline",
+        "certificate",
+        "ssl",
+        "tls",
+        "authentication",
+        "unauthorized",
+        "forbidden",
+        "permission denied",
+        "invalid registry",
+        "executable unavailable",
+    ]
+    .iter()
+    .any(|marker| message.contains(marker))
+    {
+        return false;
+    }
+    message.ends_with(": external metadata command timed out")
+        || (message.contains(": metadata request failed:")
+            && [
+                "[28] timeout",
+                "[7] could not connect",
+                "[6] could not resolve host",
+                "[56] failure when receiving data",
+                "[55] failed sending data",
+            ]
+            .iter()
+            .any(|marker| message.contains(marker)))
+}
+
+fn retry_registry_metadata(
+    command: &mut Command,
+    operation: &str,
+    remaining: &mut usize,
+    timeout: Duration,
+    backoff: Duration,
+) -> Result<String, VerifiedRustError> {
+    loop {
+        match bounded_command_with_timeout(command, operation, timeout) {
+            Err(error) if *remaining > 0 && transient_registry_error(&error) => {
+                *remaining -= 1;
+                thread::sleep(backoff);
+            }
+            result => return result,
+        }
+    }
+}
+
+fn online_registry_metadata(
+    command: &mut Command,
+    operation: &str,
+    remaining: &mut usize,
+) -> Result<String, VerifiedRustError> {
+    retry_registry_metadata(
+        command,
+        operation,
+        remaining,
+        COMMAND_TIMEOUT,
+        REGISTRY_RETRY_BACKOFF,
+    )
+}
+
 fn parse_search_packages(response: &str) -> Vec<String> {
     let mut found = BTreeSet::new();
     let mut result = Vec::new();
@@ -563,7 +636,12 @@ pub fn discover_external_rust(
         .args(["search", options.query.trim(), "--limit"])
         .arg(MAX_SEARCH_RESULTS.to_string())
         .args(["--registry", "crates-io", "--color", "never"]);
-    let hits = parse_search_packages(&bounded_command(&mut search, "cargo search")?);
+    let mut retry_budget = REGISTRY_RETRY_LIMIT;
+    let hits = parse_search_packages(&online_registry_metadata(
+        &mut search,
+        "cargo search",
+        &mut retry_budget,
+    )?);
     let mut candidates = Vec::new();
     let mut inspected = 0usize;
     let mut rejected = 0usize;
@@ -587,7 +665,7 @@ pub fn discover_external_rust(
             "--color",
             "never",
         ]);
-        let details = match bounded_command(&mut info, "cargo info") {
+        let details = match online_registry_metadata(&mut info, "cargo info", &mut retry_budget) {
             Ok(details) => details,
             Err(_) => {
                 rejected += 1;
@@ -747,6 +825,120 @@ mod tests {
         assert!(output.contains(&"x".repeat(64 * 1024)));
         let err = bounded_command(&mut fixture(MAX_METADATA_BYTES + 1), "fixture").unwrap_err();
         assert!(matches!(err, VerifiedRustError::Unsafe(_)));
+    }
+
+    #[test]
+    fn registry_retry_classification_is_narrow() {
+        for failure in [
+            "cargo search: metadata request failed: error: failed to retrieve search results\nCaused by:\n  [28] Timeout was reached (Operation too slow. Less than 10 bytes/sec transferred the last 30 seconds)",
+            "cargo info: external metadata command timed out",
+            "cargo search: metadata request failed: [6] Could not resolve host",
+        ] {
+            assert!(transient_registry_error(&VerifiedRustError::Dependency(
+                failure.into()
+            )));
+        }
+        for failure in [
+            "cargo search: metadata request failed: --offline prevents HTTP requests",
+            "cargo search: metadata request failed: certificate error [28] Timeout",
+            "cargo search: metadata request failed: unauthorized [28] Timeout",
+            "cargo info: executable unavailable",
+            "cargo info: metadata request failed: package not found",
+        ] {
+            assert!(!transient_registry_error(&VerifiedRustError::Dependency(
+                failure.into()
+            )));
+        }
+        assert!(!transient_registry_error(&VerifiedRustError::Unsafe(
+            "cargo search: metadata request failed: [28] Timeout".into()
+        )));
+    }
+
+    #[test]
+    fn registry_retry_child_fixture() {
+        let Ok(path) = std::env::var("COMPOSER_REGISTRY_RETRY_FIXTURE") else {
+            return;
+        };
+        let count = fs::read_to_string(&path)
+            .ok()
+            .and_then(|x| x.parse::<usize>().ok())
+            .unwrap_or(0);
+        fs::write(path, (count + 1).to_string()).unwrap();
+        match std::env::var("COMPOSER_REGISTRY_RETRY_MODE")
+            .unwrap()
+            .as_str()
+        {
+            "recover" if count == 0 => {
+                eprintln!("[28] Timeout was reached (Operation too slow)");
+                std::process::exit(101);
+            }
+            "recover" => println!("owned-example = \"1.0.0\" # local fixture"),
+            "timeout" => {
+                eprintln!("[28] Timeout was reached (Operation too slow)");
+                std::process::exit(101);
+            }
+            "offline" => {
+                eprintln!("--offline prevents HTTP requests");
+                std::process::exit(101);
+            }
+            _ => panic!("unknown test fixture mode"),
+        }
+    }
+
+    #[test]
+    fn registry_metadata_retry_recovers_and_exhausts_shared_budget() {
+        let dir =
+            std::env::temp_dir().join(format!("composer-registry-retry-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let fixture = |mode: &str, name: &str| {
+            let mut cmd = Command::new(std::env::current_exe().unwrap());
+            cmd.args([
+                "--exact",
+                "external_discovery::tests::registry_retry_child_fixture",
+                "--nocapture",
+            ])
+            .env("COMPOSER_REGISTRY_RETRY_FIXTURE", dir.join(name))
+            .env("COMPOSER_REGISTRY_RETRY_MODE", mode);
+            cmd
+        };
+        let mut budget = REGISTRY_RETRY_LIMIT;
+        let timeout = Duration::from_secs(5);
+        let backoff = Duration::ZERO;
+        let output = retry_registry_metadata(
+            &mut fixture("recover", "recover"),
+            "cargo search",
+            &mut budget,
+            timeout,
+            backoff,
+        )
+        .unwrap();
+        assert_eq!(parse_search_packages(&output), ["owned-example"]);
+        assert_eq!(fs::read_to_string(dir.join("recover")).unwrap(), "2");
+        assert_eq!(budget, 1);
+        let error = retry_registry_metadata(
+            &mut fixture("timeout", "exhaust"),
+            "cargo info",
+            &mut budget,
+            timeout,
+            backoff,
+        )
+        .unwrap_err();
+        assert!(transient_registry_error(&error));
+        assert_eq!(fs::read_to_string(dir.join("exhaust")).unwrap(), "2");
+        assert_eq!(budget, 0);
+        let mut fresh = REGISTRY_RETRY_LIMIT;
+        let error = retry_registry_metadata(
+            &mut fixture("offline", "offline"),
+            "cargo search",
+            &mut fresh,
+            timeout,
+            backoff,
+        )
+        .unwrap_err();
+        assert!(!transient_registry_error(&error));
+        assert_eq!(fs::read_to_string(dir.join("offline")).unwrap(), "1");
+        assert_eq!(fresh, REGISTRY_RETRY_LIMIT);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
