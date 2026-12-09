@@ -4,6 +4,7 @@ mod architecture;
 mod capability_contract;
 mod capability_edges;
 mod capability_fanin;
+mod capability_projection;
 mod capability_values;
 mod capability_wire;
 mod specification;
@@ -34,3 +35,7 @@ pub use capability_edges::{CapabilityEdge, CapabilityEdgeError, CapabilityFieldM
 pub use capability_wire::{CapabilityWireError, MAX_CAPABILITY_FRAME_BYTES};
 
 pub use capability_fanin::{CapabilityFanIn, CapabilityFanInError, CapabilityProducerMapping};
+
+pub use capability_projection::{
+    CapabilityOutputProjection, CapabilityProjectionError, OutputTransform,
+};

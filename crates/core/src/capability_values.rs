@@ -4,7 +4,7 @@ use crate::{CapabilityContract, CapabilityContractError, ContractField, Contract
 use std::collections::BTreeMap;
 use thiserror::Error;
 
-const MAX_VALUE_NODES: usize = 16_384;
+pub(crate) const MAX_VALUE_NODES: usize = 16_384;
 const MAX_PAYLOAD_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq)]
