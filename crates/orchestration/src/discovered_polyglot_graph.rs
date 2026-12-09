@@ -1199,16 +1199,21 @@ fn discover(
             rank_review_candidates(purpose, &mut pool);
             if advisory_unary {
                 pool.sort_by_key(|c| {
-                    std::cmp::Reverse(callable_evidence.get(&candidate_identity(c)).map_or(
-                        (0, 0),
-                        |rows| {
-                            discovery_relevance::callable_review_priority(rows.iter().map(|r| {
+                    std::cmp::Reverse(discovery_relevance::candidate_review_priority(
+                        discovery_relevance::match_score(
+                            purpose,
+                            (&c.repository, &c.entrypoint, &c.description),
+                        ),
+                        callable_evidence
+                            .get(&candidate_identity(c))
+                            .into_iter()
+                            .flatten()
+                            .map(|r| {
                                 (
                                     r["type_evidence"].as_str().unwrap_or(""),
                                     r["callable_name_match_score"].as_u64().unwrap_or(0),
                                 )
-                            }))
-                        },
+                            }),
                     ))
                 });
             } else {
@@ -1258,7 +1263,7 @@ fn discover(
         gap_evidence.push(gap);
         diagnostics.push(
             json!({"capability_gap":gap_diagnostic(gap),"slot":i,"metadata_budget_ms":metadata_ms,"metadata_elapsed_ms":metadata_start.elapsed().as_millis(),"metadata_budget_exhausted":exhausted,"inferred_purpose":purpose,"reviewed_description":slot.interface.description,"contract_search_context":contract_search_purpose(&slot.interface,purpose),"attempted_queries":attempted_queries,"approved_candidates":approved_count,"queries_attempted":query_count,"search_failures":errors,"registry_recovery_attempts":registry_recovery_attempts,"registry_recovered_candidates":registry_recovered_candidates,
-            "pypi_rejections":pypi_counts,"github_rejections":github_counts,"npm_rejections":npm_counts,"npm_release_tag_review_hints":tag_hints,"semantic_rejections":0,"ranking_method":if advisory_unary {"ast_unary_type_evidence_then_metadata_overlap"} else if r.approved_sources.is_empty() {"advisory_multi_argument_declaration_then_metadata_overlap"} else {"bounded_metadata_term_overlap"},"ranking_evidence":relevance_evidence,
+            "pypi_rejections":pypi_counts,"github_rejections":github_counts,"npm_rejections":npm_counts,"npm_release_tag_review_hints":tag_hints,"semantic_rejections":0,"ranking_method":if advisory_unary {"ast_unary_type_tiers_then_name_or_metadata_evidence"} else if r.approved_sources.is_empty() {"advisory_multi_argument_declaration_then_metadata_overlap"} else {"bounded_metadata_term_overlap"},"ranking_evidence":relevance_evidence,
             "graph_protocol_rejections":protocol_rejected,"protocol_inspection_cache_hits":cache.hits()-initial_hits,"eligible_candidates":pool.len(),"distinct_repositories":pool.iter().filter_map(|c| normalize_repo(&c.repository).ok()).collect::<BTreeSet<_>>().len()}),
         );
         if pool.is_empty() && !advisory {

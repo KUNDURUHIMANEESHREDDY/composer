@@ -168,9 +168,71 @@ pub(crate) fn callable_review_priority<'a>(
     .unwrap_or_default()
 }
 
+// Candidate ordering must not let a weak name-only match erase stronger
+// repository metadata when neither callable has a known scalar signature.
+// Both scores use the same purpose terms. The max avoids double counting
+// overlapping evidence. Declared type compatibility remains authoritative.
+// This is advisory ordering only: no admission or behavioral evidence.
+pub(crate) fn candidate_review_priority<'a>(
+    metadata_score: usize,
+    rows: impl Iterator<Item = (&'a str, u64)>,
+) -> (u8, u64, u64) {
+    let (tier, name_score) = callable_review_priority(rows);
+    let metadata = metadata_score as u64;
+    if tier == 1 {
+        (tier, metadata.max(name_score), name_score.min(metadata))
+    } else {
+        (tier, name_score, metadata)
+    }
+}
+
 #[cfg(test)]
 mod review_priority_tests {
     use super::*;
+    #[test]
+    fn retained_bom_candidates_prefer_stronger_metadata_when_types_are_unknown() {
+        let purpose = "Remove one leading Unicode byte-order mark";
+        let stream = match_score(
+            purpose,
+            (
+                "https://github.com/gulpjs/remove-bom-stream.git",
+                "index.js",
+                "npm remove-bom-stream@2.0.0: Remove a UTF8 BOM at the start of the stream.",
+            ),
+        );
+        let scalar = match_score(
+            purpose,
+            (
+                "https://github.com/sindresorhus/strip-bom.git",
+                "index.js",
+                "npm strip-bom@5.0.0: Strip UTF-8 byte order mark (BOM) from a string",
+            ),
+        );
+        let stream_name = match_score(purpose, ("", "removeBomStream", "")) as u64;
+        let scalar_name = match_score(purpose, ("", "stripBom", "")) as u64;
+        // Reproduce the observed misordering of the old heuristic.
+        assert!(
+            callable_review_priority([("unknown_type", stream_name)].into_iter())
+                > callable_review_priority([("unknown_type", scalar_name)].into_iter())
+        );
+        assert!(
+            candidate_review_priority(scalar, [("unknown_type", scalar_name)].into_iter())
+                > candidate_review_priority(stream, [("unknown_type", stream_name)].into_iter())
+        );
+    }
+
+    #[test]
+    fn candidate_review_keeps_type_tiers_and_name_evidence() {
+        let priority = |meta, ty, score| candidate_review_priority(meta, [(ty, score)].into_iter());
+        assert!(priority(1, "unknown_type", 100) > priority(10, "unknown_type", 3));
+        assert!(priority(0, "declared_compatible", 0) > priority(1000, "unknown_type", 1000));
+        assert!(priority(1000, "contradictory_type", 1000) < priority(0, "unknown_type", 0));
+        assert!(priority(30, "unknown_type", 20) > priority(30, "unknown_type", 5));
+        assert!(
+            candidate_review_priority(999, std::iter::empty()) < priority(0, "unknown_type", 0)
+        );
+    }
+
     #[test]
     fn stronger_callable_names_break_unknown_type_ties_without_overruling_known_types() {
         let generic = callable_review_priority([("unknown_type", 3)].into_iter());
