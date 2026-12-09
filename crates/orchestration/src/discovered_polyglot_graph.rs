@@ -1667,6 +1667,42 @@ fn materialization_seeds(
             return Ok((seeds, names));
         }
     }
+    // The cap applies to callable roots, not internal implementation helpers.
+    // A direct syntactic default binding identifies a unique declaration even
+    // in a large module. Preserve the complete source file and normal boundary
+    // analysis; this is not an assertion of arity, safety or behavior.
+    if language == SourceLanguage::JavaScript
+        && let Some(name) = composer_intelligence::inspect_js_esm_default_binding(source)
+            .or_else(|| composer_intelligence::inspect_js_commonjs_default_binding(source))
+    {
+        let matches = analysis
+            .symbols
+            .iter()
+            .filter(|s| {
+                s.file_path == entry
+                    && s.parent_symbol_id.is_none()
+                    && s.kind == SymbolKind::Function
+                    && s.name == name
+            })
+            .collect::<Vec<_>>();
+        if matches.len() != 1 {
+            return Err("default export does not resolve to a unique top-level function".into());
+        }
+        // Preserve existing small-module behavior (including named exports).
+        // The export-root recovery only applies when the existing cap fails.
+        let total = analysis
+            .symbols
+            .iter()
+            .filter(|s| {
+                s.file_path == entry
+                    && s.parent_symbol_id.is_none()
+                    && matches!(s.kind, SymbolKind::Function | SymbolKind::Class)
+            })
+            .count();
+        if total > 8 {
+            return Ok((vec![matches[0].id.clone()], vec![name]));
+        }
+    }
     let seeds = analysis
         .symbols
         .iter()
@@ -3792,6 +3828,205 @@ mod tests {
                 .manifest
                 .included_source_files
                 .contains(&PathBuf::from("index.js"))
+        );
+    }
+
+    #[test]
+    fn large_js_module_seeds_direct_export_without_counting_private_helpers() {
+        let root = std::env::temp_dir().join(format!(
+            "composer-large-js-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let _cleanup = Scratch(root.clone());
+        let checkout = root.join("source");
+        fs::create_dir(&checkout).unwrap();
+        let mut body = (0..12)
+            .map(|i| format!("function helper{i}(x) {{ return x; }}\n"))
+            .collect::<String>();
+        body.push_str("function publicTransform(value) { return helper11(value); }\n");
+        let interface: ReviewedProcessInterface = serde_json::from_value(json!({
+            "description":"Transform text","input":[{"name":"text","kind":"text","description":"source"}],
+            "output":[{"name":"result","kind":"text","description":"result"}]
+        })).unwrap();
+        let entry = Path::new("index.js");
+        for (label, suffix) in [
+            (
+                "valid",
+                "module.exports = publicTransform;\nmodule.exports.default = publicTransform;",
+            ),
+            (
+                "ambiguous",
+                "module.exports = publicTransform;\nmodule.exports = helper1;",
+            ),
+            ("nested", "if (false) { module.exports = publicTransform; }"),
+        ] {
+            let source = format!("{body}{suffix}\n");
+            fs::write(checkout.join(entry), &source).unwrap();
+            let graph = analyze_repository(&checkout).unwrap();
+            let result = materialization_seeds(
+                &graph,
+                entry,
+                SourceLanguage::JavaScript,
+                &interface,
+                &source,
+            );
+            if label != "valid" {
+                assert!(result.is_err(), "{label}");
+                continue;
+            }
+            let (seeds, shortlist) = result.unwrap();
+            assert_eq!(shortlist, ["publicTransform"]);
+            assert_eq!(seeds.len(), 1);
+            assert_eq!(
+                graph
+                    .symbols
+                    .iter()
+                    .find(|s| s.id == seeds[0])
+                    .unwrap()
+                    .name,
+                "publicTransform"
+            );
+            let capsule = root.join("capsule");
+            create_feature_capsule(
+                &graph,
+                &CapsuleOptions {
+                    capability_id: "large-js-export".into(),
+                    description: interface.description.clone(),
+                    seed_symbol_ids: seeds,
+                    output_dir: capsule.clone(),
+                },
+            )
+            .unwrap();
+            let verified = verify_capsule(&capsule).unwrap();
+            let file = verified
+                .manifest
+                .files
+                .iter()
+                .find(|f| f.file_kind == "source" && f.source_path.as_deref() == Some(entry))
+                .unwrap();
+            assert_eq!(
+                fs::read(verified.root.join(&file.capsule_path)).unwrap(),
+                source.as_bytes()
+            );
+            assert_eq!(
+                composer_intelligence::inspect_js_commonjs_default_binding(&source).as_deref(),
+                Some("publicTransform")
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires exact previously reviewed offline bundle; static inspection only"]
+    fn reviewed_large_js_bundle_materializes_export_without_execution() {
+        use sha2::{Digest, Sha256};
+        let bundle = PathBuf::from(
+            std::env::var_os("COMPOSER_REVIEWED_JS_BUNDLE").expect("reviewed bundle path"),
+        );
+        let evidence: Value = serde_json::from_str(include_str!("../../../docs/validation/identifier-utf8-dependency-and-fixture-preflight-20261209.json")).unwrap();
+        let candidate = &evidence["candidates"][1];
+        let repo_url = candidate["repository"].as_str().unwrap();
+        let pin = candidate["commit"].as_str().unwrap();
+        let tree = candidate["tree"].as_str().unwrap();
+        let digest = "23552aa771ca0f0b09fa4336a4c55ff713c0dd35d204e610878c8619c8c2d77d";
+        let repo = acquire_scoped_bundle(repo_url, pin, tree, digest, &bundle).unwrap();
+        assert!(!repo.inventory_truncated);
+        let entry = Path::new(candidate["entrypoint"].as_str().unwrap());
+        let source = fs::read_to_string(repo.checkout_path.join(entry)).unwrap();
+        let graph = analyze_repository(&repo.checkout_path).unwrap();
+        let total = graph
+            .symbols
+            .iter()
+            .filter(|s| {
+                s.file_path == entry
+                    && s.parent_symbol_id.is_none()
+                    && matches!(s.kind, SymbolKind::Function | SymbolKind::Class)
+            })
+            .count();
+        assert!(total > 8, "original cap must be reproduced");
+        let interface: ReviewedProcessInterface = serde_json::from_value(json!({
+            "description":"Count UTF-8 bytes in a string",
+            "input":[{"name":"text","kind":"text","description":"source text"}],
+            "output":[{"name":"bytes","kind":"integer","description":"byte count"}]
+        }))
+        .unwrap();
+        let (seeds, shortlist) = materialization_seeds(
+            &graph,
+            entry,
+            SourceLanguage::JavaScript,
+            &interface,
+            &source,
+        )
+        .unwrap();
+        assert_eq!(seeds.len(), 1);
+        assert_eq!(shortlist, ["sizeof"]);
+        assert_eq!(
+            composer_intelligence::inspect_js_commonjs_default_binding(&source).as_deref(),
+            Some("sizeof")
+        );
+        let root = std::env::temp_dir().join(format!(
+            "composer-reviewed-js-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let _cleanup = Scratch(root.clone());
+        let capsule = root.join("capsule");
+        create_feature_capsule(
+            &graph,
+            &CapsuleOptions {
+                capability_id: "reviewed-js-static".into(),
+                description: interface.description,
+                seed_symbol_ids: seeds,
+                output_dir: capsule.clone(),
+            },
+        )
+        .unwrap();
+        let verified = verify_capsule(&capsule).unwrap();
+        let m = &verified.manifest;
+        assert_eq!(m.source_commit_sha.as_deref(), Some(pin));
+        assert_eq!(m.source_tree_sha.as_deref(), Some(tree));
+        assert_eq!(m.source_repository_url.as_deref(), Some(repo_url));
+        assert!(!m.license_evidence_files.is_empty());
+        for f in &m.files {
+            let rel = f
+                .source_path
+                .as_ref()
+                .expect("source provenance")
+                .to_string_lossy()
+                .replace('\\', "/");
+            let observed = format!(
+                "{:x}",
+                Sha256::digest(fs::read(verified.root.join(&f.capsule_path)).unwrap())
+            );
+            assert_eq!(
+                candidate["files_sha256"][&rel].as_str(),
+                Some(observed.as_str()),
+                "reviewed file {rel}"
+            );
+        }
+        let manifest_digest = verified.verification.manifest_sha256.clone();
+        let source_count = m.included_source_files.len();
+        let file_count = m.files.len();
+        let scratch = repo.checkout_path.parent().unwrap().to_path_buf();
+        repo.close().unwrap();
+        assert!(!scratch.exists());
+        assert_eq!(
+            verify_capsule(&capsule)
+                .unwrap()
+                .verification
+                .manifest_sha256,
+            manifest_digest
+        );
+        println!(
+            "STATIC_JS_EXPORT top_level={total} seeds=1 binding=sizeof runtime_export=default source_files={source_count} verified_files={file_count} manifest_sha256={manifest_digest} upstream_execution=false"
         );
     }
 
