@@ -177,3 +177,28 @@ mandatory. Discovery-bound dispatch of generated entrypoints still
 requires a separate binding implementation.
 Root-level regular-file LICENCE, LICENCE.* and LICENCE-* evidence is
 now recognized alongside LICENSE; collection does not grant license review.
+
+## Discovery binding for generated callable bridges
+
+An explicitly reviewed dispatch packet may now include an optional
+discovery_binding.derived object containing parent_capsule,
+parent_manifest_sha256, source_entrypoint, interface, and symbol.
+The discovery report must match the original source entrypoint and
+slot interface description, not the generated executable filename.
+The process route's review still binds the derived capsule manifest,
+generated entrypoint, contracts, repository, revision and runtime.
+
+Before invoking any runtime, the dispatcher snapshots the parent,
+regenerates the bounded callable draft in a private temporary directory
+and checks that the derived manifest, executable entrypoint, repository
+and commit exactly match the approved route. The separately supplied
+derived capsule must also pass the existing snapshot and observer
+checks. The original report, parent and derived manifest hashes are
+covered by the exact approved packet digest. Reproduction does not grant
+approval, establish signer identity, independently certify Git provenance,
+or establish behavior. No additional route is tried after execution
+failure. Existing direct process and owned FFI dispatch remain unchanged.
+
+The CLI uses its existing dispatch mode. This is an explicit reviewed
+handoff, not autonomous public discovery, arbitrary signature inference,
+or authenticated approval. Unknown type aliases remain unsupported.

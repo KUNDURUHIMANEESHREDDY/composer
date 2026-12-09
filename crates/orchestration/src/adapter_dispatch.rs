@@ -35,6 +35,17 @@ struct Request {
 struct DiscoveryBinding {
     report_sha256: String,
     slot: usize,
+    #[serde(default)]
+    derived: Option<DerivedBinding>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DerivedBinding {
+    parent_capsule: PathBuf,
+    parent_manifest_sha256: String,
+    source_entrypoint: PathBuf,
+    interface: crate::ReviewedProcessInterface,
+    symbol: String,
 }
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -159,9 +170,14 @@ pub fn dispatch_discovered_adapter(
         .as_ref()
         .ok_or("missing discovery binding")?
         .slot;
+    let derived = req
+        .discovery_binding
+        .as_ref()
+        .and_then(|b| b.derived.as_ref())
+        .is_some();
     let mut result = execute_reviewed(req, approved_sha256)?;
     result["discovery_binding"] = json!({"report_sha256": report_sha256, "slot": slot,
-        "candidate_identity_matched":true,"discovery_granted_authority":false});
+        "candidate_identity_matched":true,"discovery_granted_authority":false,"derived_bridge_reproduced":derived});
     Ok(result)
 }
 fn validate_discovery_binding(req: &Request, report: &[u8]) -> Result<(), String> {
@@ -204,10 +220,18 @@ fn validate_discovery_binding(req: &Request, report: &[u8]) -> Result<(), String
         AdapterLanguage::JavaScript => "JavaScript",
         _ => return Err("public discovery handoff supports Python and JavaScript".into()),
     };
-    let entry = review
-        .entrypoint
+    let entry = binding
+        .derived
+        .as_ref()
+        .map(|d| d.source_entrypoint.as_path())
+        .unwrap_or(review.entrypoint.as_path())
         .to_str()
         .ok_or("invalid reviewed entrypoint")?;
+    if let Some(d) = &binding.derived {
+        if slot["description"].as_str() != Some(d.interface.description.as_str()) {
+            return Err("derived interface does not match discovered slot".into());
+        }
+    }
     let count = candidates
         .iter()
         .filter(|c| {
@@ -257,6 +281,40 @@ fn execute_reviewed(req: Request, approved_sha256: &str) -> Result<Value, String
     ));
     fs::create_dir(&path).map_err(|e| e.to_string())?;
     let scratch = Scratch(path);
+    // Reproduce the exact generated capsule from a frozen reviewed parent
+    // before any Docker execution. The caller's derived manifest hash is
+    // already bound by the approved packet; do not trust a draft receipt.
+    if let Some(d) = req
+        .discovery_binding
+        .as_ref()
+        .and_then(|b| b.derived.as_ref())
+    {
+        let Route::ProcessBridge { review, .. } = &req.routes[0] else {
+            return Err("derived binding requires a process route".into());
+        };
+        let parent = scratch.0.join("derived-parent");
+        snapshot(
+            &d.parent_capsule,
+            &parent,
+            &d.parent_manifest_sha256,
+            &output,
+        )?;
+        let rebuilt = crate::draft_prepared_callable(&crate::CallableDraftRequest {
+            capsule_root: parent,
+            capsule_manifest_sha256: d.parent_manifest_sha256.clone(),
+            entrypoint: d.source_entrypoint.clone(),
+            interface: d.interface.clone(),
+            symbol: Some(d.symbol.clone()),
+            output_root: scratch.0.join("reproduced-draft"),
+        })?;
+        if rebuilt["derived_manifest_sha256"].as_str() != Some(review.manifest_sha256.as_str())
+            || rebuilt["generated_entrypoint"].as_str() != review.entrypoint.to_str()
+            || rebuilt["source_repository_url"].as_str() != Some(review.repository_url.as_str())
+            || rebuilt["source_commit_sha"].as_str() != Some(review.commit_sha.as_str())
+        {
+            return Err("derived bridge reproduction differs from reviewed route".into());
+        }
+    }
     let mut options = req.options.clone();
     for (i, (component, hash)) in options
         .components
@@ -391,7 +449,13 @@ mod tests {
             let seeds = graph
                 .symbols
                 .iter()
-                .filter(|s| s.name == seed)
+                .filter(|s| {
+                    if seed.is_empty() {
+                        files.len() == 1 && s.file_path == Path::new(files[0].0)
+                    } else {
+                        s.name == seed
+                    }
+                })
                 .map(|s| s.id.clone())
                 .collect::<Vec<_>>();
             assert!(!seeds.is_empty());
@@ -629,6 +693,114 @@ int main(){std::string s;std::getline(std::cin,s);auto p=s.find('[');auto q=s.fi
         );
         println!(
             "discovery-bound process dispatched; wrong report, source, digest, duplicate and bypass rejected"
+        );
+        let unary_before = capsule(
+            "unary-before",
+            &[(
+                "main.py",
+                "import sys,json\ndef prepare(x): return {'value':x}\nif __name__=='__main__': print(json.dumps(prepare(json.load(sys.stdin)['x'])))\n",
+            )],
+            "prepare",
+        );
+        packet["options"]["components"][0]["capsule_root"] = json!(unary_before);
+        packet["options"]["components"][0]["contract_cases"] = json!([
+            case(json!({"x":4}), json!({"value":4})),
+            case(json!({"x":-4}), json!({"value":-4}))
+        ]);
+        packet["base_manifest_sha256"][0] = json!(hash(&unary_before));
+        packet["contracts"] = json!([
+            case(json!({"value":4}), json!({"result":13})),
+            case(json!({"value":-4}), json!({"result":-3}))
+        ]);
+        let interface: crate::ReviewedProcessInterface =
+            serde_json::from_value(json!({"description":"fixture unary",
+            "input":[{"name":"value","kind":"integer","description":"input"}],
+            "output":[{"name":"result","kind":"integer","description":"output"}]}))
+            .unwrap();
+        for (label, lang, entry, body, symbol, image) in [
+            (
+                "py",
+                "Python",
+                "math.py",
+                "def combine(x: int) -> int:\n    return 2*x+5\n",
+                "combine",
+                "COMPOSER_PYTHON_IMAGE_ID",
+            ),
+            (
+                "js",
+                "JavaScript",
+                "math.js",
+                "module.exports = function combine(x) { return 2*x+5; };\n",
+                "default",
+                "COMPOSER_NODE_IMAGE_ID",
+            ),
+        ] {
+            let original = capsule(&format!("{label}-parent"), &[(entry, body)], "");
+            let parent_hash = hash(&original);
+            let draft_root = root.join(format!("{label}-draft"));
+            let drafted = crate::draft_prepared_callable(&crate::CallableDraftRequest {
+                capsule_root: original.clone(),
+                capsule_manifest_sha256: parent_hash.clone(),
+                entrypoint: entry.into(),
+                interface: interface.clone(),
+                symbol: Some(symbol.into()),
+                output_root: draft_root.clone(),
+            })
+            .unwrap();
+            let derived = draft_root.join("capsule");
+            let mut r = review(&derived, drafted["generated_entrypoint"].as_str().unwrap());
+            r["source"] = json!(lang.to_lowercase());
+            r["runtime_image_id"] = json!(std::env::var(image).unwrap());
+            r["contracts_sha256"] = json!(digest(
+                &serde_json::to_vec(
+                    &serde_json::from_value::<Vec<PolyglotContractCase>>(
+                        packet["contracts"].clone()
+                    )
+                    .unwrap()
+                )
+                .unwrap()
+            ));
+            packet["routes"] = json!([{"kind":"process_bridge","capsule":derived,"review":r}]);
+            let report = json!({"discovery_only":true,"execution_authorized":false,"behavior_verified":false,
+                "slots":[{"slot":1,"description":"fixture unary","candidates":[{"repository":"https://github.com/example/fixture.git","commit":"a".repeat(40),
+                    "language":lang,"entrypoint":entry,"description":"fixture unary","declared_license":"MIT"}]}]});
+            let report_bytes = serde_json::to_vec(&report).unwrap();
+            packet["discovery_binding"] = json!({"slot":1,"report_sha256":digest(&report_bytes),
+                "derived":{"parent_capsule":original,"parent_manifest_sha256":parent_hash,"source_entrypoint":entry,"interface":interface,"symbol":symbol}});
+            packet["options"]["output_root"] = json!(root.join(format!("{label}-derived-output")));
+            let run = |p: &Value| {
+                let bytes = serde_json::to_vec(p).unwrap();
+                dispatch_discovered_adapter(&bytes, &digest(&bytes), &report_bytes)
+            };
+            let mut bad = packet.clone();
+            bad["discovery_binding"]["derived"]["parent_manifest_sha256"] = json!("0".repeat(64));
+            assert!(run(&bad).unwrap_err().contains("manifest changed"));
+            bad = packet.clone();
+            bad["routes"][0]["review"]["manifest_sha256"] = json!("0".repeat(64));
+            assert!(run(&bad).unwrap_err().contains("reproduction differs"));
+            bad = packet.clone();
+            bad["discovery_binding"]["derived"]["symbol"] = json!("not_callable");
+            assert!(run(&bad).unwrap_err().contains("static inventory"));
+            bad = packet.clone();
+            bad["discovery_binding"]
+                .as_object_mut()
+                .unwrap()
+                .remove("derived");
+            assert!(run(&bad).unwrap_err().contains("exactly one discovered"));
+            assert!(!root.join(format!("{label}-derived-output")).exists());
+            let result = run(&packet).unwrap();
+            assert_eq!(
+                result["discovery_binding"]["derived_bridge_reproduced"],
+                true
+            );
+            assert_eq!(result["executed_route"], "process_bridge");
+            assert!(root.join(format!("{label}-derived-output")).is_dir());
+            assert_eq!(hash(&original), parent_hash);
+            println!("{label}: derived discovery dispatch passed; four invalid bindings rejected");
+        }
+        assert_eq!(
+            fs::read_to_string(target.join("README.md")).unwrap(),
+            "original\n"
         );
     }
 }
