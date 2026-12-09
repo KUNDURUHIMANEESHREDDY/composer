@@ -2,6 +2,7 @@
 
 mod architecture;
 mod capability_contract;
+mod capability_edges;
 mod capability_values;
 mod specification;
 
@@ -25,3 +26,5 @@ pub use capability_contract::{
 };
 
 pub use capability_values::{CapabilityValueError, ContractValue};
+
+pub use capability_edges::{CapabilityEdge, CapabilityEdgeError, CapabilityFieldMapping};
