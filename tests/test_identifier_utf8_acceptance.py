@@ -125,6 +125,76 @@ class IdentifierAcceptanceTests(unittest.TestCase):
         self.assertEqual(marker.read_bytes(), b"existing first-party marker")
         self.assertFalse(self.output.exists())
 
+    def test_capsule_manifest_review_requires_exact_source_hash_and_entrypoint(self):
+        # Manifest-only first-party fixture; not an upstream capsule or acceptance result.
+        publication = self.root / "publication"
+        base = publication / "application/.composer/polyglot/components"
+        manifests = []
+        for i, source in enumerate(self.evidence["candidates"]):
+            capsule = base / f"discovered-process-{i}/capsule"
+            capsule.mkdir(parents=True)
+            generated = "composer_library_process.py" if i == 0 else "composer_library_process.cjs"
+            row = {"source_path": source["entrypoint"], "capsule_path": "source/" + source["entrypoint"],
+                   "sha256": source["files_sha256"][source["entrypoint"]]}
+            manifest = {"files": [row, {"source_path": generated, "capsule_path": "source/" + generated,
+                                      "sha256": runner.sha(b"owned fixture")}]}
+            path = capsule / "manifest.json"
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            manifests.append((path, manifest))
+        runner.verify_capsule_sources(publication, self.evidence)
+        for path, original in manifests:
+            for mutation, expected in (
+                ("wrong_hash", "unreviewed capsule source bytes"),
+                ("unknown_path", "unreviewed capsule source bytes"),
+                ("missing_entrypoint", "reviewed callable file absent"),
+                ("wrong_generated_location", "unreviewed capsule source bytes"),
+            ):
+                with self.subTest(path=path.name, mutation=mutation):
+                    bad = copy.deepcopy(original)
+                    if mutation == "wrong_hash":
+                        bad["files"][0]["sha256"] = "0" * 64
+                    elif mutation == "unknown_path":
+                        bad["files"][0]["source_path"] = "unreviewed.py"
+                    elif mutation == "missing_entrypoint":
+                        bad["files"].pop(0)
+                    else:
+                        bad["files"][1]["capsule_path"] = "other/" + bad["files"][1]["source_path"]
+                    path.write_text(json.dumps(bad), encoding="utf-8")
+                    try:
+                        with self.assertRaisesRegex(ValueError, expected):
+                            runner.verify_capsule_sources(publication, self.evidence)
+                    finally:
+                        path.write_text(json.dumps(original), encoding="utf-8")
+        runner.verify_capsule_sources(publication, self.evidence)
+
+    def test_failed_constructor_retains_failure_only_and_consumes_test_attempt(self):
+        import subprocess
+        packet = self.packet()
+        # Synthetic attestation for a nonexecutable first-party marker; no actual
+        # owner decision, source launch, model inference or Docker invocation.
+        auth = self.root / "failure-test-attestation.json"
+        auth.write_text(json.dumps({
+            "scope": "owner-authorized-development", "owner": "test-fixture",
+            "decision": "authorize-isolated-development", "date": "2026-12-09",
+            "reviews_sha256": packet["packet"]["reviews_sha256"],
+            "cache_sha256": {runner.NAME: packet["packet"]["cache_sha256"]},
+            "evidence": packet["packet_sha256"],
+        }), encoding="utf-8")
+        with patch.object(runner, "verify_model"), patch.object(runner.subprocess, "run",
+                return_value=subprocess.CompletedProcess([], 1, "", "owned failure marker")) as proc,                 contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(runner.main(self.argv + ["--owner-authorization", str(auth)]), 1)
+        proc.assert_called_once()
+        self.assertTrue(auth.with_name(auth.name + ".consumed").is_file())
+        report = json.loads((self.output / (runner.NAME + ".json")).read_text(encoding="utf-8"))
+        self.assertEqual(report["status"], "failed")
+        self.assertEqual(report["reason"], "native constructor failed")
+        self.assertFalse(report["independent_release_certified"])
+        self.assertNotIn("retained_bundle", report)
+        self.assertFalse((self.output / "bundles").exists())
+        self.assertIn("owned failure marker", (self.output / "constructor.stderr.log").read_text(encoding="utf-8"))
+        self.assertEqual(sorted(p.name for p in self.output.iterdir()),
+                         ["constructor.stderr.log", runner.NAME + ".json"])
+
     def test_exact_empty_closure_proof_and_mutations(self):
         sources=self.evidence["candidates"]
         model={"upstream_discovery":{"manual_component_catalog_supplied":False,
