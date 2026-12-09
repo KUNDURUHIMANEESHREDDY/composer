@@ -518,6 +518,7 @@ pub fn acquire_scoped_bundle(
             &["fsck", "--strict", "--no-reflogs", revision],
             "verify offline objects",
         )?;
+        bundle_budget::check_checkout_tree(&checkout, revision)?;
         git_output(
             &checkout,
             &[
@@ -1218,6 +1219,81 @@ mod tests {
                 .expect("oversized logical object must fail before checkout");
         assert!(matches!(failure, RepositoryError::CloneFailed(ref detail)
             if detail == "offline Git object exceeds logical size budget"));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn repeated_blob_paths_refused_before_offline_checkout() {
+        use sha2::{Digest, Sha256};
+        let base =
+            std::env::temp_dir().join(format!("composer-checkout-budget-{}", Uuid::new_v4()));
+        fs::create_dir(&base).unwrap();
+        let fixture = base.join("owned");
+        fs::create_dir(&fixture).unwrap();
+        git_output(
+            &fixture,
+            &["init", "--quiet", "--template=", "--object-format=sha1"],
+            "fixture init",
+        )
+        .unwrap();
+        let file = fs::File::create(fixture.join("owned.bin")).unwrap();
+        file.set_len(bundle_budget::MAX_OBJECT_BYTES).unwrap();
+        drop(file);
+        let oid = git_output(
+            &fixture,
+            &["hash-object", "-w", "owned.bin"],
+            "fixture blob",
+        )
+        .unwrap();
+        // Populate only the authored index: no expanded duplicate files are
+        // written to disk, and no source is executed.
+        for i in 0..17 {
+            let entry = format!("100644,{oid},copy-{i}.bin");
+            git_output(
+                &fixture,
+                &["update-index", "--add", "--cacheinfo", &entry],
+                "fixture index",
+            )
+            .unwrap();
+        }
+        git_output(
+            &fixture,
+            &[
+                "-c",
+                "user.name=Composer Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "-qm",
+                "owned repeated blob fixture",
+            ],
+            "fixture commit",
+        )
+        .unwrap();
+        let pin = git_output(&fixture, &["rev-parse", "HEAD"], "fixture pin").unwrap();
+        let tree = git_output(&fixture, &["rev-parse", "HEAD^{tree}"], "fixture tree").unwrap();
+        let bundle = base.join("source.bundle");
+        git_output(
+            &fixture,
+            &["bundle", "create", bundle.to_str().unwrap(), "HEAD"],
+            "fixture bundle",
+        )
+        .unwrap();
+        let digest = format!("{:x}", Sha256::digest(fs::read(&bundle).unwrap()));
+        let error = acquire_scoped_bundle(
+            "https://github.com/example/owned-fixture.git",
+            &pin,
+            &tree,
+            &digest,
+            &bundle,
+        )
+        .err()
+        .expect("checkout expansion must be refused");
+        assert!(
+            matches!(error, RepositoryError::CloneFailed(ref detail)
+            if detail == "offline checkout exceeds aggregate blob size budget"),
+            "{error:?}"
+        );
         fs::remove_dir_all(base).unwrap();
     }
 

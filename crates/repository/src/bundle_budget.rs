@@ -81,6 +81,101 @@ pub(crate) fn check_object_inventory(
     Ok(())
 }
 
+// Count every expanded path, including duplicate references to the same blob
+// and repeated subtrees. No filename is parsed or captured. The logical byte
+// bound is not a disk quota (checkout filters, metadata and filesystem overhead
+// are outside this count).
+const MAX_TREE_ENTRIES: usize = 20_000;
+const MAX_TREE_OUTPUT: u64 = 1024 * 1024;
+
+fn check_checkout_inventory(inventory: &str) -> Result<(), &'static str> {
+    let mut total = 0_u64;
+    for (index, line) in inventory.lines().enumerate() {
+        if index >= MAX_TREE_ENTRIES {
+            return Err("offline checkout exceeds tree entry budget");
+        }
+        let mut fields = line.split_ascii_whitespace();
+        let mode = fields.next().ok_or("invalid offline checkout inventory")?;
+        let kind = fields.next().ok_or("invalid offline checkout inventory")?;
+        let size = fields.next().ok_or("invalid offline checkout inventory")?;
+        if fields.next().is_some() {
+            return Err("invalid offline checkout inventory");
+        }
+        match (mode, kind) {
+            ("040000", "tree") | ("160000", "commit") if size == "-" => {}
+            ("100644" | "100755" | "120000", "blob") => {
+                if size.is_empty() || !size.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err("invalid offline checkout size");
+                }
+                let size: u64 = size.parse().map_err(|_| "invalid offline checkout size")?;
+                if size > MAX_OBJECT_BYTES {
+                    return Err("offline checkout blob exceeds logical size budget");
+                }
+                total = total
+                    .checked_add(size)
+                    .ok_or("offline checkout size overflow")?;
+                if total > MAX_LOGICAL_BYTES {
+                    return Err("offline checkout exceeds aggregate blob size budget");
+                }
+            }
+            _ => return Err("invalid offline checkout inventory"),
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_checkout_tree(
+    checkout: &std::path::Path,
+    revision: &str,
+) -> Result<(), crate::RepositoryError> {
+    use crate::{RepositoryError, hardened_git_command};
+    use std::{io::Read, process::Stdio};
+    // This Git metadata command runs in the private imported repository.
+    // Bound captured stdout, not the whole process tree or its runtime.
+    // No inherited stderr pipe can block the reader.
+    let mut child = hardened_git_command()
+        .arg("-C")
+        .arg(checkout)
+        .args([
+            "ls-tree",
+            "-r",
+            "-t",
+            "--format=%(objectmode) %(objecttype) %(objectsize)",
+            revision,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(RepositoryError::GitUnavailable)?;
+    let mut bytes = Vec::new();
+    let read = child
+        .stdout
+        .take()
+        .expect("piped stdout")
+        .take(MAX_TREE_OUTPUT + 1)
+        .read_to_end(&mut bytes);
+    if read.is_err() || bytes.len() as u64 > MAX_TREE_OUTPUT {
+        // Stop the metadata command before returning to checkout cleanup.
+        let _ = child.kill();
+        child.wait().map_err(RepositoryError::GitUnavailable)?;
+        return Err(RepositoryError::CloneFailed(
+            "offline checkout inventory output exceeds budget or failed".into(),
+        ));
+    }
+    let status = child.wait().map_err(RepositoryError::GitUnavailable)?;
+    if !status.success() {
+        return Err(RepositoryError::CloneFailed(
+            "offline checkout inventory failed".into(),
+        ));
+    }
+    let inventory = std::str::from_utf8(&bytes).map_err(|_| {
+        RepositoryError::CloneFailed("invalid offline checkout inventory encoding".into())
+    })?;
+    check_checkout_inventory(inventory)
+        .map_err(|message| RepositoryError::CloneFailed(message.into()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,6 +235,28 @@ mod tests {
             "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa blob 18446744073709551616",
         ] {
             assert!(check_object_inventory(bad, 1).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn checkout_counts_each_path_and_bounds_entry_inventory() {
+        let row = format!("100644 blob {MAX_OBJECT_BYTES}");
+        let limit = std::iter::repeat_n(row.as_str(), 16)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(check_checkout_inventory(&limit).is_ok());
+        assert!(check_checkout_inventory(&format!("{limit}\n{row}")).is_err());
+        assert!(check_checkout_inventory("040000 tree -\n160000 commit -\n120000 blob 1").is_ok());
+        assert!(check_checkout_inventory(&"100644 blob 0\n".repeat(MAX_TREE_ENTRIES)).is_ok());
+        assert!(check_checkout_inventory(&"100644 blob 0\n".repeat(MAX_TREE_ENTRIES + 1)).is_err());
+        for bad in [
+            "100644 blob -",
+            "040000 tree 1",
+            "100644 blob 1 extra",
+            "100644 blob +1",
+            "100644 blob 18446744073709551616",
+        ] {
+            assert!(check_checkout_inventory(bad).is_err(), "{bad}");
         }
     }
 
