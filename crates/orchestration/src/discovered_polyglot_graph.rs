@@ -110,6 +110,56 @@ fn approved(c: &ProcessGitCandidate, approvals: &[ReviewedSourceApproval]) -> bo
                 .is_none_or(|path| path == &c.entrypoint)
     })
 }
+/// Advisory route assessment before acquisition or execution. A source
+/// approval supplies license review, not proof of source bytes, interface,
+/// dependency closure, independent contract review or a local runtime.
+fn discovery_adapter_assessment(
+    c: &ProcessGitCandidate,
+    approvals: &[ReviewedSourceApproval],
+) -> Value {
+    use composer_integration::{
+        AdapterCandidate, AdapterEvidence, AdapterKind, AdapterLanguage, AdapterPolicy,
+        select_adapter,
+    };
+    let source = match c.language.as_str() {
+        "Python" => AdapterLanguage::Python,
+        "JavaScript" => AdapterLanguage::JavaScript,
+        _ => AdapterLanguage::Other,
+    };
+    // Rust owns the existing JSON orchestration boundary; the downstream
+    // component language is not inferred from a candidate in isolation.
+    let evidence = AdapterEvidence {
+        reviewed_license: approved(c, approvals),
+        ..AdapterEvidence::default()
+    };
+    let candidates = [
+        AdapterKind::ProcessBridge,
+        AdapterKind::Ffi,
+        AdapterKind::NativeImport,
+        AdapterKind::WebAssembly,
+        AdapterKind::Api,
+    ]
+    .map(|kind| AdapterCandidate {
+        kind,
+        source,
+        target: AdapterLanguage::Rust,
+        evidence,
+    });
+    let plan = select_adapter(
+        &candidates,
+        AdapterPolicy {
+            offline_only: true,
+            allow_in_process: false,
+        },
+    )
+    .expect("five distinct routes for one source/boundary pair");
+    json!({"plan":plan,"existing_supported_route": if source==AdapterLanguage::Other {
+        Value::Null
+    } else {json!("process_bridge")},
+        "exact_source_license_approval":evidence.reviewed_license,
+        "evidence_scope":"discovery_metadata_only",
+        "execution_authorized":false,"integration_verified":false})
+}
 fn eligible_candidates<'a>(
     pool: &'a [ProcessGitCandidate],
     approvals: &[ReviewedSourceApproval],
@@ -1150,6 +1200,7 @@ pub fn discover_graph_component_candidates(
             "protocol_preflight":p.iter().map(|c|json!({
                 "repository":c.repository,"commit":c.commit,"entrypoint":c.entrypoint,
                 "hint":inspect_protocol(&mut cache, c).ok(),
+                "adapter_assessment":discovery_adapter_assessment(c,&r.approved_sources),
                 "behavior_verified":false
             })).collect::<Vec<_>>()
         })).collect::<Vec<_>>(),
@@ -1590,6 +1641,7 @@ pub fn construct_discovered_polyglot_graph(
             let mut components = vec![];
             let mut selected = vec![];
             let mut dependency_evidence = vec![];
+            let mut adapter_evidence = vec![];
             let mut recovery_evidence = vec![];
             for (i, pool) in pools.iter().enumerate() {
                 let mut rejected = BTreeSet::new();
@@ -1676,6 +1728,13 @@ pub fn construct_discovered_polyglot_graph(
                     gap.verified = true;
                     recovery_evidence.push(json!({"slot":i,"attempt":attempt+1,"candidate":chosen,"stage":"independent_component_preflight","contract_cases_required":preflight_cases[i].len(),"outcome":"passed","capability_gap":gap_diagnostic(gap)}));
                     dependency_evidence.push(provisioning);
+                    adapter_evidence.push(json!({"slot":i,"candidate":chosen,
+                        "discovery_assessment":discovery_adapter_assessment(chosen,&r.approved_sources),
+                        "executed_route":"process_bridge",
+                        "component_preflight_verified":true,
+                        "component_cases_passed":preflight_cases[i].len(),
+                        "selection_scope":"existing reviewed process constructor; not generic adapter dispatch",
+                        "new_execution_authority_granted":false}));
                     used.insert(normalize_repo(&chosen.repository)?);
                     selected.push(chosen.clone());
                     components.push(component);
@@ -1708,7 +1767,7 @@ pub fn construct_discovered_polyglot_graph(
             };
             let discovery = json!({"selected":selected,"discovered_pools":pools,"exact_source_approvals":r.approved_sources,
         "manual_component_catalog_supplied":false,"automatic_license_clearance":false,
-        "manifest_provisioning":dependency_evidence,"candidate_recovery":recovery_evidence,
+         "manifest_provisioning":dependency_evidence,"candidate_recovery":recovery_evidence,"adapter_evidence":adapter_evidence,
         "architecture_bound_before_discovery":true,"discovery_purposes":purposes,"discovery_diagnostics":diagnostics,"protocol_inspection_cache_hits":cache.hits()});
             let proof = crate::construction_timing::measure("graph_verification", || {
                 crate::inferred_polyglot_graph::stage_bound_graph(
@@ -1730,6 +1789,66 @@ pub fn construct_discovered_polyglot_graph(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_adapter_metadata_never_grants_authority() {
+        let mut c = ProcessGitCandidate {
+            repository: "https://github.com/example/fixture.git".into(),
+            commit: "a".repeat(40),
+            language: "Python".into(),
+            entrypoint: "main.py".into(),
+            description: "local fixture metadata".into(),
+            declared_license: "MIT".into(),
+        };
+        let review = ReviewedSourceApproval {
+            repository: c.repository.clone(),
+            commit: c.commit.clone(),
+            license_reviewed: true,
+            entrypoint: Some(c.entrypoint.clone()),
+        };
+        let blocked = discovery_adapter_assessment(&c, &[]);
+        assert_eq!(blocked["existing_supported_route"], "process_bridge");
+        assert_eq!(blocked["exact_source_license_approval"], false);
+        assert!(blocked["plan"]["selected"].is_null());
+        let observed = discovery_adapter_assessment(&c, std::slice::from_ref(&review));
+        assert_eq!(observed["exact_source_license_approval"], true);
+        assert_eq!(observed["execution_authorized"], false);
+        assert_eq!(observed["integration_verified"], false);
+        assert!(observed["plan"]["selected"].is_null());
+        let routes = observed["plan"]["assessments"].as_array().unwrap();
+        assert_eq!(routes.len(), 5);
+        let process = routes
+            .iter()
+            .find(|x| x["kind"] == "process_bridge")
+            .unwrap();
+        for reason in [
+            "source_not_pinned",
+            "dependencies_not_reviewed",
+            "independent_contract_missing",
+            "interface_not_reviewed",
+            "runtime_not_pinned",
+        ] {
+            assert!(
+                process["blockers"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(reason))
+            );
+        }
+        assert!(
+            !process["blockers"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("license_not_reviewed"))
+        );
+        c.entrypoint = "other.py".into();
+        assert_eq!(
+            discovery_adapter_assessment(&c, &[review])["exact_source_license_approval"],
+            false
+        );
+        c.language = "Cpp".into();
+        assert!(discovery_adapter_assessment(&c, &[])["existing_supported_route"].is_null());
+    }
 
     #[test]
     #[ignore = "requires public HTTPS; static analysis and extraction only"]

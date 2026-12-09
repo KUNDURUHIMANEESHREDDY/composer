@@ -54,3 +54,21 @@ Python. The actual isolated native ABI verifier must still run before any
 integration claim. Runtime capability, dependency, license and contract
 review assertions remain explicit. The fingerprint is not a signature.
 Other routes and upstream Git object comparison remain separate tasks.
+
+## Discovery integration: advisory boundary assessment
+
+Public Python/JavaScript process discovery now evaluates all five route
+kinds against the Rust JSON orchestration boundary. The report includes
+adapter_assessment alongside pinned-candidate protocol hints. Exact source
+license approval only supplies the license assertion; the remaining
+evidence is deliberately unavailable at metadata inspection time.
+No route is selected solely from discovery metadata. This performs no
+additional source acquisition, runtime probing or execution.
+
+After an existing approved process component passes independent preflight,
+the construction report records the actual process_bridge route and
+the count of verified cases under adapter_evidence, alongside the
+original advisory assessment. This records the existing execution path;
+it does not claim the new selector authorized execution, prove independent
+upstream authenticity or enable native/FFI/WASM/API dispatch. Existing
+approval matching, preflight gates and packet inputs are unchanged.
