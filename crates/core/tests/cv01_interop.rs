@@ -7,9 +7,9 @@ use composer_core::{
 };
 use std::{
     collections::BTreeMap,
-    io::Write,
     path::PathBuf,
-    process::{Command, Output, Stdio},
+    process::{Command, Output},
+    time::{Duration, Instant},
 };
 
 fn field(name: &str, data_type: T) -> ContractField {
@@ -106,6 +106,9 @@ fn fixture() -> (CapabilityContract, V) {
     ]);
     (c, v)
 }
+#[path = "fixtures/cv01/supervisor.rs"]
+mod supervisor;
+
 fn peer(runtime: &str, mode: &str, input: &[u8]) -> Output {
     let script = if runtime == "python" {
         "peer.py"
@@ -115,24 +118,14 @@ fn peer(runtime: &str, mode: &str, input: &[u8]) -> Output {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/cv01")
         .join(script);
-    let mut child = Command::new(runtime)
-        .arg(path)
-        .arg(mode)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("installed first-party fixture runtime");
-    // Peers read to EOF (bounded) before writing. No shell or remote code.
-    if let Some(mut stdin) = child.stdin.take() {
-        let result = stdin.write_all(input);
-        // An oversized/malformed test peer may exit before consuming the input.
-        if let Err(e) = result {
-            assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe);
-        }
-    }
-    child.wait_with_output().expect("peer finished")
+    supervisor::run(
+        Command::new(runtime).arg(path).arg(mode),
+        input,
+        Duration::from_secs(5),
+    )
+    .expect("bounded first-party peer")
 }
+
 fn ok(runtime: &str, mode: &str, input: &[u8]) -> Vec<u8> {
     let result = peer(runtime, mode, input);
     assert!(
@@ -223,5 +216,65 @@ fn malformed_frames_rejected_by_both_peers() {
     }
     println!(
         "24 malformed peer exchanges rejected; Rust contract decoder also rejected each frame"
+    );
+}
+
+fn failure_control(
+    mode: &str,
+    input: &[u8],
+    timeout: Duration,
+) -> Result<Output, supervisor::Failure> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cv01/supervisor.py");
+    supervisor::run(Command::new("python").arg(path).arg(mode), input, timeout)
+}
+
+#[test]
+#[ignore = "requires installed Python; first-party direct-child controls only"]
+fn supervisor_deadline_includes_blocked_stdin() {
+    let start = Instant::now();
+    let input = vec![0; 1024 * 1024];
+    assert_eq!(
+        failure_control("stall", &input, Duration::from_millis(400)).unwrap_err(),
+        supervisor::Failure::Deadline
+    );
+    assert!(start.elapsed() < Duration::from_secs(4));
+    println!(
+        "blocked stdin and stalled direct child stopped in {:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+#[ignore = "requires installed Python; first-party direct-child controls only"]
+fn supervisor_output_and_error_limits_stop_running_child() {
+    for (mode, expected) in [
+        ("stdout", supervisor::Failure::StdoutLimit),
+        ("stderr", supervisor::Failure::StderrLimit),
+    ] {
+        let start = Instant::now();
+        assert_eq!(
+            failure_control(mode, &[], Duration::from_secs(5)).unwrap_err(),
+            expected
+        );
+        assert!(start.elapsed() < Duration::from_secs(4));
+        println!("{mode} cap enforced in {:?}", start.elapsed());
+    }
+}
+
+#[test]
+#[ignore = "requires installed Python; first-party direct-child controls only"]
+fn supervisor_drains_before_input_completion_and_rejects_oversized_input() {
+    let result = failure_control("duplex", &vec![0; 1024 * 1024], Duration::from_secs(5)).unwrap();
+    assert!(result.status.success());
+    assert_eq!(result.stdout, vec![b'x'; 256 * 1024]);
+    assert!(result.stderr.is_empty());
+    assert_eq!(
+        failure_control(
+            "stall",
+            &vec![0; MAX_CAPABILITY_FRAME_BYTES + 2],
+            Duration::from_secs(1)
+        )
+        .unwrap_err(),
+        supervisor::Failure::InputLimit
     );
 }
