@@ -1234,14 +1234,15 @@ pub fn discover_graph_component_candidates(
     r: &DiscoveredGraphRequest,
 ) -> Result<Value, String> {
     let mut cache = ProtocolCache::default();
+    let (discovery, metadata_cache) = composer_integration::with_public_discovery_cache(|| {
+        crate::construction_timing::measure("discovery", || discover(provider, r, None, &mut cache))
+    });
     let DiscoveryResult {
         pools, diagnostics, ..
-    } = crate::construction_timing::measure("discovery", || {
-        discover(provider, r, None, &mut cache)
-    })?;
+    } = discovery?;
     Ok(
         json!({"discovery_only":true,"execution_authorized":false,"behavior_verified":false,
-        "source_license_review_required":true,"discovery_diagnostics":diagnostics,"slots":pools.iter().enumerate().map(|(i,p)|json!({
+        "source_license_review_required":true,"metadata_cache":metadata_cache,"discovery_diagnostics":diagnostics,"slots":pools.iter().enumerate().map(|(i,p)|json!({
             "slot":i,"description":r.slots[i].interface.description,"candidates":p,
             "protocol_preflight":p.iter().map(|c|json!({
                 "repository":c.repository,"commit":c.commit,"entrypoint":c.entrypoint,

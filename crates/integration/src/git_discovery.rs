@@ -7,6 +7,152 @@ use std::{collections::BTreeSet, process::Command};
 
 const SEARCH_WINDOW: usize = 20;
 
+// Only the explicitly read-only discovery entry point opens this scope.
+// No persistent, process-wide, or cross-thread cache; transport failures
+// are never memoized. The raw response is revalidated by each caller.
+const METADATA_CACHE_ENTRIES: usize = 256;
+const METADATA_CACHE_BYTES: usize = 8 * 1024 * 1024;
+#[derive(Debug, Clone)]
+enum CachedMetadata {
+    Present(String),
+    NotFound,
+}
+#[derive(Debug, Default, Serialize)]
+pub struct PublicDiscoveryCacheStats {
+    pub hits: usize,
+    pub misses: usize,
+    pub stored: usize,
+    pub bytes: usize,
+    pub not_found_hits: usize,
+}
+#[derive(Default)]
+struct PublicDiscoveryCache {
+    values: std::collections::BTreeMap<Vec<String>, CachedMetadata>,
+    stats: PublicDiscoveryCacheStats,
+}
+thread_local! {
+    static PUBLIC_DISCOVERY_CACHE: std::cell::RefCell<Option<PublicDiscoveryCache>> = const { std::cell::RefCell::new(None) };
+}
+struct CacheScope(Option<PublicDiscoveryCache>);
+impl Drop for CacheScope {
+    fn drop(&mut self) {
+        PUBLIC_DISCOVERY_CACHE.with(|c| c.replace(self.0.take()));
+    }
+}
+pub fn with_public_discovery_cache<T>(
+    operation: impl FnOnce() -> T,
+) -> (T, PublicDiscoveryCacheStats) {
+    let prior = PUBLIC_DISCOVERY_CACHE.with(|c| c.replace(Some(PublicDiscoveryCache::default())));
+    let _scope = CacheScope(prior);
+    let result = operation();
+    let stats = PUBLIC_DISCOVERY_CACHE.with(|c| {
+        let mut cache = c.borrow_mut();
+        std::mem::take(&mut cache.as_mut().expect("active discovery scope").stats)
+    });
+    (result, stats)
+}
+fn cached_metadata(
+    key: Vec<String>,
+    fetch: impl FnOnce() -> Result<CachedMetadata, VerifiedRustError>,
+) -> Result<CachedMetadata, VerifiedRustError> {
+    let hit = PUBLIC_DISCOVERY_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        let cache = cache.as_mut()?;
+        if let Some(value) = cache.values.get(&key) {
+            cache.stats.hits += 1;
+            cache.stats.not_found_hits += usize::from(matches!(value, CachedMetadata::NotFound));
+            Some(value.clone())
+        } else {
+            cache.stats.misses += 1;
+            None
+        }
+    });
+    if let Some(value) = hit {
+        return Ok(value);
+    }
+    let result = fetch()?;
+    PUBLIC_DISCOVERY_CACHE.with(|cell| {
+        if let Some(cache) = cell.borrow_mut().as_mut() {
+            let bytes = key.iter().map(String::len).sum::<usize>()
+                + match &result {
+                    CachedMetadata::Present(s) => s.len(),
+                    CachedMetadata::NotFound => 0,
+                };
+            if cache.values.len() < METADATA_CACHE_ENTRIES
+                && bytes <= METADATA_CACHE_BYTES.saturating_sub(cache.stats.bytes)
+                && !cache.values.contains_key(&key)
+            {
+                cache.values.insert(key, result.clone());
+                cache.stats.stored += 1;
+                cache.stats.bytes += bytes;
+            }
+        }
+    });
+    Ok(result)
+}
+// Restrict memoization to exact repo GET requests in the forms generated
+// by this module; never cache search pages, mutations, or arbitrary flags.
+fn repository_get(args: &[&str]) -> bool {
+    let valid_path = |p: &str| p.starts_with("repos/") && !p.contains(['\r', '\n']);
+    match args {
+        ["api", "--hostname", "github.com", path] => valid_path(path),
+        ["api", "--hostname", "github.com", path, "--jq", _] => valid_path(path),
+        [
+            "api",
+            "--hostname",
+            "github.com",
+            "-H",
+            "Accept: application/vnd.github.raw+json",
+            path,
+        ] => valid_path(path),
+        _ => false,
+    }
+}
+
+fn pypi_metadata(name: &str) -> Result<CachedMetadata, VerifiedRustError> {
+    cached_metadata(vec!["pypi".into(), name.into()], || {
+        let exe = if cfg!(windows) { "curl.exe" } else { "curl" };
+        let mut cmd = Command::new(exe);
+        // No --fail: parse exact HTTP status rather than treating 404
+        // as a transport outage. Do not cache other statuses or bad JSON.
+        cmd.args([
+            "--disable",
+            "--silent",
+            "--show-error",
+            "--proto",
+            "=https",
+            "--max-time",
+            "12",
+            "--write-out",
+            "\n%{http_code}",
+            &format!("https://pypi.org/pypi/{name}/json"),
+        ]);
+        let output = bounded_command(&mut cmd, "public PyPI metadata")?;
+        parse_pypi_response(&output)
+    })
+}
+fn parse_pypi_response(output: &str) -> Result<CachedMetadata, VerifiedRustError> {
+    let (body, status) = output
+        .trim_end()
+        .rsplit_once('\n')
+        .ok_or_else(|| VerifiedRustError::Dependency("PyPI HTTP status absent".into()))?;
+    match status {
+        "404" => Ok(CachedMetadata::NotFound),
+        "200" => {
+            let value: serde_json::Value = serde_json::from_str(body)?;
+            if !value.is_object() {
+                return Err(VerifiedRustError::Unsafe(
+                    "invalid PyPI metadata object".into(),
+                ));
+            }
+            Ok(CachedMetadata::Present(body.into()))
+        }
+        _ => Err(VerifiedRustError::Dependency(
+            "PyPI metadata HTTP failure".into(),
+        )),
+    }
+}
+
 #[derive(Deserialize)]
 struct SearchPage {
     total_count: u64,
@@ -58,7 +204,20 @@ fn gh(args: &[&str]) -> Result<String, VerifiedRustError> {
     cmd.args(args)
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_HOST", "github.com");
-    bounded_command(&mut cmd, "public GitHub discovery")
+    if !repository_get(args) {
+        return bounded_command(&mut cmd, "public GitHub discovery");
+    }
+    let key = std::iter::once("github".to_owned())
+        .chain(args.iter().map(|s| s.to_string()))
+        .collect();
+    match cached_metadata(key, || {
+        bounded_command(&mut cmd, "public GitHub discovery").map(CachedMetadata::Present)
+    })? {
+        CachedMetadata::Present(raw) => Ok(raw),
+        CachedMetadata::NotFound => Err(VerifiedRustError::Dependency(
+            "unexpected GitHub cache status".into(),
+        )),
+    }
 }
 
 fn sparse_index_path(package: &str) -> String {
@@ -298,6 +457,106 @@ fn ensure_conclusive_empty(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_metadata_cache_is_scoped_and_does_not_retain_failures() {
+        use std::cell::Cell;
+        let calls = Cell::new(0);
+        let key = || vec!["github".into(), "fixture".into()];
+        let lookup = || {
+            cached_metadata(key(), || {
+                calls.set(calls.get() + 1);
+                Ok(CachedMetadata::Present("fixture".into()))
+            })
+        };
+        let (_, stats) = with_public_discovery_cache(|| {
+            assert!(matches!(lookup().unwrap(), CachedMetadata::Present(_)));
+            assert!(matches!(lookup().unwrap(), CachedMetadata::Present(_)));
+            let (_, nested) = with_public_discovery_cache(|| {
+                lookup().unwrap();
+            });
+            assert_eq!(nested.hits, 0);
+            lookup().unwrap();
+            for _ in 0..2 {
+                assert!(
+                    cached_metadata(vec!["failure".into()], || {
+                        calls.set(calls.get() + 1);
+                        Err(VerifiedRustError::Dependency("temporary failure".into()))
+                    })
+                    .is_err()
+                );
+            }
+            for _ in 0..2 {
+                assert!(matches!(
+                    cached_metadata(vec!["missing".into()], || {
+                        calls.set(calls.get() + 1);
+                        Ok(CachedMetadata::NotFound)
+                    })
+                    .unwrap(),
+                    CachedMetadata::NotFound
+                ));
+            }
+        });
+        assert_eq!(stats.hits, 3);
+        assert_eq!(stats.not_found_hits, 1);
+        assert_eq!(stats.stored, 2);
+        assert_eq!(stats.misses, 4);
+        assert_eq!(calls.get(), 5);
+        lookup().unwrap();
+        lookup().unwrap();
+        assert_eq!(calls.get(), 7);
+    }
+
+    #[test]
+    fn discovery_metadata_cache_bounds_and_http_classification() {
+        assert!(repository_get(&[
+            "api",
+            "--hostname",
+            "github.com",
+            "repos/a/b/commits/HEAD",
+            "--jq",
+            ".sha"
+        ]));
+        assert!(!repository_get(&[
+            "api",
+            "--hostname",
+            "github.com",
+            "search/repositories"
+        ]));
+        assert!(!repository_get(&[
+            "api",
+            "--hostname",
+            "github.com",
+            "repos/a/b",
+            "--method",
+            "DELETE"
+        ]));
+        assert!(matches!(
+            parse_pypi_response("{}\n404").unwrap(),
+            CachedMetadata::NotFound
+        ));
+        assert!(matches!(
+            parse_pypi_response("{}\n200").unwrap(),
+            CachedMetadata::Present(_)
+        ));
+        for value in ["{}\n429", "{}\n503", "oops\n200", "no status", "[]\n200"] {
+            assert!(parse_pypi_response(value).is_err(), "{value}");
+        }
+        let (_, stats) = with_public_discovery_cache(|| {
+            for i in 0..METADATA_CACHE_ENTRIES + 3 {
+                cached_metadata(vec![i.to_string()], || Ok(CachedMetadata::NotFound)).unwrap();
+            }
+        });
+        assert_eq!(stats.stored, METADATA_CACHE_ENTRIES);
+        let (_, stats) = with_public_discovery_cache(|| {
+            cached_metadata(vec!["oversize".into()], || {
+                Ok(CachedMetadata::Present("x".repeat(METADATA_CACHE_BYTES)))
+            })
+            .unwrap();
+        });
+        assert_eq!(stats.stored, 0);
+    }
+
     #[test]
     fn discovery_never_treats_incomplete_empty_search_as_no_match() {
         assert!(ensure_conclusive_empty(true, false, 0, 0).is_ok());
@@ -1142,10 +1401,17 @@ fn npm_metadata(path: &str) -> Result<serde_json::Value, VerifiedRustError> {
         "12",
         &format!("https://registry.npmjs.org/{path}"),
     ]);
-    Ok(serde_json::from_str(&bounded_command(
-        &mut cmd,
-        "public npm metadata",
-    )?)?)
+    let cached = cached_metadata(vec!["npm".into(), path.into()], || {
+        let raw = bounded_command(&mut cmd, "public npm metadata")?;
+        let _: serde_json::Value = serde_json::from_str(&raw)?;
+        Ok(CachedMetadata::Present(raw))
+    })?;
+    match cached {
+        CachedMetadata::Present(raw) => Ok(serde_json::from_str(&raw)?),
+        CachedMetadata::NotFound => Err(VerifiedRustError::Dependency(
+            "unexpected npm cache status".into(),
+        )),
+    }
 }
 fn npm_name(s: &str) -> bool {
     let token = |s: &str| {
@@ -1922,22 +2188,16 @@ fn discover_pypi_process_git_for_repository(
             reject(counts, "invalid_package_name");
             continue;
         }
-        let exe = if cfg!(windows) { "curl.exe" } else { "curl" };
-        let mut cmd = Command::new(exe);
-        cmd.args([
-            "--disable",
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--proto",
-            "=https",
-            "--max-time",
-            "12",
-            &format!("https://pypi.org/pypi/{name}/json"),
-        ]);
-        let Ok(raw) = bounded_command(&mut cmd, "public PyPI metadata") else {
-            reject(counts, "registry_metadata_unavailable");
-            continue;
+        let raw = match pypi_metadata(&name) {
+            Ok(CachedMetadata::Present(raw)) => raw,
+            Ok(CachedMetadata::NotFound) => {
+                reject(counts, "registry_package_not_found");
+                continue;
+            }
+            Err(_) => {
+                reject(counts, "registry_metadata_unavailable");
+                continue;
+            }
         };
         let Ok(meta) = serde_json::from_str::<serde_json::Value>(&raw) else {
             reject(counts, "registry_metadata_invalid");
