@@ -375,7 +375,62 @@ let phase="request";
 // contract. The static array hint is not proof of element type or behavior.
 const LIST_LENGTH_MAX_ITEMS: usize = 4096;
 
-fn list_length_projection_allowed(interface: &ReviewedProcessInterface) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ListProjection {
+    Length,
+    Nonempty,
+}
+impl ListProjection {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Length => "list_length",
+            Self::Nonempty => "list_nonempty",
+        }
+    }
+    fn scalar(self) -> ApiScalar {
+        match self {
+            Self::Length => ApiScalar::Integer,
+            Self::Nonempty => ApiScalar::Boolean,
+        }
+    }
+}
+
+fn reviewed_list_projection(interface: &ReviewedProcessInterface) -> Option<ListProjection> {
+    let words = interface
+        .description
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|w| !w.is_empty())
+        .take(33)
+        .map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>();
+    let operation = match words
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["count", ..] => ListProjection::Length,
+        ["check" | "determine", "whether", "any", rest @ ..]
+            if words.len() <= 32
+                && rest
+                    .iter()
+                    .position(|w| matches!(*w, "exist" | "exists"))
+                    .is_some_and(|i| i > 0)
+                && !rest
+                    .iter()
+                    .any(|w| matches!(*w, "not" | "never" | "without" | "except" | "unless")) =>
+        {
+            ListProjection::Nonempty
+        }
+        _ => return None,
+    };
+    list_projection_allowed(interface, operation).then_some(operation)
+}
+
+fn list_projection_allowed(
+    interface: &ReviewedProcessInterface,
+    operation: ListProjection,
+) -> bool {
     use composer_core::{
         CAPABILITY_CONTRACT_VERSION, CapabilityContract, CapabilityDependency,
         CapabilityOutputProjection, ContractField, ContractType, NetworkRequirement,
@@ -384,12 +439,7 @@ fn list_length_projection_allowed(interface: &ReviewedProcessInterface) -> bool 
     if interface.input.len() != 1
         || interface.output.len() != 1
         || !matches!(interface.input[0].kind, ApiScalar::Text)
-        || !matches!(interface.output[0].kind, ApiScalar::Integer)
-        || !interface
-            .description
-            .split(|c: char| !c.is_ascii_alphabetic())
-            .find(|w| !w.is_empty())
-            .is_some_and(|w| w.eq_ignore_ascii_case("count"))
+        || kind(interface.output[0].kind) != kind(operation.scalar())
     {
         return false;
     }
@@ -428,9 +478,12 @@ fn list_length_projection_allowed(interface: &ReviewedProcessInterface) -> bool 
     destination.dependencies = vec![source_id.clone()];
     destination.outputs = vec![field(
         &interface.output[0].name,
-        ContractType::Integer {
-            minimum: 0,
-            maximum: LIST_LENGTH_MAX_ITEMS as i64,
+        match operation {
+            ListProjection::Length => ContractType::Integer {
+                minimum: 0,
+                maximum: LIST_LENGTH_MAX_ITEMS as i64,
+            },
+            ListProjection::Nonempty => ContractType::Boolean,
         },
     )];
     CapabilityOutputProjection {
@@ -441,25 +494,31 @@ fn list_length_projection_allowed(interface: &ReviewedProcessInterface) -> bool 
         },
         source_field: "items".into(),
         destination_field: interface.output[0].name.clone(),
-        transform: OutputTransform::ListLength {
-            max_items: LIST_LENGTH_MAX_ITEMS,
+        transform: match operation {
+            ListProjection::Length => OutputTransform::ListLength {
+                max_items: LIST_LENGTH_MAX_ITEMS,
+            },
+            ListProjection::Nonempty => OutputTransform::ListNonempty {
+                max_items: LIST_LENGTH_MAX_ITEMS,
+            },
         },
     }
     .validate(&source, &destination)
     .is_ok()
 }
 
-fn render_list_length(
+fn render_list_projection(
     entry: &str,
     symbol: &str,
     fields: &[(String, ApiScalar)],
     output: &(String, ApiScalar),
+    operation: ListProjection,
 ) -> Result<String, String> {
     if fields.len() != 1
         || !matches!(fields[0].1, ApiScalar::Text)
-        || !matches!(output.1, ApiScalar::Integer)
+        || kind(output.1) != kind(operation.scalar())
     {
-        return Err("list length requires unary text to integer".into());
+        return Err("list projection requires unary text and matching scalar output".into());
     }
     let direct = render(
         SourceLanguage::JavaScript,
@@ -473,6 +532,10 @@ fn render_list_length(
     if direct.matches(anchor).count() != 1 {
         return Err("unexpected bridge template".into());
     }
+    let expression = match operation {
+        ListProjection::Length => "length",
+        ListProjection::Nonempty => "length>0",
+    };
     let projection = format!(
         r#" const collection=await fn(...spec.fields.map(([n])=>req[n]));
  phase="result_validation";
@@ -487,7 +550,7 @@ fn render_list_length(
    bytes+=encoded.length;
    if(bytes>1048560) throw Error("collection too large");
  }}
- const result=length;"#
+ const result={expression};"#
     );
     Ok(direct.replacen(anchor, &projection, 1))
 }
@@ -753,6 +816,7 @@ pub(crate) fn prepare_library_process(
     }
     let mut evidenced_default = false;
     let mut projected_names = BTreeSet::new();
+    let projection = reviewed_list_projection(interface);
     if language == SourceLanguage::JavaScript {
         let verified = verify_capsule(original).map_err(|e| e.to_string())?;
         let file = verified
@@ -763,9 +827,7 @@ pub(crate) fn prepare_library_process(
             .ok_or("missing verified callable source")?;
         let source = fs::read_to_string(verified.root.join(&file.capsule_path))
             .map_err(|e| e.to_string())?;
-        if preflight_cases.is_some_and(|cases| !cases.is_empty())
-            && list_length_projection_allowed(interface)
-        {
+        if preflight_cases.is_some_and(|cases| !cases.is_empty()) && projection.is_some() {
             // Use only exact acquired source bytes and exported unary evidence.
             projected_names.extend(
                 composer_intelligence::inspect_js_unary_callables(&source)
@@ -818,14 +880,14 @@ pub(crate) fn prepare_library_process(
     permutations(&mut vec![], fields.len(), &mut orders);
     let mut candidates = names
         .iter()
-        .flat_map(|n| orders.iter().map(move |o| (n, o, false)))
+        .flat_map(|n| orders.iter().map(move |o| (n, o, None)))
         .collect::<Vec<_>>();
     // Append rather than renumber the original direct candidates.
     if orders.len() == 1 {
         candidates.extend(
             names
                 .intersection(&projected_names)
-                .map(|n| (n, &orders[0], true)),
+                .map(|n| (n, &orders[0], projection)),
         );
     }
     if candidates.len() > 64 {
@@ -836,7 +898,7 @@ pub(crate) fn prepare_library_process(
     let mut last_failure = None;
     for attempt in 0..max_attempts {
         let choices = candidates.iter().enumerate().filter(|(i, _)| !rejected.contains(i))
-            .map(|(i,(n,o,projected))|{ let mut choice=json!({"candidate_id":format!("call-{i}"),"symbol":n,"argument_order":o.iter().map(|&i|&fields[i].0).collect::<Vec<_>>()}); if *projected { choice["output_projection"]=json!({"operation":"list_length","max_items":LIST_LENGTH_MAX_ITEMS,"item_type":"text"}); } choice }).collect::<Vec<_>>();
+            .map(|(i,(n,o,projected))|{ let mut choice=json!({"candidate_id":format!("call-{i}"),"symbol":n,"argument_order":o.iter().map(|&i|&fields[i].0).collect::<Vec<_>>()}); if let Some(operation) = projected { choice["output_projection"]=json!({"operation":operation.name(),"max_items":LIST_LENGTH_MAX_ITEMS,"item_type":"text"}); } choice }).collect::<Vec<_>>();
         if choices.is_empty() {
             break;
         }
@@ -874,11 +936,11 @@ pub(crate) fn prepare_library_process(
             } else {
                 None
             };
-            let code = if projected {
+            let code = if let Some(operation) = projected {
                 if language != SourceLanguage::JavaScript || preflight_cases.is_none() {
                     return Err("projection requires independent preflight".into());
                 }
-                render_list_length(entry, symbol, &ordered, &output)?
+                render_list_projection(entry, symbol, &ordered, &output, operation)?
             } else {
                 render(language, entry, symbol, &ordered, &output, plan.as_ref())?
             };
@@ -2167,6 +2229,17 @@ mod tests {
 
 #[cfg(test)]
 mod list_projection_tests {
+    fn list_length_projection_allowed(interface: &ReviewedProcessInterface) -> bool {
+        reviewed_list_projection(interface) == Some(ListProjection::Length)
+    }
+    fn render_list_length(
+        entry: &str,
+        symbol: &str,
+        fields: &[(String, ApiScalar)],
+        output: &(String, ApiScalar),
+    ) -> Result<String, String> {
+        render_list_projection(entry, symbol, fields, output, ListProjection::Length)
+    }
     use super::*;
     #[test]
     fn projection_candidate_requires_count_contract_and_exact_scalar_interface() {
@@ -2182,6 +2255,34 @@ mod list_projection_tests {
         interface.description = "Count items".into();
         interface.output[0].kind = ApiScalar::Text;
         assert!(!list_length_projection_allowed(&interface));
+    }
+
+    #[test]
+    fn nonempty_requires_explicit_existence_operation_and_boolean_output() {
+        let mut interface: ReviewedProcessInterface = serde_json::from_value(json!({
+            "description":"Check whether any matches exist",
+            "input":[{"name":"text","kind":"text","description":"input"}],
+            "output":[{"name":"found","kind":"boolean","description":"result"}]
+        }))
+        .unwrap();
+        assert_eq!(
+            reviewed_list_projection(&interface),
+            Some(ListProjection::Nonempty)
+        );
+        for purpose in [
+            "Check whether all matches exist",
+            "Check whether no matches exist",
+            "Check whether any match is invalid",
+            "Check whether any matches do not exist",
+            "Count matches",
+            "Validate text",
+        ] {
+            interface.description = purpose.into();
+            assert_eq!(reviewed_list_projection(&interface), None);
+        }
+        interface.description = "Determine whether any matches exist".into();
+        interface.output[0].kind = ApiScalar::Integer;
+        assert_eq!(reviewed_list_projection(&interface), None);
     }
 
     #[test]
@@ -2216,15 +2317,25 @@ mod list_projection_tests {
     #[test]
     #[ignore = "requires pinned cached Node Docker image; first-party fixture only"]
     fn live_owned_projection_selection_and_preflight() {
+        owned_projection_selection_and_preflight(ListProjection::Length);
+    }
+
+    #[test]
+    #[ignore = "requires pinned cached Node Docker image; first-party fixture only"]
+    fn live_owned_nonempty_selection_and_preflight() {
+        owned_projection_selection_and_preflight(ListProjection::Nonempty);
+    }
+
+    fn owned_projection_selection_and_preflight(operation: ListProjection) {
         use composer_intelligence::{CapsuleOptions, analyze_repository, create_feature_capsule};
-        struct Select;
+        struct Select(ListProjection);
         impl CompositionModel for Select {
             fn complete(&self, _: &str, input: &serde_json::Value) -> Result<String, String> {
                 assert!(!input.to_string().contains("expected_output"));
                 let choices = input["input"]["candidates"].as_array().unwrap();
                 let projected = choices
                     .iter()
-                    .find(|c| c["output_projection"]["operation"] == "list_length")
+                    .find(|c| c["output_projection"]["operation"] == self.0.name())
                     .expect("missing typed projection candidate");
                 assert_eq!(projected["symbol"], "default");
                 assert_eq!(projected["output_projection"]["max_items"], 4096);
@@ -2294,28 +2405,28 @@ mod list_projection_tests {
             .verification
             .manifest_sha256;
         let interface: ReviewedProcessInterface = serde_json::from_value(json!({
-            "description":"Count pipe separated items in text",
+            "description":match operation { ListProjection::Length => "Count pipe separated items in text", ListProjection::Nonempty => "Check whether any pipe separated items exist in text" },
             "input":[{"name":"text","kind":"text","description":"input"}],
-            "output":[{"name":"count","kind":"integer","description":"result"}]
+            "output":[{"name":"count","kind":kind(operation.scalar()),"description":"result"}]
         }))
         .unwrap();
         let cases = vec![
             PolyglotContractCase {
                 input: json!({"text":""}),
-                expected_output: json!({"count":0}),
+                expected_output: json!({"count":match operation { ListProjection::Length => json!(0), ListProjection::Nonempty => json!(false) }}),
             },
             PolyglotContractCase {
                 input: json!({"text":"a"}),
-                expected_output: json!({"count":1}),
+                expected_output: json!({"count":match operation { ListProjection::Length => json!(1), ListProjection::Nonempty => json!(true) }}),
             },
             PolyglotContractCase {
                 input: json!({"text":"a|b|c"}),
-                expected_output: json!({"count":3}),
+                expected_output: json!({"count":match operation { ListProjection::Length => json!(3), ListProjection::Nonempty => json!(true) }}),
             },
         ];
         let derived = root.join("derived");
         let component = prepare_library_process(
-            &Select,
+            &Select(operation),
             LibraryProcessRequest {
                 original: &capsule,
                 derived: &derived,
@@ -2345,7 +2456,7 @@ mod list_projection_tests {
         );
         verify_capsule(&component.capsule_root).unwrap();
         let mut wrong = component.clone();
-        wrong.contract_cases[0].expected_output = json!({"count":7});
+        wrong.contract_cases[0].expected_output = json!({"count":match operation { ListProjection::Length => json!(7), ListProjection::Nonempty => json!(true) }});
         assert!(matches!(
             composer_integration::preflight_verified_process_component(
                 &wrong,
@@ -2360,6 +2471,16 @@ mod list_projection_tests {
     #[test]
     #[ignore = "requires local Node; only first-party generated fixtures"]
     fn live_owned_list_length_bridge() {
+        owned_list_bridge(ListProjection::Length);
+    }
+
+    #[test]
+    #[ignore = "requires local Node; only first-party generated fixtures"]
+    fn live_owned_list_nonempty_bridge() {
+        owned_list_bridge(ListProjection::Nonempty);
+    }
+
+    fn owned_list_bridge(operation: ListProjection) {
         use std::{
             io::Write,
             process::{Command, Stdio},
@@ -2391,10 +2512,10 @@ mod list_projection_tests {
             return s==="" ? [] : s.split("|");
         };"#).unwrap();
         let fields = vec![("text".into(), ApiScalar::Text)];
-        let output = ("count".into(), ApiScalar::Integer);
+        let output = ("count".into(), operation.scalar());
         fs::write(
             root.join("bridge.cjs"),
-            render_list_length("index.js", "default", &fields, &output).unwrap(),
+            render_list_projection("index.js", "default", &fields, &output, operation).unwrap(),
         )
         .unwrap();
         let run = |value: &str| {
@@ -2427,7 +2548,7 @@ mod list_projection_tests {
             );
             assert_eq!(
                 serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap(),
-                json!({"count":count})
+                json!({"count":match operation {ListProjection::Length => json!(count), ListProjection::Nonempty => json!(count > 0)}})
             );
         }
         for input in [
