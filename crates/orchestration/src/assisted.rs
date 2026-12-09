@@ -1441,6 +1441,12 @@ pub(crate) fn infer_intent_architecture(
                     {
                         return Err("invalid or over-budget capability inventory".into());
                     }
+                    // Reject inventories that rename or merge explicitly declared
+                    // endpoints while the bounded inventory retry can still recover.
+                    // Never infer edges from independent oracle values.
+                    let inventory = declared_inventory(&ids);
+                    explicit_dependency_edges(requirement, &inventory)?;
+                    check_named_capability_coverage(requirement, &inventory)?;
                     Ok(ids)
                 },
             )?;
@@ -2946,6 +2952,79 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![&"inferred-tree-registry".to_string()]
         );
+    }
+
+    #[test]
+    fn recovery_inventory_retries_unmatched_endpoints_before_detailing() {
+        use std::cell::Cell;
+        struct Model {
+            inventories: Cell<usize>,
+            details: Cell<usize>,
+            recover: bool,
+        }
+        impl CompositionModel for Model {
+            fn complete(&self, system: &str, input: &Value) -> Result<String, String> {
+                if system == INTENT {
+                    return Ok("invalid proposal".into());
+                }
+                if system == CAPABILITY_INVENTORY {
+                    let n = self.inventories.get();
+                    self.inventories.set(n + 1);
+                    if n > 0 {
+                        assert!(
+                            input["validation_feedback"]
+                                .as_str()
+                                .unwrap()
+                                .contains("unmatched endpoint")
+                        );
+                    }
+                    let ids = if self.recover && n > 0 {
+                        vec!["reader", "summarizer"]
+                    } else {
+                        vec!["load-data", "aggregate-data"]
+                    };
+                    return Ok(json!({"ids":ids}).to_string());
+                }
+                assert_eq!(system, NAMED_CAPABILITY);
+                assert_eq!(self.inventories.get(), 2);
+                self.details.set(self.details.get() + 1);
+                let id = input["input"]["subsystem"].as_str().unwrap();
+                let deps = if id == "summarizer" {
+                    vec!["reader"]
+                } else {
+                    vec![]
+                };
+                Ok(json!({"description":"Owned fixture capability","search_queries":["data processing"],"depends_on":deps}).to_string())
+            }
+        }
+        let req =
+            "Build a reader and a summarizer. The summarizer uses the reader's output as input.";
+        let model = Model {
+            inventories: Cell::new(0),
+            details: Cell::new(0),
+            recover: true,
+        };
+        let (_, intent, _) = infer_intent_architecture(&model, req).unwrap();
+        assert_eq!(model.inventories.get(), 2);
+        assert_eq!(model.details.get(), 2);
+        assert!(
+            intent
+                .capabilities
+                .iter()
+                .any(|c| c.id == "summarizer" && c.depends_on == ["reader"])
+        );
+        let model = Model {
+            inventories: Cell::new(0),
+            details: Cell::new(0),
+            recover: false,
+        };
+        assert!(
+            infer_intent_architecture(&model, req)
+                .unwrap_err()
+                .contains("unmatched endpoint")
+        );
+        assert_eq!(model.inventories.get(), 3);
+        assert_eq!(model.details.get(), 0);
     }
 
     #[test]
