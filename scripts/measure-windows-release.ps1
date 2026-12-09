@@ -23,6 +23,71 @@ $exeInfo = Get-Item $exe
 $exeMiB = [math]::Round($exeInfo.Length / 1MB, 3)
 $exeSha256 = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
 
+# A private, non-inheritable job handle owns the probe and its descendants.
+# Attach immediately after Process.Start; this is cleanup for trusted probes,
+# not a sandbox for hostile code (pre-assignment process creation is possible).
+if (-not ("Composer.Performance.ProbeJob" -as [type])) {
+    Add-Type -TypeDefinition @"
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+
+namespace Composer.Performance {
+    public sealed class ProbeJob : IDisposable {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BasicLimits {
+            public long PerProcessUserTimeLimit, PerJobUserTimeLimit;
+            public uint LimitFlags;
+            public UIntPtr MinimumWorkingSetSize, MaximumWorkingSetSize;
+            public uint ActiveProcessLimit;
+            public UIntPtr Affinity;
+            public uint PriorityClass, SchedulingClass;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct IoCounters {
+            public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount;
+            public ulong ReadTransferCount, WriteTransferCount, OtherTransferCount;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ExtendedLimits {
+            public BasicLimits BasicLimitInformation;
+            public IoCounters IoInfo;
+            public UIntPtr ProcessMemoryLimit, JobMemoryLimit, PeakProcessMemoryUsed, PeakJobMemoryUsed;
+        }
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+        private static extern SafeFileHandle CreateJobObject(IntPtr attributes, string name);
+        [DllImport("kernel32.dll", SetLastError=true)]
+        private static extern bool SetInformationJobObject(SafeFileHandle job, int infoClass, ref ExtendedLimits limits, uint length);
+        [DllImport("kernel32.dll", SetLastError=true)]
+        private static extern bool AssignProcessToJobObject(SafeFileHandle job, IntPtr process);
+        private SafeFileHandle handle;
+        public ProbeJob() {
+            handle = CreateJobObject(IntPtr.Zero, null);
+            if (handle.IsInvalid) {
+                int error = Marshal.GetLastWin32Error();
+                handle.Dispose();
+                throw new Win32Exception(error);
+            }
+            var limits = new ExtendedLimits();
+            limits.BasicLimitInformation.LimitFlags = 0x2000; // KILL_ON_JOB_CLOSE
+            if (!SetInformationJobObject(handle, 9, ref limits, (uint)Marshal.SizeOf(typeof(ExtendedLimits)))) {
+                int error = Marshal.GetLastWin32Error();
+                handle.Dispose();
+                throw new Win32Exception(error);
+            }
+        }
+        public void Attach(Process process) {
+            if (!AssignProcessToJobObject(handle, process.Handle))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+        public void Dispose() { handle.Dispose(); }
+    }
+}
+"@
+}
+
 function Invoke-ComposerProbe {
     param([string]$Binary)
 
@@ -35,9 +100,12 @@ function Invoke-ComposerProbe {
     $startInfo.RedirectStandardError = $true
     $startInfo.CreateNoWindow = $true
 
+    $job = [Composer.Performance.ProbeJob]::new()
+    $process = $null
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
-    $process = [System.Diagnostics.Process]::Start($startInfo)
     try {
+        $process = [System.Diagnostics.Process]::Start($startInfo)
+        $job.Attach($process)
         $stdoutTask = $process.StandardOutput.ReadToEndAsync()
         $stderrTask = $process.StandardError.ReadToEndAsync()
         $peakBytes = 0L
@@ -79,8 +147,11 @@ function Invoke-ComposerProbe {
         $peakMiB = [math]::Round($peakBytes / 1MB, 3)
         $elapsedMs = [math]::Round($watch.Elapsed.TotalMilliseconds, 3)
     } finally {
+        # Close the job even if the root already exited and a descendant kept
+        # a redirected pipe open. The direct-process fallback covers attach failure.
+        $job.Dispose()
         try {
-            if (-not $process.HasExited) {
+            if ($null -ne $process -and -not $process.HasExited) {
                 try {
                     $process.Kill()
                 } catch [System.InvalidOperationException] {
@@ -91,7 +162,7 @@ function Invoke-ComposerProbe {
                 }
             }
         } finally {
-            $process.Dispose()
+            if ($null -ne $process) { $process.Dispose() }
         }
     }
 
