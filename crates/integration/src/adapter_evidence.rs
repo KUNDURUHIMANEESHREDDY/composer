@@ -561,6 +561,38 @@ mod tests {
     }
 
     #[test]
+    fn portable_measurement_binds_reviewed_contract_cases() {
+        let mut f = fixture();
+        let deps = f.root.join("staged-deps");
+        fs::create_dir(&deps).unwrap();
+        let first =
+            portable_measurement::measure(&f.capsule, &deps, &f.contracts, &f.review, |id| {
+                Ok(id.into())
+            })
+            .unwrap();
+        fs::write(&f.contracts, br#"[{"input":3,"expected_output":6}]"#).unwrap();
+        assert!(
+            portable_measurement::measure(&f.capsule, &deps, &f.contracts, &f.review, |_| panic!(
+                "must reject stale review"
+            ))
+            .is_err()
+        );
+        f.review.contracts_sha256 = read_contracts(&f.contracts).unwrap().0;
+        let second =
+            portable_measurement::measure(&f.capsule, &deps, &f.contracts, &f.review, |id| {
+                Ok(id.into())
+            })
+            .unwrap();
+        assert_ne!(first.contracts_sha256, second.contracts_sha256);
+        assert_ne!(first.implementation_sha256, second.implementation_sha256);
+        assert_eq!(first.manifest_sha256, second.manifest_sha256);
+        assert_eq!(
+            first.dependency_staging_sha256,
+            second.dependency_staging_sha256
+        );
+    }
+
+    #[test]
     fn portable_measurement_rejects_tampering_and_overlapping_roots() {
         let f = fixture();
         let deps = f.root.join("staged-deps");

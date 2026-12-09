@@ -424,6 +424,211 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires exact cached Python image; first-party fixture and existing isolated preflight only"]
+    fn live_measured_binding_durable_admission() {
+        use composer_integration::{
+            AdapterLanguage, PolyglotComponent, PolyglotContractCase, ProcessAdapterReview,
+            preflight_verified_process_component,
+        };
+        use composer_intelligence::{
+            CapsuleManifest, CapsuleOptions, SourceLanguage, analyze_repository,
+            create_feature_capsule,
+        };
+        use std::{fs, path::PathBuf};
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = std::env::temp_dir().join(format!(
+            "composer-measured-binding-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let scratch = Scratch(root);
+        let root = &scratch.0;
+        let source = root.join("source");
+        let deps = root.join("dependencies");
+        let ledger_path = root.join("ledger");
+        for path in [&source, &deps, &ledger_path] {
+            fs::create_dir(path).unwrap();
+        }
+        let script = "import json,sys\ndef uppercase(text):\n    return text.upper()\nif __name__=='__main__':\n    print(json.dumps({'output': uppercase(json.load(sys.stdin)['input'])}))\n";
+        fs::write(source.join("main.py"), script).unwrap();
+        fs::write(source.join("LICENSE"), "MIT first-party fixture\n").unwrap();
+        let graph = analyze_repository(&source).unwrap();
+        let seed = graph
+            .symbols
+            .iter()
+            .find(|s| s.name == "uppercase")
+            .unwrap();
+        let capsule = root.join("capsule");
+        create_feature_capsule(
+            &graph,
+            &CapsuleOptions {
+                capability_id: "fixture".into(),
+                description: "fixture".into(),
+                seed_symbol_ids: vec![seed.id.clone()],
+                output_dir: capsule.clone(),
+            },
+        )
+        .unwrap();
+        let manifest_path = capsule.join("manifest.json");
+        let mut manifest: CapsuleManifest =
+            serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+        manifest.source_repository_url = Some("https://example.invalid/fixture".into());
+        manifest.source_commit_sha = Some("a".repeat(40));
+        fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let (c, _, input, expected_frame) = fixture();
+        // Independent fixed expectations for this repository-authored test.
+        // This synthetic approval is not an owner approval for real upstream code.
+        let cases = vec![
+            PolyglotContractCase {
+                input: serde_json::json!({"input":"abc"}),
+                expected_output: serde_json::json!({"output":"ABC"}),
+            },
+            PolyglotContractCase {
+                input: serde_json::json!({"input":"aZ9"}),
+                expected_output: serde_json::json!({"output":"AZ9"}),
+            },
+        ];
+        let contracts = root.join("contracts.json");
+        let original_cases = serde_json::to_vec(&cases).unwrap();
+        fs::write(&contracts, &original_cases).unwrap();
+        let review = ProcessAdapterReview {
+            manifest_sha256: digest(&fs::read(&manifest_path).unwrap()),
+            repository_url: manifest.source_repository_url.unwrap(),
+            commit_sha: manifest.source_commit_sha.unwrap(),
+            entrypoint: "main.py".into(),
+            contracts_sha256: digest(&original_cases),
+            runtime_image_id:
+                "sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7".into(),
+            source: AdapterLanguage::Python,
+            target: AdapterLanguage::JavaScript,
+            license_reviewed: true,
+            dependency_closure_reviewed: true,
+            interface_reviewed: true,
+            independent_contract_reviewed: true,
+        };
+        let prepare = |r: &ProcessAdapterReview| {
+            PortableExecutionBinding::prepare_from_staged_artifacts(
+                "1".repeat(64),
+                &c,
+                &capsule,
+                &deps,
+                &contracts,
+                r,
+                "e".repeat(64),
+                &input,
+            )
+        };
+        let (binding, measurement) = prepare(&review).unwrap();
+        assert_eq!(
+            binding.implementation.implementation_sha256,
+            measurement.implementation_sha256
+        );
+        assert_eq!(
+            binding.implementation.dependencies_sha256,
+            measurement.dependency_staging_sha256
+        );
+        assert_eq!(
+            binding.implementation.runtime_sha256,
+            review.runtime_image_id.strip_prefix("sha256:").unwrap()
+        );
+        assert_eq!(measurement.contracts_sha256, review.contracts_sha256);
+        let approved = binding.binding_sha256().unwrap();
+        let ledger = DurablePortableExecutionLedger::open(&ledger_path).unwrap();
+        assert_eq!(
+            ledger.register_approved(binding.clone(), &c, &input, &"0".repeat(64)),
+            Err(PortableBindingError::Approval)
+        );
+        // The old approval must fail even when a new case file and its review
+        // digest are both supplied. No execution is attempted for mutations.
+        let changed_cases = br#"[{"input":{"input":"abc"},"expected_output":{"output":"WRONG"}}]"#;
+        fs::write(&contracts, changed_cases).unwrap();
+        assert!(matches!(
+            prepare(&review),
+            Err(PortableBindingError::Observation)
+        ));
+        let mut changed_review = review.clone();
+        changed_review.contracts_sha256 = digest(changed_cases);
+        let (changed, _) = prepare(&changed_review).unwrap();
+        assert_ne!(changed.binding_sha256().unwrap(), approved);
+        assert_eq!(
+            ledger.register_approved(changed, &c, &input, &approved),
+            Err(PortableBindingError::Approval)
+        );
+        fs::write(&contracts, &original_cases).unwrap();
+        // Staged dependency mutation also invalidates the old approval.
+        fs::write(deps.join("fixture.bin"), b"not a real dependency").unwrap();
+        let (changed, _) = prepare(&review).unwrap();
+        assert_eq!(
+            ledger.register_approved(changed, &c, &input, &approved),
+            Err(PortableBindingError::Approval)
+        );
+        fs::remove_file(deps.join("fixture.bin")).unwrap();
+        // Source mutation fails against the reviewed manifest.
+        fs::write(capsule.join("source/main.py"), b"changed").unwrap();
+        assert!(matches!(
+            prepare(&review),
+            Err(PortableBindingError::Observation)
+        ));
+        fs::write(capsule.join("source/main.py"), script).unwrap();
+        assert_eq!(prepare(&review).unwrap().0, binding);
+        ledger
+            .register_approved(binding.clone(), &c, &input, &approved)
+            .unwrap();
+        // Use the existing isolated JSON verifier with the exact reviewed
+        // cases. It returns success only after actual output equality checks;
+        // it does NOT return captured CV01 bytes. The test encodes the known
+        // verified expected value for ledger admission, not a raw worker frame.
+        let component = PolyglotComponent {
+            capsule_root: capsule.clone(),
+            language: SourceLanguage::Python,
+            entrypoint: review.entrypoint.clone(),
+            runtime_image_id: review.runtime_image_id.clone(),
+            contract_cases: serde_json::from_slice(&original_cases).unwrap(),
+        };
+        assert_eq!(component.contract_cases.len(), 2);
+        preflight_verified_process_component(&component, &root.join("preflight")).unwrap();
+        let (observed, after) = prepare(&review).unwrap();
+        assert_eq!(observed, binding);
+        assert_eq!(after, measurement);
+        let evidence=serde_json::to_vec(&serde_json::json!({
+            "fixture_only":true,"verifier":"preflight_verified_process_component",
+            "verified_cases":2,"contracts_sha256":measurement.contracts_sha256,
+            "binding_sha256":approved,"cv01_output_origin":"verified_expected_value_not_captured_worker_frame"
+        })).unwrap();
+        let receipt = ledger
+            .record_host_verified_result(&observed, &c, &input, &expected_frame, &evidence)
+            .unwrap();
+        let reopened = DurablePortableExecutionLedger::open(&ledger_path).unwrap();
+        let wrong = c.encode_output_frame(&value("output", "WRONG")).unwrap();
+        assert_eq!(
+            reopened.accept_once(&receipt, &c, &input, &wrong, &evidence),
+            Err(PortableBindingError::Receipt)
+        );
+        assert_eq!(
+            reopened
+                .accept_once(&receipt, &c, &input, &expected_frame, &evidence)
+                .unwrap(),
+            value("output", "ABC")
+        );
+        assert_eq!(
+            reopened.accept_once(&receipt, &c, &input, &expected_frame, &evidence),
+            Err(PortableBindingError::Replay)
+        );
+        println!(
+            "first-party measured binding: 2 isolated JSON cases passed; contract, dependency, source, approval, output and replay controls passed; CV01 encoded verified expected value"
+        );
+    }
+
+    #[test]
     fn approved_record_is_admitted_once() {
         let (c, b, i, o) = fixture();
         let mut l = registered(&c, &b, &i);

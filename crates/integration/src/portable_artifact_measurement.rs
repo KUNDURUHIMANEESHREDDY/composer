@@ -267,8 +267,8 @@ pub(super) fn measure(
     let deps = inventory(&dependencies)?;
     let entrypoint = portable_path(&r.entrypoint)?;
     let implementation_sha256 = fingerprint(
-        "composer-portable-implementation-v1",
-        &(&files, &entrypoint, &r.source, &r.target),
+        "composer-portable-reviewed-implementation-v2",
+        &(&files, &entrypoint, &r.source, &r.target, &contracts_sha256),
     )?;
     let dependency_staging_sha256 = fingerprint("composer-portable-dependency-staging-v1", &deps)?;
     let runtime_image_id = inspect(&r.runtime_image_id)?;
