@@ -104,3 +104,35 @@ JavaScript and C++ in this slice; native FFI dispatch supports the
 owned scalar/vector signature format. Structured ABI dispatch,
 native imports, WASM, API and broader discovery integration are not
 implemented here. No model or metadata can grant review authority.
+
+## Explicit handoff from public process discovery
+
+The discovery CLI retains its existing discover and construct modes.
+The new explicit handoff command is:
+
+    composer-discovered-graph dispatch <approved-packet-sha256> <packet.json> <discovery-report.json>
+
+Use the exact saved JSON output of the existing discovery-only command.
+After independent review of the capsule, source, interface, runtime,
+contracts, surrounding components and destination, the dispatch packet
+may include discovery_binding: {report_sha256, slot}. report_sha256 is
+the SHA256 of the exact saved report bytes; slot is the candidate's
+numeric discovery slot. Obtain the approved packet digest independently,
+after including this binding. Do not generate approvals from discovery
+or model output.
+
+The handoff accepts exactly one Python or JavaScript process route whose
+reviewed repository URL, commit, language and entrypoint match exactly
+one candidate in that slot. Duplicate slots/candidates, missing or
+changed reports and wrong packet digests are rejected. Discovery reports
+must identify themselves as discovery-only, non-authorizing and
+behavior-unverified. A discovery-bound packet cannot enter the older
+dispatcher without its report. Successful validation calls the existing
+reviewed dispatcher, which rechecks capsule hashes, contracts, runtime
+and independent review before executing and publishing.
+
+This is an explicit reviewed handoff, not autonomous acquisition or
+review. The report is untrusted and its digest is not a signature;
+a caller can fabricate a report but cannot thereby satisfy independent
+artifact review. The existing graph constructor is unchanged. Current
+public discovery inventories do not expose native ABI candidates.

@@ -27,6 +27,14 @@ struct Request {
     after_component: usize,
     contracts: Vec<PolyglotContractCase>,
     routes: Vec<Route>,
+    #[serde(default)]
+    discovery_binding: Option<DiscoveryBinding>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiscoveryBinding {
+    report_sha256: String,
+    slot: usize,
 }
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -129,6 +137,95 @@ fn process_language(l: AdapterLanguage) -> Result<SourceLanguage, String> {
 /// No fallback after execution failure; the shared verifier owns publication.
 pub fn dispatch_reviewed_adapter(packet: &[u8], approved_sha256: &str) -> Result<Value, String> {
     let req = parse(packet, approved_sha256)?;
+    if req.discovery_binding.is_some() {
+        return Err("discovery-bound packet requires its exact discovery report".into());
+    }
+    execute_reviewed(req, approved_sha256)
+}
+
+/// The report is an untrusted discovery artifact, never review authority.
+/// The separately approved packet binds its exact bytes and slot. The
+/// existing public discovery path currently emits Python/JavaScript only.
+pub fn dispatch_discovered_adapter(
+    packet: &[u8],
+    approved_sha256: &str,
+    report: &[u8],
+) -> Result<Value, String> {
+    let req = parse(packet, approved_sha256)?;
+    validate_discovery_binding(&req, report)?;
+    let report_sha256 = digest(report);
+    let slot = req
+        .discovery_binding
+        .as_ref()
+        .ok_or("missing discovery binding")?
+        .slot;
+    let mut result = execute_reviewed(req, approved_sha256)?;
+    result["discovery_binding"] = json!({"report_sha256": report_sha256, "slot": slot,
+        "candidate_identity_matched":true,"discovery_granted_authority":false});
+    Ok(result)
+}
+fn validate_discovery_binding(req: &Request, report: &[u8]) -> Result<(), String> {
+    let binding = req
+        .discovery_binding
+        .as_ref()
+        .ok_or("missing discovery binding")?;
+    if report.len() > 2 * MAX_PACKET || digest(report) != binding.report_sha256 {
+        return Err("discovery report digest mismatch or size exceeded".into());
+    }
+    let v: Value = serde_json::from_slice(report).map_err(|e| e.to_string())?;
+    if v["discovery_only"] != true
+        || v["execution_authorized"] != false
+        || v["behavior_verified"] != false
+    {
+        return Err("expected unprivileged discovery-only report".into());
+    }
+    let slots = v["slots"].as_array().ok_or("missing discovery slots")?;
+    let mut matched = slots
+        .iter()
+        .filter(|s| s["slot"].as_u64() == Some(binding.slot as u64));
+    let slot = matched.next().ok_or("discovery slot missing")?;
+    if matched.next().is_some() {
+        return Err("duplicate discovery slot".into());
+    }
+    let candidates = slot["candidates"]
+        .as_array()
+        .ok_or("missing discovered candidates")?;
+    if candidates.is_empty() || candidates.len() > 128 {
+        return Err("invalid discovered candidate count".into());
+    }
+    if req.routes.len() != 1 {
+        return Err("public discovery handoff currently requires one process route".into());
+    }
+    let Route::ProcessBridge { review, .. } = &req.routes[0] else {
+        return Err("public discovery has no native ABI candidate inventory".into());
+    };
+    let language = match review.source {
+        AdapterLanguage::Python => "Python",
+        AdapterLanguage::JavaScript => "JavaScript",
+        _ => return Err("public discovery handoff supports Python and JavaScript".into()),
+    };
+    let entry = review
+        .entrypoint
+        .to_str()
+        .ok_or("invalid reviewed entrypoint")?;
+    let count = candidates
+        .iter()
+        .filter(|c| {
+            c["repository"].as_str() == Some(review.repository_url.as_str())
+                && c["commit"].as_str() == Some(review.commit_sha.as_str())
+                && c["language"].as_str() == Some(language)
+                && c["entrypoint"]
+                    .as_str()
+                    .is_some_and(|p| Path::new(p) == Path::new(entry))
+        })
+        .count();
+    if count != 1 {
+        return Err("reviewed route must match exactly one discovered source identity".into());
+    }
+    Ok(())
+}
+
+fn execute_reviewed(req: Request, approved_sha256: &str) -> Result<Value, String> {
     let output = req
         .options
         .output_root
@@ -446,5 +543,92 @@ int main(){std::string s;std::getline(std::cin,s);auto p=s.find('[');auto q=s.fi
             "original\n"
         );
         println!("process and FFI dispatched; missing review blocked without publication");
+
+        let python = capsule(
+            "discovered-python",
+            &[(
+                "main.py",
+                "import sys,json\ndef combine(args): return {'result':2*args[0]+args[1]}\nif __name__=='__main__': print(json.dumps(combine(json.load(sys.stdin)['args'])))\n",
+            )],
+            "combine",
+        );
+        let mut reviewed = review(&python, "main.py");
+        reviewed["source"] = json!("python");
+        reviewed["runtime_image_id"] = json!(std::env::var("COMPOSER_PYTHON_IMAGE_ID").unwrap());
+        packet["routes"] = json!([{"kind":"process_bridge","capsule":python,"review":reviewed}]);
+        packet["options"]["output_root"] = json!(root.join("discovered-output"));
+        let report = json!({"discovery_only":true,"execution_authorized":false,"behavior_verified":false,
+            "slots":[{"slot":1,"candidates":[{"repository":"https://github.com/example/fixture.git","commit":"a".repeat(40),
+                "language":"Python","entrypoint":"main.py","description":"fixture","declared_license":"MIT"}]}]});
+        let report_bytes = serde_json::to_vec(&report).unwrap();
+        packet["discovery_binding"] = json!({"slot":1,"report_sha256":digest(&report_bytes)});
+        let bytes = serde_json::to_vec(&packet).unwrap();
+        let approved = digest(&bytes);
+        assert!(
+            dispatch_reviewed_adapter(&bytes, &approved)
+                .unwrap_err()
+                .contains("exact discovery report")
+        );
+        assert!(
+            dispatch_discovered_adapter(&bytes, &approved, b"{}")
+                .unwrap_err()
+                .contains("digest mismatch")
+        );
+        assert!(
+            dispatch_discovered_adapter(&bytes, &"0".repeat(64), &report_bytes)
+                .unwrap_err()
+                .contains("packet digest")
+        );
+        let mut wrong = report.clone();
+        wrong["slots"][0]["candidates"][0]["commit"] = json!("b".repeat(40));
+        let wrong_bytes = serde_json::to_vec(&wrong).unwrap();
+        let mut wrong_packet = packet.clone();
+        wrong_packet["discovery_binding"]["report_sha256"] = json!(digest(&wrong_bytes));
+        let wrong_packet_bytes = serde_json::to_vec(&wrong_packet).unwrap();
+        assert!(
+            dispatch_discovered_adapter(
+                &wrong_packet_bytes,
+                &digest(&wrong_packet_bytes),
+                &wrong_bytes
+            )
+            .unwrap_err()
+            .contains("exactly one discovered")
+        );
+        let mut duplicate = report.clone();
+        duplicate["slots"][0]["candidates"]
+            .as_array_mut()
+            .unwrap()
+            .push(report["slots"][0]["candidates"][0].clone());
+        let duplicate_bytes = serde_json::to_vec(&duplicate).unwrap();
+        wrong_packet["discovery_binding"]["report_sha256"] = json!(digest(&duplicate_bytes));
+        let wrong_packet_bytes = serde_json::to_vec(&wrong_packet).unwrap();
+        assert!(
+            dispatch_discovered_adapter(
+                &wrong_packet_bytes,
+                &digest(&wrong_packet_bytes),
+                &duplicate_bytes
+            )
+            .unwrap_err()
+            .contains("exactly one discovered")
+        );
+        assert!(!root.join("discovered-output").exists());
+        let result = dispatch_discovered_adapter(&bytes, &approved, &report_bytes).unwrap();
+        assert_eq!(result["executed_route"], "process_bridge");
+        assert_eq!(
+            result["discovery_binding"]["candidate_identity_matched"],
+            true
+        );
+        assert_eq!(
+            result["discovery_binding"]["discovery_granted_authority"],
+            false
+        );
+        assert!(root.join("discovered-output").is_dir());
+        assert_eq!(
+            fs::read_to_string(target.join("README.md")).unwrap(),
+            "original\n"
+        );
+        println!(
+            "discovery-bound process dispatched; wrong report, source, digest, duplicate and bypass rejected"
+        );
     }
 }

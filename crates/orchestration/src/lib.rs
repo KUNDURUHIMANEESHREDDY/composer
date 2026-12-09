@@ -221,4 +221,4 @@ pub use inferred_structured_graph::{
 pub use autonomous_sources::discover_requirement_sources_with_apis;
 
 mod adapter_dispatch;
-pub use adapter_dispatch::dispatch_reviewed_adapter;
+pub use adapter_dispatch::{dispatch_discovered_adapter, dispatch_reviewed_adapter};
