@@ -1,0 +1,227 @@
+//! Explicit opt-in: requires installed Python and Node. Executes only
+//! repository-authored codec fixtures, never discovered code.
+use composer_core::{
+    CAPABILITY_CONTRACT_VERSION, CapabilityContract, ContractField, ContractType as T,
+    ContractValue as V, MAX_CAPABILITY_FRAME_BYTES, NetworkRequirement, RuntimeRequirements,
+    StorageRequirement,
+};
+use std::{
+    collections::BTreeMap,
+    io::Write,
+    path::PathBuf,
+    process::{Command, Output, Stdio},
+};
+
+fn field(name: &str, data_type: T) -> ContractField {
+    ContractField {
+        name: name.into(),
+        description: "interop fixture".into(),
+        data_type,
+        unit: None,
+    }
+}
+fn list(item: T) -> T {
+    T::List {
+        item: Box::new(item),
+    }
+}
+fn record(fields: Vec<(&str, V)>) -> V {
+    V::Record(
+        fields
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect::<BTreeMap<_, _>>(),
+    )
+}
+fn contract(fields: Vec<ContractField>) -> CapabilityContract {
+    CapabilityContract {
+        schema_version: CAPABILITY_CONTRACT_VERSION,
+        capability_id: "interop".into(),
+        revision: 1,
+        description: "CV01 fixture".into(),
+        inputs: fields.clone(),
+        outputs: fields,
+        dependencies: vec![],
+        runtime: RuntimeRequirements {
+            network: NetworkRequirement::None,
+            storage: StorageRequirement::None,
+            minimum_memory_bytes: None,
+            maximum_duration_ms: None,
+        },
+    }
+}
+fn fixture() -> (CapabilityContract, V) {
+    let c = contract(vec![
+        field("binary", T::Bytes),
+        field("flags", list(T::Boolean)),
+        field("floats", list(T::Float64)),
+        field(
+            "integers",
+            list(T::Integer {
+                minimum: i64::MIN,
+                maximum: i64::MAX,
+            }),
+        ),
+        field(
+            "nested",
+            T::Record {
+                fields: vec![
+                    field(
+                        "nothing",
+                        T::Nullable {
+                            value: Box::new(T::Text),
+                        },
+                    ),
+                    field("text", T::Text),
+                ],
+            },
+        ),
+    ]);
+    let v = record(vec![
+        ("binary", V::Bytes(vec![0, 255, 128])),
+        ("flags", V::List(vec![V::Boolean(true), V::Boolean(false)])),
+        (
+            "floats",
+            V::List(vec![
+                V::Float64(-0.0),
+                V::Float64(1.5),
+                V::Float64(f64::from_bits(1)),
+            ]),
+        ),
+        (
+            "integers",
+            V::List(vec![
+                V::Integer(i64::MIN),
+                V::Integer(i64::MAX),
+                V::Integer(9_007_199_254_740_993),
+            ]),
+        ),
+        (
+            "nested",
+            record(vec![
+                ("nothing", V::Null),
+                ("text", V::Text("\u{feff}caf\u{e9}\u{1f600}\0".into())),
+            ]),
+        ),
+    ]);
+    (c, v)
+}
+fn peer(runtime: &str, mode: &str, input: &[u8]) -> Output {
+    let script = if runtime == "python" {
+        "peer.py"
+    } else {
+        "peer.cjs"
+    };
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/cv01")
+        .join(script);
+    let mut child = Command::new(runtime)
+        .arg(path)
+        .arg(mode)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("installed first-party fixture runtime");
+    // Peers read to EOF (bounded) before writing. No shell or remote code.
+    if let Some(mut stdin) = child.stdin.take() {
+        let result = stdin.write_all(input);
+        // An oversized/malformed test peer may exit before consuming the input.
+        if let Err(e) = result {
+            assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe);
+        }
+    }
+    child.wait_with_output().expect("peer finished")
+}
+fn ok(runtime: &str, mode: &str, input: &[u8]) -> Vec<u8> {
+    let result = peer(runtime, mode, input);
+    assert!(
+        result.status.success(),
+        "{runtime} {mode} failed: {:?}",
+        result.status
+    );
+    assert!(result.stderr.is_empty());
+    result.stdout
+}
+#[test]
+#[ignore = "requires installed Python and Node; first-party fixtures only"]
+fn three_runtime_native_fixture_and_round_trip() {
+    let (c, v) = fixture();
+    let rust = c.encode_input_frame(&v).unwrap();
+    for runtime in ["python", "node"] {
+        let native = ok(runtime, "fixture", &[]);
+        assert_eq!(native, rust, "{runtime} native encoding");
+        let decoded = c.decode_output_frame(&native).unwrap();
+        assert_eq!(c.encode_output_frame(&decoded).unwrap(), rust);
+        assert_eq!(ok(runtime, "echo", &rust), rust);
+    }
+    for (a, b) in [("python", "node"), ("node", "python")] {
+        let first = ok(a, "echo", &rust);
+        let second = ok(b, "echo", &first);
+        assert_eq!(second, rust);
+        assert_eq!(
+            c.encode_output_frame(&c.decode_output_frame(&second).unwrap())
+                .unwrap(),
+            rust
+        );
+    }
+    println!("8 peer exchanges passed; exact native encoding and both three-runtime directions");
+}
+#[test]
+#[ignore = "requires installed Python and Node; first-party fixtures only"]
+fn bounded_large_frames_and_empty_records() {
+    let c = contract(vec![field("data", T::Bytes)]);
+    let large = record(vec![("data", V::Bytes(vec![0xAB; 1024 * 1024 - 4]))]);
+    let frame = c.encode_input_frame(&large).unwrap();
+    for runtime in ["python", "node"] {
+        assert_eq!(ok(runtime, "echo", &frame), frame);
+        assert_eq!(
+            ok(runtime, "echo", b"CV01\x08\0\0\0\0"),
+            b"CV01\x08\0\0\0\0"
+        );
+    }
+    println!("4 peer exchanges passed; maximum valid binary payload and empty wire record");
+}
+#[test]
+#[ignore = "requires installed Python and Node; first-party fixtures only"]
+fn malformed_frames_rejected_by_both_peers() {
+    let (c, v) = fixture();
+    let good = c.encode_input_frame(&v).unwrap();
+    let mut trailing = good.clone();
+    trailing.push(0);
+    let mut deep = b"CV01".to_vec();
+    for _ in 0..9 {
+        deep.extend_from_slice(b"\x07\0\0\0\x01");
+    }
+    deep.push(0);
+    let malformed = vec![
+        b"CV02\0".to_vec(),
+        b"CV01\xff".to_vec(),
+        good[..good.len() - 1].to_vec(),
+        trailing,
+        b"CV01\x05\0\0\0\x01\xff".to_vec(),
+        b"CV01\x04\x7f\xf0\0\0\0\0\0\0".to_vec(),
+        b"CV01\x06\xff\xff\xff\xff".to_vec(),
+        b"CV01\x07\xff\xff\xff\xff".to_vec(),
+        b"CV01\x08\0\0\0\x02\0\0\0\x01a\0\0\0\0\x01a\0".to_vec(),
+        b"CV01\x08\0\0\0\x02\0\0\0\x01b\0\0\0\0\x01a\0".to_vec(),
+        deep,
+        vec![0; MAX_CAPABILITY_FRAME_BYTES + 1],
+    ];
+    for runtime in ["python", "node"] {
+        for (index, frame) in malformed.iter().enumerate() {
+            let result = peer(runtime, "echo", frame);
+            assert_eq!(result.status.code(), Some(2), "{runtime} negative {index}");
+            assert!(result.stdout.is_empty());
+            assert_eq!(
+                String::from_utf8_lossy(&result.stderr).trim(),
+                "CV01 rejected"
+            );
+            // Selected contract cannot accept any of these malformed frames.
+            assert!(c.decode_input_frame(frame).is_err());
+        }
+    }
+    println!(
+        "24 malformed peer exchanges rejected; Rust contract decoder also rejected each frame"
+    );
+}
