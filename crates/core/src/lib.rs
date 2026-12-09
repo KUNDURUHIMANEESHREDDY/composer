@@ -4,6 +4,7 @@ mod architecture;
 mod capability_contract;
 mod capability_edges;
 mod capability_values;
+mod capability_wire;
 mod specification;
 
 pub use architecture::{
@@ -28,3 +29,5 @@ pub use capability_contract::{
 pub use capability_values::{CapabilityValueError, ContractValue};
 
 pub use capability_edges::{CapabilityEdge, CapabilityEdgeError, CapabilityFieldMapping};
+
+pub use capability_wire::{CapabilityWireError, MAX_CAPABILITY_FRAME_BYTES};
