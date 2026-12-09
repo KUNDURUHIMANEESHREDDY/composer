@@ -26,6 +26,47 @@ const MAX_INFO_REQUESTS: usize = 12;
 const MAX_CANDIDATES: usize = 5;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(45);
 
+// Only advisory discovery installs this deadline. Nested scopes cannot
+// extend an outer deadline. Construction and other callers are unchanged.
+thread_local! {
+    static PUBLIC_METADATA_DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+#[must_use]
+pub struct PublicMetadataBudget {
+    previous: Option<Instant>,
+    // Thread-local guard must not migrate between threads.
+    _thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+impl PublicMetadataBudget {
+    pub fn start(duration: Duration) -> Self {
+        let proposed = Instant::now() + duration.min(Duration::from_secs(120));
+        let previous = PUBLIC_METADATA_DEADLINE.with(|cell| {
+            let old = cell.get();
+            cell.set(Some(old.map_or(proposed, |old| old.min(proposed))));
+            old
+        });
+        Self {
+            previous,
+            _thread: std::marker::PhantomData,
+        }
+    }
+    pub fn exhausted() -> bool {
+        PUBLIC_METADATA_DEADLINE.with(|cell| cell.get().is_some_and(|d| Instant::now() >= d))
+    }
+}
+impl Drop for PublicMetadataBudget {
+    fn drop(&mut self) {
+        PUBLIC_METADATA_DEADLINE.with(|cell| cell.set(self.previous));
+    }
+}
+fn metadata_timeout(timeout: Duration) -> Duration {
+    PUBLIC_METADATA_DEADLINE.with(|cell| {
+        cell.get().map_or(timeout, |d| {
+            timeout.min(d.saturating_duration_since(Instant::now()))
+        })
+    })
+}
+
 #[derive(Debug, Clone)]
 pub struct ExternalDiscoveryOptions {
     /// Query for Cargo's crates.io search (not raw GitHub site search).
@@ -97,7 +138,14 @@ pub(crate) fn bounded_command_with_timeout(
         }
     };
     emit("start", None);
-    let result = bounded_command_inner(command, operation, timeout);
+    let timeout = metadata_timeout(timeout);
+    let result = if timeout.is_zero() {
+        Err(VerifiedRustError::Dependency(
+            "public metadata slot budget exhausted".into(),
+        ))
+    } else {
+        bounded_command_inner(command, operation, timeout)
+    };
     emit("finish", Some(result.is_ok()));
     result
 }
@@ -776,6 +824,58 @@ pub fn discover_external_rust(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metadata_budget_slow_child_fixture() {
+        if std::env::var_os("COMPOSER_METADATA_SLOW_CHILD_FIXTURE").is_some() {
+            thread::sleep(Duration::from_secs(5));
+        }
+    }
+
+    #[test]
+    fn metadata_budget_interrupts_blocking_child() {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "external_discovery::tests::metadata_budget_slow_child_fixture",
+                "--nocapture",
+            ])
+            .env("COMPOSER_METADATA_SLOW_CHILD_FIXTURE", "1");
+        let start = Instant::now();
+        let _budget = PublicMetadataBudget::start(Duration::from_millis(150));
+        let err = bounded_command(&mut command, "fixture").unwrap_err();
+        assert!(err.to_string().contains("timed out"));
+        assert!(start.elapsed() < Duration::from_secs(3));
+        assert!(PublicMetadataBudget::exhausted());
+    }
+
+    #[test]
+    fn public_metadata_budget_caps_calls_and_resets_between_slots() {
+        assert_eq!(
+            metadata_timeout(Duration::from_secs(45)),
+            Duration::from_secs(45)
+        );
+        {
+            let _budget = PublicMetadataBudget::start(Duration::from_millis(40));
+            assert!(metadata_timeout(Duration::from_secs(45)) <= Duration::from_millis(40));
+            {
+                let _nested = PublicMetadataBudget::start(Duration::from_secs(120));
+                assert!(metadata_timeout(Duration::from_secs(45)) <= Duration::from_millis(40));
+            }
+            thread::sleep(Duration::from_millis(60));
+            assert!(PublicMetadataBudget::exhausted());
+            let err = bounded_command(
+                &mut Command::new("composer-nonexistent-test-executable"),
+                "fixture",
+            )
+            .unwrap_err();
+            assert!(err.to_string().contains("slot budget exhausted"));
+        }
+        assert!(!PublicMetadataBudget::exhausted());
+        let _next = PublicMetadataBudget::start(Duration::from_secs(1));
+        assert!(!PublicMetadataBudget::exhausted());
+    }
 
     #[test]
     fn discovery_uses_isolated_git_metadata_command() {

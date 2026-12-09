@@ -189,6 +189,9 @@ fn validate_discovery_binding(req: &Request, report: &[u8]) -> Result<(), String
         return Err("discovery report digest mismatch or size exceeded".into());
     }
     let v: Value = serde_json::from_slice(report).map_err(|e| e.to_string())?;
+    if v.get("partial").is_some_and(|p| p != false) {
+        return Err("partial discovery report requires completed discovery".into());
+    }
     if v["discovery_only"] != true
         || v["execution_authorized"] != false
         || v["behavior_verified"] != false
@@ -407,6 +410,41 @@ fn execute_reviewed(req: Request, approved_sha256: &str) -> Result<Value, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_discovery_report_cannot_enter_dispatch() {
+        for partial in [json!(true), json!("true"), Value::Null] {
+            let report = serde_json::to_vec(&json!({
+                "discovery_only":true,"partial":partial,"execution_authorized":false,
+                "behavior_verified":false,"slots":[]
+            }))
+            .unwrap();
+            let request = Request {
+                options: PolyglotOptions {
+                    components: vec![],
+                    pipeline_cases: vec![],
+                    target_root: "unused".into(),
+                    output_root: "unused".into(),
+                    license_reviewed: true,
+                },
+                base_manifest_sha256: vec![],
+                after_component: 0,
+                contracts: vec![],
+                routes: vec![],
+                discovery_binding: Some(DiscoveryBinding {
+                    report_sha256: digest(&report),
+                    slot: 0,
+                    derived: None,
+                }),
+            };
+            assert!(
+                validate_discovery_binding(&request, &report)
+                    .unwrap_err()
+                    .contains("partial")
+            );
+        }
+    }
+
     #[test]
     fn dispatch_rejects_wrong_digest_before_parsing() {
         let bytes = b"not a packet";

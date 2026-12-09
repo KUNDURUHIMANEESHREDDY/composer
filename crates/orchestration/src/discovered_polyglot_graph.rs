@@ -735,6 +735,22 @@ fn discover(
     cache: &mut ProtocolCache,
 ) -> Result<DiscoveryResult, String> {
     validate_request(r)?;
+    let advisory = purposes.is_none();
+    // Separate metadata allotment per slot; model inference has its own
+    // provider timeout and is deliberately not included in this budget.
+    let metadata_ms = if advisory {
+        match std::env::var("COMPOSER_DISCOVERY_SLOT_METADATA_MS") {
+            Ok(value) => value
+                .parse::<u64>()
+                .ok()
+                .filter(|n| (1..=120_000).contains(n))
+                .ok_or("invalid discovery slot metadata budget")?,
+            Err(std::env::VarError::NotPresent) => 20_000,
+            Err(_) => return Err("invalid discovery slot metadata budget".into()),
+        }
+    } else {
+        0
+    };
     let mut pools = vec![];
     let mut diagnostics = vec![];
     let mut gap_evidence = vec![];
@@ -766,19 +782,41 @@ fn discover(
         let mut query_count = 0usize;
         let mut attempted_queries = Vec::new();
         let mut seen = BTreeSet::new();
-        let mut queries =
+        let inferred =
             crate::construction_timing::discovery_span("infer_slot_queries", i, 0, || {
                 infer_slot_queries(provider, slot, purpose)
-            })
-            .map_err(|error| {
-                format!(
+            });
+        let mut queries = match inferred {
+            Ok(queries) => queries,
+            Err(error) if !advisory => {
+                return Err(format!(
                     "slot {i}: discovery query inference failed; gap_diagnostic={}; {error}",
                     gap_diagnostic(GapEvidence {
                         search_uncertain: true,
                         ..GapEvidence::default()
                     })
-                )
-            })?;
+                ));
+            }
+            Err(_) => {
+                // Advisory failure must not starve subsequent slots.
+                diagnostics.push(json!({"slot":i,"query_inference_failed":true,"metadata_budget_exhausted":false,
+                    "eligible_candidates":0,"capability_gap":gap_diagnostic(GapEvidence{search_uncertain:true,..GapEvidence::default()})}));
+                pools.push(vec![]);
+                gap_evidence.push(GapEvidence {
+                    search_uncertain: true,
+                    ..GapEvidence::default()
+                });
+                continue;
+            }
+        };
+        let metadata_start = std::time::Instant::now();
+        let _metadata_budget = advisory.then(|| {
+            composer_integration::PublicMetadataBudget::start(std::time::Duration::from_millis(
+                metadata_ms,
+            ))
+        });
+        let budget_exhausted =
+            || advisory && composer_integration::PublicMetadataBudget::exhausted();
         // Reserve one of the existing eight recovery attempts for a different
         // search ordering, rather than repeatedly probing broad exact names.
         let description_query = if matches!(
@@ -826,10 +864,13 @@ fn discover(
             .map(|query| (query, false))
             .chain(description_query.into_iter().map(|query| (query, true)));
         for (query, description_search) in attempts {
+            if budget_exhausted() {
+                break;
+            }
             query_count += 1;
             let query = query.replace('-', " ");
             attempted_queries.push(json!({"query":query,"description_search":description_search}));
-            if accepts("Python") && !description_search {
+            if !budget_exhausted() && accepts("Python") && !description_search {
                 match crate::construction_timing::discovery_span(
                     "pypi_search",
                     i,
@@ -857,7 +898,7 @@ fn discover(
                     Err(_) => errors += 1,
                 }
             }
-            if accepts("JavaScript") && !description_search {
+            if !budget_exhausted() && accepts("JavaScript") && !description_search {
                 match crate::construction_timing::discovery_span(
                     "npm_search",
                     i,
@@ -898,7 +939,7 @@ fn discover(
                 }
             }
             for lang in ["Python", "JavaScript"] {
-                if !accepts(lang) {
+                if budget_exhausted() || !accepts(lang) {
                     continue;
                 }
                 let stage = if lang == "Python" {
@@ -975,7 +1016,8 @@ fn discover(
             // registry release immediately rather than exhaust unrelated queries.
             // No source is injected from the approval list; all recovery
             // identities and protocol checks remain mandatory.
-            if accepts("JavaScript")
+            if !budget_exhausted()
+                && accepts("JavaScript")
                 && !r.approved_sources.is_empty()
                 && !pool.iter().any(|c| approved(c, &r.approved_sources))
             {
@@ -1047,7 +1089,9 @@ fn discover(
         }
         // A named-predicate source slice is reserved independently of
         // compact-candidate diversity. This never admits an unreviewed pin.
-        if let Some(query) = readme_predicate {
+        if let Some(query) = readme_predicate
+            && !budget_exhausted()
+        {
             query_count += 1;
             attempted_queries.push(
                 json!({"query":query,"description_search":false,"source_readme_search":true}),
@@ -1079,6 +1123,7 @@ fn discover(
         // not find an approved candidate. Public results must still pass
         // immutable identity, protocol and exact entrypoint checks.
         if let Some(query) = context_query
+            && !budget_exhausted()
             && !pool.iter().any(|c| approved(c, &r.approved_sources))
         {
             query_count += 1;
@@ -1103,7 +1148,7 @@ fn discover(
         }
         // Two additional same-repository registry probes at most. The
         // original Git identities remain available; no approval is transferred.
-        let recovered = if accepts("JavaScript") {
+        let recovered = if !budget_exhausted() && accepts("JavaScript") {
             recover_registry_candidates_scoped(
                 purpose,
                 &pool,
@@ -1195,11 +1240,12 @@ fn discover(
             .iter()
             .filter(|c| approved(c, &r.approved_sources))
             .count();
+        let exhausted = budget_exhausted();
         let mut gap = GapEvidence {
             eligible_remaining: approved_count,
-            search_uncertain: incomplete_search || errors > 0 || protocol_rejected > 0,
+            search_uncertain: exhausted || incomplete_search || errors > 0 || protocol_rejected > 0,
             review_blocked: pool.len() > approved_count,
-            bounded_search_complete: query_count > 0 && pool.is_empty(),
+            bounded_search_complete: !exhausted && query_count > 0 && pool.is_empty(),
             ..GapEvidence::default()
         };
         for (reason, count) in pypi_counts
@@ -1211,11 +1257,11 @@ fn discover(
         }
         gap_evidence.push(gap);
         diagnostics.push(
-            json!({"capability_gap":gap_diagnostic(gap),"slot":i,"inferred_purpose":purpose,"reviewed_description":slot.interface.description,"contract_search_context":contract_search_purpose(&slot.interface,purpose),"attempted_queries":attempted_queries,"approved_candidates":approved_count,"queries_attempted":query_count,"search_failures":errors,"registry_recovery_attempts":registry_recovery_attempts,"registry_recovered_candidates":registry_recovered_candidates,
+            json!({"capability_gap":gap_diagnostic(gap),"slot":i,"metadata_budget_ms":metadata_ms,"metadata_elapsed_ms":metadata_start.elapsed().as_millis(),"metadata_budget_exhausted":exhausted,"inferred_purpose":purpose,"reviewed_description":slot.interface.description,"contract_search_context":contract_search_purpose(&slot.interface,purpose),"attempted_queries":attempted_queries,"approved_candidates":approved_count,"queries_attempted":query_count,"search_failures":errors,"registry_recovery_attempts":registry_recovery_attempts,"registry_recovered_candidates":registry_recovered_candidates,
             "pypi_rejections":pypi_counts,"github_rejections":github_counts,"npm_rejections":npm_counts,"npm_release_tag_review_hints":tag_hints,"semantic_rejections":0,"ranking_method":if advisory_unary {"ast_unary_type_evidence_then_metadata_overlap"} else if r.approved_sources.is_empty() {"advisory_multi_argument_declaration_then_metadata_overlap"} else {"bounded_metadata_term_overlap"},"ranking_evidence":relevance_evidence,
             "graph_protocol_rejections":protocol_rejected,"protocol_inspection_cache_hits":cache.hits()-initial_hits,"eligible_candidates":pool.len(),"distinct_repositories":pool.iter().filter_map(|c| normalize_repo(&c.repository).ok()).collect::<BTreeSet<_>>().len()}),
         );
-        if pool.is_empty() {
+        if pool.is_empty() && !advisory {
             return Err(format!(
                 "no eligible public process metadata for slot {i}; search failures={errors}; discovery_diagnostics={}",
                 json!(diagnostics)
@@ -1240,8 +1286,12 @@ pub fn discover_graph_component_candidates(
     let DiscoveryResult {
         pools, diagnostics, ..
     } = discovery?;
+    let partial = diagnostics
+        .iter()
+        .any(|d| d["metadata_budget_exhausted"] == true || d["query_inference_failed"] == true)
+        || pools.iter().any(Vec::is_empty);
     Ok(
-        json!({"discovery_only":true,"execution_authorized":false,"behavior_verified":false,
+        json!({"discovery_only":true,"partial":partial,"execution_authorized":false,"behavior_verified":false,
         "source_license_review_required":true,"metadata_cache":metadata_cache,"discovery_diagnostics":diagnostics,"slots":pools.iter().enumerate().map(|(i,p)|json!({
             "slot":i,"description":r.slots[i].interface.description,"candidates":p,
             "protocol_preflight":p.iter().map(|c|json!({
@@ -1276,6 +1326,9 @@ fn select_preparation_candidate(
         return Err("discovery report digest mismatch or size exceeded".into());
     }
     let v: Value = serde_json::from_slice(report).map_err(|e| e.to_string())?;
+    if v.get("partial").is_some_and(|p| p != false) {
+        return Err("partial discovery report requires completed discovery".into());
+    }
     if v["discovery_only"] != true
         || v["execution_authorized"] != false
         || v["behavior_verified"] != false
@@ -2025,6 +2078,48 @@ pub fn construct_discovered_polyglot_graph(
 mod tests {
 
     #[test]
+    fn advisory_inference_failure_preserves_later_slots() {
+        struct FailedModel(std::cell::RefCell<Vec<String>>);
+        impl CompositionModel for FailedModel {
+            fn construction_scope(&self, scope: &str) {
+                self.0.borrow_mut().push(scope.into());
+            }
+            fn complete(&self, _: &str, _: &Value) -> Result<String, String> {
+                Err("local test inference failure".into())
+            }
+        }
+        let slot = json!({"interface":{"description":"Normalize text",
+            "input":[{"name":"x","kind":"text","description":"input"}],
+            "output":[{"name":"y","kind":"text","description":"output"}]},
+            "contract_cases":[]});
+        let r: DiscoveredGraphRequest = serde_json::from_value(json!({
+            "requirement":"Two independent text capabilities",
+            "slots":[slot.clone(),slot],"graph_cases":[],
+            "target_root":"unused-target","output_root":"unused-output",
+            "python_image_id":"unused","node_image_id":"unused",
+            "approved_sources":[],"excluded_owners":[]
+        }))
+        .unwrap();
+        let model = FailedModel(std::cell::RefCell::new(vec![]));
+        let report = discover_graph_component_candidates(&model, &r).unwrap();
+        assert_eq!(
+            *model.0.borrow(),
+            vec!["public-process-search:0", "public-process-search:1"]
+        );
+        assert_eq!(report["partial"], true);
+        assert_eq!(report["execution_authorized"], false);
+        assert_eq!(report["behavior_verified"], false);
+        assert_eq!(report["slots"].as_array().unwrap().len(), 2);
+        for row in report["discovery_diagnostics"].as_array().unwrap() {
+            assert_eq!(row["query_inference_failed"], true);
+            assert_eq!(row["capability_gap"]["bounded_search_complete"], false);
+        }
+        let mut cache = ProtocolCache::default();
+        let purposes = vec!["first".into(), "second".into()];
+        assert!(discover(&model, &r, Some(&purposes), &mut cache).is_err());
+    }
+
+    #[test]
     fn preparation_selection_is_hash_bound_and_non_authorizing() {
         use sha2::{Digest, Sha256};
         let report = json!({"discovery_only":true,"execution_authorized":false,"behavior_verified":false,
@@ -2055,6 +2150,15 @@ mod tests {
                 .contains("outside inventory")
         );
         req.candidate_index = 0;
+        let mut partial = report.clone();
+        partial["partial"] = json!(true);
+        let partial_bytes = serde_json::to_vec(&partial).unwrap();
+        req.report_sha256 = format!("{:x}", Sha256::digest(&partial_bytes));
+        assert!(
+            select_preparation_candidate(&partial_bytes, &req)
+                .unwrap_err()
+                .contains("partial")
+        );
         let mut bad = report.clone();
         bad["slots"][0]["candidates"][0]["entrypoint"] = json!("../main.py");
         let bad_bytes = serde_json::to_vec(&bad).unwrap();

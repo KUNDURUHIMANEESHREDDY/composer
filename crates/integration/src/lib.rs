@@ -57,7 +57,7 @@ pub use dependencies::{
     LicenseDeclaration, RequirementStatus,
 };
 pub use external_discovery::{
-    ExternalDiscoveryOptions, ExternalDiscoveryResult, discover_external_rust,
+    ExternalDiscoveryOptions, ExternalDiscoveryResult, PublicMetadataBudget, discover_external_rust,
 };
 pub use git_discovery::{
     GitDiscoveryReport, PublicComponentMetadata, discover_public_git,
