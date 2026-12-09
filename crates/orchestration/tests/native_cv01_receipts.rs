@@ -25,7 +25,6 @@ mod supervisor;
 
 const SOURCE_REVISION: &str = "23095524c2dec45599c38d9110631ff863563e04";
 const FLAGS: &[&str] = &[
-    "--rm",
     "--pull=never",
     "-i",
     "--network=none",
@@ -140,6 +139,16 @@ fn measured(
     input: &[u8],
     expected: &[u8],
 ) -> PortableImplementationIdentity {
+    measured_case(worker, path, input, expected, "transform", TIMEOUT)
+}
+fn measured_case(
+    worker: &Worker,
+    path: &Path,
+    input: &[u8],
+    expected: &[u8],
+    mode: &str,
+    timeout: Duration,
+) -> PortableImplementationIdentity {
     // Test-only staged artifact measurement, no JSON behavioral adapter.
     let meta = fs::symlink_metadata(path).unwrap();
     assert!(meta.is_file() && !meta.file_type().is_symlink() && meta.len() <= 64 * 1024);
@@ -156,10 +165,11 @@ fn measured(
         worker.image
     );
     let declaration = serde_json::to_vec(&serde_json::json!({
-        "domain":"composer-native-cv01-first-party-fixture-v1",
+        "domain":"composer-native-cv01-first-party-fixture-v2",
+        "lifecycle":"create-start-attach-remove-verify",
         "script":worker.filename,"script_sha256":hash(&bytes),
-        "entrypoint":worker.executable,"mode":"transform","flags":FLAGS,
-        "timeout_ms":TIMEOUT.as_millis() as u64,
+        "entrypoint":worker.executable,"mode":mode,"flags":FLAGS,
+        "timeout_ms":timeout.as_millis() as u64,
         "reviewed_input_sha256":hash(input),"reviewed_output_sha256":hash(expected)
     }))
     .unwrap();
@@ -173,15 +183,63 @@ fn measured(
         dependencies_sha256: hash(b"composer-native-fixture-no-staged-dependencies-v1"),
     }
 }
-fn execute(worker: &Worker, path: &Path, input: &[u8], name: &str) -> Vec<u8> {
-    assert_eq!(fs::read(path).unwrap(), worker.script);
+#[derive(Debug, PartialEq, Eq)]
+enum FixtureFailure {
+    Setup,
+    Deadline,
+    StdoutLimit,
+    StderrLimit,
+    WorkerExit,
+    Cleanup,
+    Io,
+}
+
+fn docker_control(args: &[&str]) -> Result<std::process::Output, FixtureFailure> {
+    supervisor::run(
+        Command::new("docker").args(args),
+        &[],
+        Duration::from_secs(10),
+    )
+    .map_err(|_| FixtureFailure::Io)
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Only fixed test scripts in disposable trusted staging are allowed. The
+/// container is created separately so start-time failure can be cleaned up
+/// using the exact returned ID, not a running CLI process or a broad name.
+fn run_fixture(
+    worker: &Worker,
+    path: &Path,
+    input: &[u8],
+    name: &str,
+    mode: &str,
+    timeout: Duration,
+) -> Result<Vec<u8>, FixtureFailure> {
+    if !matches!(
+        (worker.filename, mode),
+        ("peer.py" | "peer.cjs", "transform")
+            | ("supervisor.py", "stall" | "stdout" | "stderr" | "reject")
+    ) || fs::read(path).map_err(|_| FixtureFailure::Setup)? != worker.script
+        || !name.starts_with("composer-native-receipt-")
+        || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        || timeout.is_zero()
+        || timeout > TIMEOUT
+    {
+        return Err(FixtureFailure::Setup);
+    }
     let mount = format!(
         "type=bind,source={},target=/fixture/{},readonly",
         path.display(),
         worker.filename
     );
-    let mut cmd = Command::new("docker");
-    cmd.arg("run").args(FLAGS).args([
+    let mut create = Command::new("docker");
+    create.arg("create").args(FLAGS).args([
         "--name",
         name,
         "--mount",
@@ -190,22 +248,74 @@ fn execute(worker: &Worker, path: &Path, input: &[u8], name: &str) -> Vec<u8> {
         worker.executable,
         worker.image,
         &format!("/fixture/{}", worker.filename),
-        "transform",
+        mode,
     ]);
-    let output = supervisor::run(&mut cmd, input, TIMEOUT);
-    if output.is_err() {
-        let _ = supervisor::run(
-            Command::new("docker").args(["rm", "-f", name]),
-            &[],
-            Duration::from_secs(10),
-        );
+    let created = supervisor::run(&mut create, &[], Duration::from_secs(10));
+    let id = match created {
+        Ok(output) if output.status.success() => String::from_utf8(output.stdout)
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| valid_id(s)),
+        _ => None,
+    };
+    let Some(id) = id else {
+        // Creation can be ambiguous after a CLI timeout. A uniquely named
+        // test container may have been created; attempt cleanup, but report
+        // ambiguity rather than claim absence proves no late creation.
+        let _ = docker_control(&["container", "rm", "-f", name]);
+        return Err(FixtureFailure::Cleanup);
+    };
+    let result = match supervisor::run(
+        Command::new("docker").args(["start", "-a", "-i", &id]),
+        input,
+        timeout,
+    ) {
+        Ok(output) if output.status.success() && output.stderr.is_empty() => Ok(output.stdout),
+        Ok(_) => Err(FixtureFailure::WorkerExit),
+        Err(supervisor::Failure::Deadline) => Err(FixtureFailure::Deadline),
+        Err(supervisor::Failure::StdoutLimit) => Err(FixtureFailure::StdoutLimit),
+        Err(supervisor::Failure::StderrLimit) => Err(FixtureFailure::StderrLimit),
+        Err(_) => Err(FixtureFailure::Io),
+    };
+    // No automatic --rm race: the created ID remains ours to remove whether
+    // start succeeded, failed, or the attached CLI had to be terminated.
+    let removed = docker_control(&["container", "rm", "-f", &id])?;
+    if !removed.status.success() {
+        return Err(FixtureFailure::Cleanup);
     }
-    let output = output.expect("supervised first-party fixture");
-    assert!(output.status.success(), "{:?}", output.status);
-    assert!(output.stderr.is_empty());
-    output.stdout
+    let filter = format!("id={id}");
+    let remaining = docker_control(&[
+        "container",
+        "ls",
+        "-a",
+        "--no-trunc",
+        "--filter",
+        &filter,
+        "--format",
+        "{{.ID}}",
+    ])?;
+    if !remaining.status.success() || !remaining.stdout.is_empty() {
+        return Err(FixtureFailure::Cleanup);
+    }
+    result
 }
 
+fn execute(
+    worker: &Worker,
+    path: &Path,
+    input: &[u8],
+    name: &str,
+) -> Result<Vec<u8>, PortableAdapterFailure> {
+    run_fixture(worker, path, input, name, "transform", TIMEOUT).map_err(adapter_error)
+}
+fn adapter_error(e: FixtureFailure) -> PortableAdapterFailure {
+    match e {
+        FixtureFailure::Deadline | FixtureFailure::StdoutLimit | FixtureFailure::StderrLimit => {
+            PortableAdapterFailure::Resource
+        }
+        _ => PortableAdapterFailure::Execution,
+    }
+}
 // Trusted first-party adapter, fixed image, entrypoint, and script.
 // The host-side expected frame is used in measurement only.
 struct NativeFixtureAdapter<'a> {
@@ -222,7 +332,7 @@ impl PortableWorkerAdapter for NativeFixtureAdapter<'_> {
         Ok(measured(self.worker, self.path, input, self.expected))
     }
     fn execute(&mut self, input: &[u8]) -> Result<Vec<u8>, PortableAdapterFailure> {
-        Ok(execute(self.worker, self.path, input, self.name))
+        execute(self.worker, self.path, input, self.name)
     }
 }
 
@@ -407,4 +517,153 @@ fn live_native_cv01_measured_durable_pipeline() {
         "two measured native CV01 worker receipts and downstream handoff passed in {:?}",
         start.elapsed()
     );
+}
+
+const CONTROL: Worker = Worker {
+    id: "python-failure-control",
+    image: PY.image,
+    executable: PY.executable,
+    filename: "supervisor.py",
+    script: include_bytes!("../../core/tests/fixtures/cv01/supervisor.py"),
+};
+struct FailureAdapter<'a> {
+    path: &'a Path,
+    expected: &'a [u8],
+    mode: &'a str,
+    name: &'a str,
+    timeout: Duration,
+    observed: Option<FixtureFailure>,
+}
+impl PortableWorkerAdapter for FailureAdapter<'_> {
+    fn measure(
+        &mut self,
+        input: &[u8],
+    ) -> Result<PortableImplementationIdentity, PortableAdapterFailure> {
+        Ok(measured_case(
+            &CONTROL,
+            self.path,
+            input,
+            self.expected,
+            self.mode,
+            self.timeout,
+        ))
+    }
+    fn execute(&mut self, input: &[u8]) -> Result<Vec<u8>, PortableAdapterFailure> {
+        match run_fixture(
+            &CONTROL,
+            self.path,
+            input,
+            self.name,
+            self.mode,
+            self.timeout,
+        ) {
+            Ok(bytes) => Ok(bytes),
+            Err(e) => {
+                let category = match e {
+                    FixtureFailure::Deadline
+                    | FixtureFailure::StdoutLimit
+                    | FixtureFailure::StderrLimit => PortableAdapterFailure::Resource,
+                    _ => PortableAdapterFailure::Execution,
+                };
+                self.observed = Some(e);
+                Err(category)
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires cached Python Docker image; fixed first-party failure controls only"]
+fn live_native_fixture_failures_block_downstream_and_cleanup() {
+    use composer_orchestration::PortableDriveError;
+    for (index, (mode, timeout, expected_failure)) in [
+        ("stall", Duration::from_secs(3), FixtureFailure::Deadline),
+        ("stdout", TIMEOUT, FixtureFailure::StdoutLimit),
+        ("stderr", TIMEOUT, FixtureFailure::StderrLimit),
+        ("reject", TIMEOUT, FixtureFailure::WorkerExit),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let scratch = scratch();
+        let root = &scratch.0;
+        let ledger = root.join("ledger");
+        fs::create_dir(&ledger).unwrap();
+        let path = root.join(CONTROL.filename);
+        fs::write(&path, CONTROL.script).unwrap();
+        let c = contract(&CONTROL, vec![]);
+        let downstream = contract(
+            &JS,
+            vec![CapabilityDependency {
+                capability_id: c.capability_id.clone(),
+                revision: c.revision,
+            }],
+        );
+        let initial = value(vec![1, 2], 9, "fixture");
+        let input = c.encode_input_frame(&initial).unwrap();
+        let expected = c.encode_output_frame(&initial).unwrap();
+        let mut scheduler = PortableScheduler::new(
+            vec![
+                PortableStage {
+                    contract: c.clone(),
+                    input: PortableStageInput::Root(input.clone()),
+                },
+                PortableStage {
+                    contract: downstream.clone(),
+                    input: PortableStageInput::Root(input.clone()),
+                },
+            ],
+            &ledger,
+        )
+        .unwrap();
+        let id = hash(format!("{}-{index}", root.display()).as_bytes());
+        let name = format!("composer-native-receipt-{}-{index}", &id[..20]);
+        let mut adapter = FailureAdapter {
+            path: &path,
+            expected: &expected,
+            mode,
+            name: &name,
+            timeout,
+            observed: None,
+        };
+        let binding = PortableExecutionBinding::prepare(
+            id,
+            &c,
+            adapter.measure(&input).unwrap(),
+            hash(b"synthetic fixture failure control"),
+            &input,
+        )
+        .unwrap();
+        let approved = binding.binding_sha256().unwrap();
+        let case = portable_case_sha256(&binding, &expected).unwrap();
+        let start = Instant::now();
+        let result = scheduler.drive_approved_case(
+            &c.capability_id,
+            binding,
+            &approved,
+            &expected,
+            &case,
+            &mut adapter,
+        );
+        let category = if mode == "reject" {
+            PortableAdapterFailure::Execution
+        } else {
+            PortableAdapterFailure::Resource
+        };
+        assert_eq!(result, Err(PortableDriveError::Adapter(category)));
+        assert_eq!(adapter.observed, Some(expected_failure));
+        assert_eq!(
+            scheduler.status(&c.capability_id),
+            Ok(PortableStageStatus::Failed)
+        );
+        assert_eq!(
+            scheduler.status(&downstream.capability_id),
+            Ok(PortableStageStatus::Blocked)
+        );
+        assert!(scheduler.admitted_frame(&c.capability_id).is_err());
+        println!(
+            "{mode}: failure returned, container removal verified, downstream blocked; {:?}",
+            start.elapsed()
+        );
+    }
 }
