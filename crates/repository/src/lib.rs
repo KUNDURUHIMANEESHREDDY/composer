@@ -1215,8 +1215,7 @@ mod tests {
         let large_digest = format!("{:x}", Sha256::digest(fs::read(&large_bundle).unwrap()));
         let failure =
             acquire_scoped_bundle(url, &large_pin, &large_tree, &large_digest, &large_bundle)
-                .err()
-                .expect("oversized logical object must fail before checkout");
+                .expect_err("oversized logical object must fail before checkout");
         assert!(matches!(failure, RepositoryError::CloneFailed(ref detail)
             if detail == "offline Git object exceeds logical size budget"));
         fs::remove_dir_all(base).unwrap();
@@ -1287,8 +1286,7 @@ mod tests {
             &digest,
             &bundle,
         )
-        .err()
-        .expect("checkout expansion must be refused");
+        .expect_err("checkout expansion must be refused");
         assert!(
             matches!(error, RepositoryError::CloneFailed(ref detail)
             if detail == "offline checkout exceeds aggregate blob size budget"),
