@@ -397,6 +397,154 @@ fn acquire_revision_once(
     result
 }
 
+/// Import an explicitly supplied offline Git bundle for static inspection.
+/// The caller must bind the bundle's byte digest and its source review to an
+/// execution authorization separately. This API never grants execution rights,
+/// never falls back to network and never accepts a mutable local repository.
+pub fn acquire_scoped_bundle(
+    repository_url: &str,
+    revision: &str,
+    expected_tree: &str,
+    bundle: &Path,
+) -> Result<ScopedRepositoryInspection, RepositoryError> {
+    const MAX_BUNDLE_BYTES: u64 = 64 * 1024 * 1024;
+    let valid_oid = |value: &str| value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit());
+    if !valid_oid(revision) || !valid_oid(expected_tree) {
+        return Err(RepositoryError::CloneFailed(
+            "bundle requires exact commit and tree IDs".into(),
+        ));
+    }
+    let repository = GitHubRepository::parse(repository_url)?;
+    let meta = fs::symlink_metadata(bundle)?;
+    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX_BUNDLE_BYTES {
+        return Err(RepositoryError::CloneFailed(
+            "expected bounded regular Git bundle".into(),
+        ));
+    }
+    let base = git_workspace_path(&std::env::temp_dir().canonicalize()?)?;
+    let workspace = base.join(format!("cg-{}", Uuid::new_v4().simple()));
+    fs::create_dir(&workspace)?;
+    let result = (|| {
+        use std::io::{Read, Write};
+        // Snapshot bytes into private scratch. Import only the snapshot, not
+        // a mutable caller checkout or caller-controlled Git configuration.
+        let snapshot = workspace.join("source.bundle");
+        let input = fs::File::open(bundle)?;
+        let mut bytes = Vec::new();
+        input.take(MAX_BUNDLE_BYTES + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_BUNDLE_BYTES
+            || !(bytes.starts_with(b"# v2 git bundle\n") || bytes.starts_with(b"# v3 git bundle\n"))
+        {
+            return Err(RepositoryError::CloneFailed(
+                "invalid or oversized Git bundle".into(),
+            ));
+        }
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&snapshot)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        drop(bytes);
+        let checkout = workspace.join(format!("r-{}", Uuid::new_v4().simple()));
+        validate_checkout_budget(&checkout)?;
+        fs::create_dir(&checkout)?;
+        git_output(
+            &checkout,
+            &["init", "--quiet", "--template=", "--object-format=sha1"],
+            "init bundle checkout",
+        )?;
+        // Unbundle reads a data file through Git's object importer; it does
+        // not invoke file transport, remotes, hooks or an existing repository.
+        let snapshot_text = snapshot
+            .to_str()
+            .ok_or_else(|| RepositoryError::CloneFailed("bundle path is not UTF-8".into()))?;
+        git_output(
+            &checkout,
+            &[
+                "-c",
+                "fetch.fsckObjects=true",
+                "bundle",
+                "unbundle",
+                snapshot_text,
+            ],
+            "import offline bundle",
+        )?;
+        let commit = git_output(
+            &checkout,
+            &["rev-parse", "--verify", &format!("{revision}^{{commit}}")],
+            "verify bundle commit",
+        )?;
+        let tree = git_output(
+            &checkout,
+            &["rev-parse", "--verify", &format!("{revision}^{{tree}}")],
+            "verify bundle tree",
+        )?;
+        if !commit.eq_ignore_ascii_case(revision) || !tree.eq_ignore_ascii_case(expected_tree) {
+            return Err(RepositoryError::CloneFailed(
+                "offline bundle commit or tree mismatch".into(),
+            ));
+        }
+        // Validate objects and reachability before any checkout. Incomplete,
+        // corrupt and prerequisite-dependent bundles fail closed.
+        git_output(
+            &checkout,
+            &["fsck", "--strict", "--no-reflogs", revision],
+            "verify offline objects",
+        )?;
+        git_output(
+            &checkout,
+            &[
+                "config",
+                "--local",
+                "remote.origin.url",
+                &repository.clone_url,
+            ],
+            "record reviewed origin",
+        )?;
+        git_output(
+            &checkout,
+            &["checkout", "--detach", revision],
+            "checkout offline commit",
+        )?;
+        let actual = git_output(
+            &checkout,
+            &["rev-parse", "--verify", "HEAD^{commit}"],
+            "verify offline checkout",
+        )?;
+        if !actual.eq_ignore_ascii_case(revision) {
+            return Err(RepositoryError::CloneFailed(
+                "offline checkout pin mismatch".into(),
+            ));
+        }
+        fs::remove_file(snapshot)?;
+        let (manifest_files, detected_languages, inventory_truncated) =
+            inventory_manifests(&checkout)?;
+        Ok(RepositoryInspection {
+            repository_url: repository.clone_url,
+            owner: repository.owner,
+            name: repository.name,
+            commit_sha: actual,
+            tree_sha: tree,
+            checkout_path: checkout,
+            manifest_files,
+            detected_languages,
+            inventory_truncated,
+        })
+    })();
+    match result {
+        Ok(inspection) => Ok(ScopedRepositoryInspection {
+            inspection,
+            workspace,
+        }),
+        Err(error) => {
+            cleanup_failed_checkout(&workspace)?;
+            Err(error)
+        }
+    }
+}
+
 /// Construct host Git with inherited/global configuration and hook-style helpers disabled.
 /// Callers reading an unrelated URL should also run outside an untrusted checkout
 /// to avoid local `.git/config` settings inherited from the current directory.
@@ -916,6 +1064,76 @@ mod tests {
         );
         assert!(result.is_err());
         assert_eq!(attempts, 1);
+    }
+
+    #[test]
+    fn offline_bundle_import_verifies_exact_tree_and_cleans_scratch() {
+        let base = std::env::temp_dir().join(format!("composer-bundle-{}", Uuid::new_v4()));
+        fs::create_dir(&base).unwrap();
+        let fixture = base.join("authored");
+        fs::create_dir(&fixture).unwrap();
+        git_output(
+            &fixture,
+            &["init", "--quiet", "--template="],
+            "fixture init",
+        )
+        .unwrap();
+        fs::write(fixture.join("package.json"), br#"{"name":"owned-fixture"}"#).unwrap();
+        fs::write(fixture.join("index.js"), b"// first-party static fixture\n").unwrap();
+        git_output(
+            &fixture,
+            &["add", "--", "package.json", "index.js"],
+            "fixture add",
+        )
+        .unwrap();
+        git_output(
+            &fixture,
+            &[
+                "-c",
+                "user.name=Composer Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "-qm",
+                "owned static fixture",
+            ],
+            "fixture commit",
+        )
+        .unwrap();
+        let pin = git_output(&fixture, &["rev-parse", "HEAD"], "fixture pin").unwrap();
+        let tree = git_output(&fixture, &["rev-parse", "HEAD^{tree}"], "fixture tree").unwrap();
+        let bundle = base.join("source.bundle");
+        git_output(
+            &fixture,
+            &["bundle", "create", bundle.to_str().unwrap(), "HEAD"],
+            "fixture bundle",
+        )
+        .unwrap();
+        let url = "https://github.com/example/owned-fixture.git";
+        let acquired = acquire_scoped_bundle(url, &pin, &tree, &bundle).unwrap();
+        assert_eq!(acquired.commit_sha, pin);
+        assert_eq!(acquired.tree_sha, tree);
+        assert_eq!(acquired.repository_url, url);
+        assert_eq!(acquired.manifest_files, ["package.json"]);
+        assert_eq!(
+            fs::read(acquired.checkout_path.join("index.js")).unwrap(),
+            b"// first-party static fixture\n"
+        );
+        let scratch = acquired.checkout_path.parent().unwrap().to_path_buf();
+        acquired.close().unwrap();
+        assert!(!scratch.exists());
+        assert!(acquire_scoped_bundle(url, &pin, &"0".repeat(40), &bundle).is_err());
+        assert!(acquire_scoped_bundle(url, &"0".repeat(40), &tree, &bundle).is_err());
+        assert!(
+            acquire_scoped_bundle("https://example.invalid/repo", &pin, &tree, &bundle).is_err()
+        );
+        let corrupt = base.join("corrupt.bundle");
+        let mut bytes = fs::read(&bundle).unwrap();
+        bytes.truncate(bytes.len() - 12);
+        fs::write(&corrupt, bytes).unwrap();
+        assert!(acquire_scoped_bundle(url, &pin, &tree, &corrupt).is_err());
+        assert!(acquire_scoped_bundle(url, &pin, &tree, &fixture).is_err());
+        fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
