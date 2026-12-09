@@ -72,3 +72,35 @@ original advisory assessment. This records the existing execution path;
 it does not claim the new selector authorized execution, prove independent
 upstream authenticity or enable native/FFI/WASM/API dispatch. Existing
 approval matching, preflight gates and packet inputs are unchanged.
+
+## Reviewed execution dispatch
+
+The orchestration library exports dispatch_reviewed_adapter(packet,
+approved_sha256). The exact JSON packet contains options (reviewed
+PolyglotOptions for two to four surrounding components),
+base_manifest_sha256 (one digest per surrounding component),
+after_component (insertion index), contracts (one to 32 independent
+cases), and routes (one or two alternatives with kind process_bridge
+or ffi, capsule and the corresponding ProcessAdapterReview or
+FfiAdapterReview). Both alternatives must describe the same repository,
+commit, source language, Python JSON boundary and contract set.
+The contracts hash is SHA256 of the serde_json::to_vec serialization
+of the typed PolyglotContractCase array.
+
+The caller must obtain the exact packet digest through independent
+review. This digest is an integrity binding, not a signature or proof
+of reviewer identity. The dispatch function copies only verified
+manifest-listed artifacts into fresh scratch capsules, checks their
+exact digests, observes route-specific evidence and uses the existing
+offline-only selector. It prefers a reviewed process bridge over a
+reviewed C++/Python owned ABI alternative. Missing evidence can block
+one route; mismatched artifacts abort dispatch. Once execution starts,
+a behavioral failure is returned rather than triggering another route.
+The existing isolated verifier still controls publication.
+
+This is a bounded library API, not yet called automatically by the
+public discovery constructor. Process execution supports Python,
+JavaScript and C++ in this slice; native FFI dispatch supports the
+owned scalar/vector signature format. Structured ABI dispatch,
+native imports, WASM, API and broader discovery integration are not
+implemented here. No model or metadata can grant review authority.
