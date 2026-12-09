@@ -74,6 +74,53 @@ pub(crate) fn match_score(purpose: &str, candidate: (&str, &str, &str)) -> usize
     coverage * (8 * query.len() + 1) + weighted
 }
 
+/// Recognize exact compact spellings of a compound conversion destination.
+/// This is a narrow name-ranking hint, not a semantic compatibility check.
+pub(crate) fn callable_name_score(purpose: &str, name: &str) -> usize {
+    let ordinary = match_score(purpose, ("", name, ""));
+    let lower = purpose.to_ascii_lowercase();
+    let Some(verb) = lower.split_whitespace().next() else {
+        return ordinary;
+    };
+    if !matches!(verb, "convert" | "transform" | "change") {
+        return ordinary;
+    }
+    let Some((_, target)) = purpose
+        .rsplit_once(" to ")
+        .or_else(|| purpose.rsplit_once(" into "))
+    else {
+        return ordinary;
+    };
+    let target = target.trim();
+    // Only compare whole compound destinations and whole identifiers.
+    // No substring search, arbitrary stemming, or source-case boost.
+    let compact = |value: &str| -> Option<String> {
+        if !(5..=64).contains(&value.len())
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b' '))
+        {
+            return None;
+        }
+        Some(
+            value
+                .bytes()
+                .filter(|b| b.is_ascii_alphanumeric())
+                .map(|b| b.to_ascii_lowercase() as char)
+                .collect(),
+        )
+    };
+    if terms(target).len() >= 2
+        && let (Some(destination), Some(identifier)) = (compact(target), compact(name))
+        && destination == identifier
+    {
+        let count = terms(purpose).len();
+        // Stay inside the original callable-name score range.
+        return ordinary.max(count * (8 * count + 4));
+    }
+    ordinary
+}
+
 pub(crate) fn ranked_indices(purpose: &str, candidates: &[(&str, &str, &str)]) -> Vec<usize> {
     let mut indices: Vec<_> = (0..candidates.len()).collect();
     indices.sort_by_key(|&i| (Reverse(match_score(purpose, candidates[i])), i));
@@ -99,6 +146,40 @@ mod tests {
         assert_eq!(ranked_indices("Parse quantity", &candidates), vec![1, 0]);
         assert!(match_score("Decode HTML entities", ("", "decodeHTMLEntities", "")) > 0);
         assert_eq!(match_score("Parse quantity", ("", "unrelated", "")), 0);
+    }
+
+    #[test]
+    fn compact_conversion_destination_beats_source_spelling() {
+        let p = "Convert camelCase identifier to snake_case";
+        assert_eq!(match_score(p, ("", "snakecase", "")), 0);
+        let target = callable_name_score(p, "snakecase");
+        assert!(target > callable_name_score(p, "camelcase"));
+        assert!(target > callable_name_score(p, "camelCase"));
+        assert_eq!(target, callable_name_score(p, "snake_case"));
+        assert_eq!(target, callable_name_score(p, "snakeCase"));
+        assert!(target > callable_name_score(p, "notSnakeCase"));
+        assert_eq!(callable_name_score(p, "snakecases"), 0);
+        assert_eq!(callable_name_score(p, "pascalcase"), 0);
+    }
+
+    #[test]
+    fn compact_destination_rule_generalizes_and_does_not_change_other_operations() {
+        let p = "Transform an identifier into kebab-case";
+        assert!(callable_name_score(p, "kebabcase") > callable_name_score(p, "camelcase"));
+        let p = "Convert a number to upperCamelCase";
+        assert!(
+            callable_name_score(p, "uppercamelcase") > callable_name_score(p, "lowerCamelCase")
+        );
+        let p = "Check whether a name uses snake_case";
+        assert_eq!(
+            callable_name_score(p, "snakecase"),
+            match_score(p, ("", "snakecase", ""))
+        );
+        let p = "Convert a number to text";
+        assert_eq!(
+            callable_name_score(p, "text"),
+            match_score(p, ("", "text", ""))
+        );
     }
 
     #[test]

@@ -622,9 +622,9 @@ fn callable_observations(
         "type_evidence": discovery_relevance::unary_type_evidence(
             kind(interface.input[0].kind), kind(interface.output[0].kind), &api.input, &api.output),
         "declared_name":api.declared_name,
-        "callable_name_match_score":discovery_relevance::match_score(purpose,("", &api.symbol, ""))
+        "callable_name_match_score":discovery_relevance::callable_name_score(purpose, &api.symbol)
             .max(api.declared_name.as_deref().map_or(0, |name|
-                discovery_relevance::match_score(purpose,("", name, "")))),
+                discovery_relevance::callable_name_score(purpose, name))),
         "behavior_verified":false
     })).collect::<Vec<_>>();
     rows.sort_by_key(|row| {
@@ -4022,6 +4022,27 @@ mod tests {
                 > other[0]["callable_name_match_score"].as_u64().unwrap()
         );
         assert_eq!(rows[0]["behavior_verified"], false);
+    }
+
+    #[test]
+    fn compact_destination_ranks_relevant_typed_callable_first() {
+        let interface: ReviewedProcessInterface = serde_json::from_value(json!({
+            "description":"Convert camelCase identifier to snake_case",
+            "input":[{"name":"text","kind":"text","description":"identifier"}],
+            "output":[{"name":"result","kind":"text","description":"converted identifier"}]
+        }))
+        .unwrap();
+        let apis = composer_integration::inspect_unary_source(
+            "Python",
+            "fixture.py",
+            "def camelcase(x: str) -> str:\n    return x\n\ndef snakecase(x: str) -> str:\n    return x\n\ndef uppercase(x: str) -> str:\n    return x\n",
+        );
+        let rows = callable_observations(&interface, &interface.description, &apis);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["symbol"], "snakecase");
+        assert_eq!(rows[0]["type_evidence"], "declared_compatible");
+        assert!(rows[0]["callable_name_match_score"].as_u64().unwrap() > 0);
+        assert!(rows.iter().all(|r| r["behavior_verified"] == false));
     }
 
     #[test]
