@@ -15,6 +15,7 @@ use url::Url;
 use uuid::Uuid;
 
 mod bundle_budget;
+mod git_process;
 
 const MAX_INVENTORY_FILES: usize = 20_000;
 const MAX_INVENTORY_DEPTH: usize = 6;
@@ -299,7 +300,8 @@ fn acquire_revision_once(
     validate_checkout_budget(&checkout_path)?;
     fs::create_dir(&checkout_path)?;
 
-    let clone_output = hardened_git_command()
+    let mut clone_command = hardened_git_command();
+    clone_command
         .args([
             "-c",
             "http.lowSpeedLimit=1024",
@@ -319,8 +321,12 @@ fn acquire_revision_once(
             "--",
         ])
         .arg(&repository.clone_url)
-        .arg(&checkout_path)
-        .output();
+        .arg(&checkout_path);
+    let clone_output = git_process::run(
+        &mut clone_command,
+        std::time::Duration::from_secs(180),
+        git_process::MAX_STDOUT,
+    );
     let clone_output = match clone_output {
         Ok(output) => output,
         Err(error) => {
@@ -627,12 +633,14 @@ fn git_output(
     arguments: &[&str],
     command_name: &'static str,
 ) -> Result<String, RepositoryError> {
-    let output = hardened_git_command()
-        .arg("-C")
-        .arg(repository_path)
-        .args(arguments)
-        .output()
-        .map_err(RepositoryError::GitUnavailable)?;
+    let mut command = hardened_git_command();
+    command.arg("-C").arg(repository_path).args(arguments);
+    let output = git_process::run(
+        &mut command,
+        std::time::Duration::from_secs(120),
+        git_process::MAX_STDOUT,
+    )
+    .map_err(RepositoryError::GitUnavailable)?;
 
     if !output.status.success() {
         return Err(RepositoryError::GitMetadataFailed {

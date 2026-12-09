@@ -129,47 +129,26 @@ pub(crate) fn check_checkout_tree(
     revision: &str,
 ) -> Result<(), crate::RepositoryError> {
     use crate::{RepositoryError, hardened_git_command};
-    use std::{io::Read, process::Stdio};
-    // This Git metadata command runs in the private imported repository.
-    // Bound captured stdout, not the whole process tree or its runtime.
-    // No inherited stderr pipe can block the reader.
-    let mut child = hardened_git_command()
-        .arg("-C")
-        .arg(checkout)
-        .args([
-            "ls-tree",
-            "-r",
-            "-t",
-            "--format=%(objectmode) %(objecttype) %(objectsize)",
-            revision,
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(RepositoryError::GitUnavailable)?;
-    let mut bytes = Vec::new();
-    let read = child
-        .stdout
-        .take()
-        .expect("piped stdout")
-        .take(MAX_TREE_OUTPUT + 1)
-        .read_to_end(&mut bytes);
-    if read.is_err() || bytes.len() as u64 > MAX_TREE_OUTPUT {
-        // Stop the metadata command before returning to checkout cleanup.
-        let _ = child.kill();
-        child.wait().map_err(RepositoryError::GitUnavailable)?;
-        return Err(RepositoryError::CloneFailed(
-            "offline checkout inventory output exceeds budget or failed".into(),
-        ));
-    }
-    let status = child.wait().map_err(RepositoryError::GitUnavailable)?;
-    if !status.success() {
+    let mut command = hardened_git_command();
+    command.arg("-C").arg(checkout).args([
+        "ls-tree",
+        "-r",
+        "-t",
+        "--format=%(objectmode) %(objecttype) %(objectsize)",
+        revision,
+    ]);
+    let output = crate::git_process::run(
+        &mut command,
+        std::time::Duration::from_secs(120),
+        MAX_TREE_OUTPUT as usize,
+    )
+    .map_err(RepositoryError::GitUnavailable)?;
+    if !output.status.success() {
         return Err(RepositoryError::CloneFailed(
             "offline checkout inventory failed".into(),
         ));
     }
-    let inventory = std::str::from_utf8(&bytes).map_err(|_| {
+    let inventory = std::str::from_utf8(&output.stdout).map_err(|_| {
         RepositoryError::CloneFailed("invalid offline checkout inventory encoding".into())
     })?;
     check_checkout_inventory(inventory)
