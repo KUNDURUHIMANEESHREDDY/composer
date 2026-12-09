@@ -76,9 +76,45 @@ def main():
         assert (cap/"manifest.json").read_bytes()==mb
         print(json.dumps({"stage":"draft","language":"JavaScript","symbol":v["symbol"],"derived_manifest_sha256":v["derived_manifest_sha256"],
             "generated_sha256":v["generated_sha256"],"verified_files":v["verified_files"],"execution_authorized":False}),flush=True)
-        prepare("py","https://github.com/python-humanize/humanize.git","8faaddc54607624e0acf3bce59f85b400969db24",
+        folder,cap,mb,interface=prepare("py","https://github.com/python-humanize/humanize.git","8faaddc54607624e0acf3bce59f85b400969db24",
             "Python","src/humanize/number.py","Format integer as readable text","integer","e5a2612d9fc5908323cd7b8449c6187d5e01c834","MIT")
-        print("PASS public JS preparation and draft, Python preparation; no upstream execution",flush=True)
+        req=folder/"draft-request.json"
+        draft=dict(capsule_root=str(cap),capsule_manifest_sha256=sha(mb),
+                   entrypoint="src/humanize/number.py",interface=interface,
+                   symbol="apnumber",output_root=str(folder/"draft"))
+        req.write_bytes(encode(draft))
+        rejected=subprocess.run([str(exe),"draft",str(req)],cwd=root,capture_output=True,encoding="utf-8",errors="replace",timeout=30)
+        assert rejected.returncode!=0 and "compatible static inventory" in rejected.stderr
+        assert not (folder/"draft").exists()
+        print("PASS humanize unresolved type alias rejected before drafting",flush=True)
+        folder,cap,mb,interface=prepare("py-html","https://github.com/PtechAmanja/codecrafter.git",
+            "57b1c094aa77749e8daeaad918c88b6335e96dde","Python","codecrafter/modules/html_module.py",
+            "Decode HTML entities","text","c38130e27d10440df376f5c93fb80c25654c38fd","MIT")
+        req=folder/"draft-request.json"
+        draft=dict(capsule_root=str(cap),capsule_manifest_sha256=sha(mb),
+                   entrypoint="codecrafter/modules/html_module.py",interface=interface,
+                   symbol="decode",output_root=str(folder/"draft"))
+        req.write_bytes(encode(draft))
+        v=run("draft",req)
+        assert v["draft_only"] and not v["execution_authorized"] and not v["behavior_verified"] and not v["review_granted"]
+        assert v["symbol"]=="decode"
+        derived=Path(v["capsule_root"])
+        db=(derived/"manifest.json").read_bytes()
+        assert sha(db)==v["derived_manifest_sha256"]
+        for f in json.loads(db)["files"]:
+            data=(derived/f["capsule_path"]).read_bytes()
+            assert sha(data)==f["sha256"] and len(data)==f["size_bytes"]
+        assert sha((derived/"source"/v["generated_entrypoint"]).read_bytes())==v["generated_sha256"]
+        assert (cap/"manifest.json").read_bytes()==mb
+        print(json.dumps({"stage":"draft","language":"Python","symbol":v["symbol"],"derived_manifest_sha256":v["derived_manifest_sha256"],
+            "generated_sha256":v["generated_sha256"],"verified_files":v["verified_files"],"execution_authorized":False}),flush=True)
+        draft["symbol"]="not_a_real_callable"
+        draft["output_root"]=str(folder/"rejected")
+        req.write_bytes(encode(draft))
+        r=subprocess.run([str(exe),"draft",str(req)],cwd=root,capture_output=True,encoding="utf-8",errors="replace",timeout=30)
+        assert r.returncode!=0 and "compatible static inventory" in r.stderr
+        assert not (folder/"rejected").exists()
+        print("PASS public JS and Python preparation and draft; invalid callable rejected; no upstream execution",flush=True)
 
 if __name__=="__main__":
     main()
