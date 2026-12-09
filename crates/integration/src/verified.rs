@@ -2043,6 +2043,11 @@ fn docker_build_internal(
                 "Git cache mount must be a regular Cargo git directory under CARGO_HOME".into(),
             ));
         }
+        // A nested read-only Git mount otherwise creates /tmp/cargo as
+        // root-owned 0755, preventing the non-root worker from staging registry
+        // archives. Explicit private tmpfs keeps Cargo home writable without
+        // granting writes to the reviewed Git cache or relaxing isolation.
+        cmd.arg("--tmpfs=/tmp/cargo:rw,nosuid,nodev,mode=1777,size=256m");
         // Cargo's fetched DB/checkouts contain Git commits, not Cargo
         // credentials or a writable dependency cache. Offline is mandatory.
         cmd.arg("--mount")
