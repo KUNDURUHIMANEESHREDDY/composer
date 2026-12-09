@@ -1547,8 +1547,17 @@ fn materialization_seeds(
     {
         let apis =
             composer_integration::inspect_unary_source("Python", &entry.to_string_lossy(), source);
-        if !apis.is_empty() {
-            let rows = callable_observations(interface, &interface.description, &apis);
+        let projected = crate::library_process::python_projection_symbols(
+            interface,
+            &entry.to_string_lossy(),
+            source,
+        );
+        if !apis.is_empty() || !projected.is_empty() {
+            let mut rows = callable_observations(interface, &interface.description, &apis);
+            // Projection evidence is separate from a direct scalar match.
+            rows.extend(projected.into_iter().map(|symbol| json!({
+                "symbol":symbol, "type_evidence":"projection_candidate", "behavior_verified":false
+            })));
             let mut seeds = Vec::new();
             let mut names = Vec::new();
             for row in rows {

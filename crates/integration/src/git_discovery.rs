@@ -2514,6 +2514,26 @@ fn api_identifier(s: &str) -> bool {
         && !matches!(s, "main" | "constructor" | "prototype" | "self" | "super")
 }
 fn python_unary_apis(path: &str, source: &str) -> Vec<PublicUnaryApi> {
+    python_unary_inventory(path, source, false)
+}
+
+/// Separate advisory inventory for explicitly annotated, synchronous, plain
+/// Python functions. Never broaden the legacy scalar API selector.
+pub fn inspect_python_text_list_source(path: &str, source: &str) -> Vec<PublicUnaryApi> {
+    if source.len() > 128 * 1024 {
+        return vec![];
+    }
+    python_unary_inventory(path, source, true)
+        .into_iter()
+        .filter(|api| api.output == "text_list" && api.input == "text")
+        .collect()
+}
+
+fn python_unary_inventory(
+    path: &str,
+    source: &str,
+    include_text_lists: bool,
+) -> Vec<PublicUnaryApi> {
     let mut parser = tree_sitter::Parser::new();
     if parser
         .set_language(&tree_sitter_python::LANGUAGE.into())
@@ -2682,7 +2702,23 @@ fn python_unary_apis(path: &str, source: &str) -> Vec<PublicUnaryApi> {
                 }
             };
             let output = if let Some(r) = node.child_by_field_name("return_type") {
-                scalar(text(r)?)?
+                let annotation = text(r)?;
+                if include_text_lists
+                    && class.is_none()
+                    && input == "text"
+                    && matches!(
+                        annotation
+                            .chars()
+                            .filter(|c| !c.is_ascii_whitespace())
+                            .collect::<String>()
+                            .as_str(),
+                        "list[str]" | "List[str]" | "typing.List[str]"
+                    )
+                {
+                    "text_list"
+                } else {
+                    scalar(annotation)?
+                }
             } else {
                 "unknown"
             };
@@ -3392,4 +3428,27 @@ mod registry_hint_tests {
             println!("{}", serde_json::to_string(&hints).unwrap());
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn text_list_inventory_is_separate_and_narrow() {
+    let source = "def split(s: str) -> list[str]:\n    return s.split()\ndef scalar(s: str) -> str:\n    return s\ndef numbers(s: str) -> list[int]:\n    return []\ndef unknown(s) -> list[str]:\n    return []\ndef generator(s: str) -> list[str]:\n    yield s\nasync def later(s: str) -> list[str]:\n    return []\ndef required(s: str, x: int) -> list[str]:\n    return []\ndef optional(s: str) -> list[str] | None:\n    return []\ndef typed(s: str) -> typing.List[str]:\n    return []\n";
+    let scalar = inspect_unary_source("Python", "tool.py", source);
+    assert!(scalar.iter().all(|a| a.output != "text_list"));
+    let projected = inspect_python_text_list_source("tool.py", source);
+    assert_eq!(
+        projected
+            .iter()
+            .map(|a| a.symbol.as_str())
+            .collect::<Vec<_>>(),
+        vec!["split", "typed"]
+    );
+    assert!(
+        inspect_python_text_list_source(
+            "tool.py",
+            "def f(s: str) -> list[str]:\n return []\ndef f(s: str) -> str:\n return s\n"
+        )
+        .is_empty()
+    );
 }

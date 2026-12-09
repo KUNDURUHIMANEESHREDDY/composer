@@ -507,6 +507,60 @@ fn list_projection_allowed(
     .is_ok()
 }
 
+pub(crate) fn python_projection_symbols(
+    interface: &ReviewedProcessInterface,
+    entry: &str,
+    source: &str,
+) -> BTreeSet<String> {
+    if reviewed_list_projection(interface).is_none() {
+        return BTreeSet::new();
+    }
+    composer_integration::inspect_python_text_list_source(entry, source)
+        .into_iter()
+        .map(|api| api.symbol)
+        .collect()
+}
+
+fn render_python_list_projection(
+    entry: &str,
+    symbol: &str,
+    fields: &[(String, ApiScalar)],
+    output: &(String, ApiScalar),
+    operation: ListProjection,
+    plan: Option<&PythonRoots>,
+) -> Result<String, String> {
+    if fields.len() != 1
+        || !matches!(fields[0].1, ApiScalar::Text)
+        || kind(output.1) != kind(operation.scalar())
+        || symbol.contains('.')
+    {
+        return Err(
+            "Python list projection requires plain unary text callable and matching scalar".into(),
+        );
+    }
+    let direct = render(SourceLanguage::Python, entry, symbol, fields, output, plan)?;
+    let anchor = "result=fn(*(req[n] for n,k in spec[\"fields\"]))";
+    if direct.matches(anchor).count() != 1 {
+        return Err("unexpected Python bridge template".into());
+    }
+    let expression = match operation {
+        ListProjection::Length => "length",
+        ListProjection::Nonempty => "length>0",
+    };
+    let projection = format!(
+        r#"collection=fn(*(req[n] for n,k in spec["fields"]))
+if type(collection) is not list or len(collection)>{LIST_LENGTH_MAX_ITEMS}: raise ValueError("wrong collection shape")
+length=len(collection)
+total=0
+for item in collection:
+    if type(item) is not str or len(item)>1048576: raise ValueError("wrong collection item")
+    total+=len(item.encode("utf-8",errors="strict"))
+    if total>1048560: raise ValueError("collection too large")
+result={expression}"#
+    );
+    Ok(direct.replacen(anchor, &projection, 1))
+}
+
 fn render_list_projection(
     entry: &str,
     symbol: &str,
@@ -844,6 +898,21 @@ pub(crate) fn prepare_library_process(
             evidenced_default = true;
         }
     }
+    if language == SourceLanguage::Python
+        && preflight_cases.is_some_and(|cases| !cases.is_empty())
+        && projection.is_some()
+    {
+        let verified = verify_capsule(original).map_err(|e| e.to_string())?;
+        let file = verified
+            .manifest
+            .files
+            .iter()
+            .find(|f| f.file_kind == "source" && f.source_path.as_deref() == Some(Path::new(entry)))
+            .ok_or("missing verified callable source")?;
+        let source = fs::read_to_string(verified.root.join(&file.capsule_path))
+            .map_err(|e| e.to_string())?;
+        projected_names.extend(python_projection_symbols(interface, entry, &source));
+    }
     if names.iter().any(|name| name.contains('.')) {
         let verified = verify_capsule(original).map_err(|e| e.to_string())?;
         let file = verified
@@ -937,10 +1006,23 @@ pub(crate) fn prepare_library_process(
                 None
             };
             let code = if let Some(operation) = projected {
-                if language != SourceLanguage::JavaScript || preflight_cases.is_none() {
+                if !preflight_cases.is_some_and(|cases| !cases.is_empty()) {
                     return Err("projection requires independent preflight".into());
                 }
-                render_list_projection(entry, symbol, &ordered, &output, operation)?
+                match language {
+                    SourceLanguage::Python => render_python_list_projection(
+                        entry,
+                        symbol,
+                        &ordered,
+                        &output,
+                        operation,
+                        plan.as_ref(),
+                    )?,
+                    SourceLanguage::JavaScript => {
+                        render_list_projection(entry, symbol, &ordered, &output, operation)?
+                    }
+                    _ => return Err("unsupported projection language".into()),
+                }
             } else {
                 render(language, entry, symbol, &ordered, &output, plan.as_ref())?
             };
@@ -2565,5 +2647,290 @@ mod list_projection_tests {
             assert!(result.stdout.is_empty());
         }
         println!("4 independent count cases and 7 invalid collection cases passed");
+    }
+}
+
+#[cfg(test)]
+mod python_list_projection_tests {
+    use super::*;
+    #[test]
+    fn python_projection_uses_separate_evidence_and_exact_interface() {
+        let mut interface: ReviewedProcessInterface = serde_json::from_value(json!({
+            "description":"Count tokens in text",
+            "input":[{"name":"text","kind":"text","description":"input"}],
+            "output":[{"name":"count","kind":"integer","description":"result"}]
+        }))
+        .unwrap();
+        let source = "def tokens(s: str) -> list[str]:\n return s.split()\ndef scalar(s: str) -> str:\n return s\n";
+        assert_eq!(
+            python_projection_symbols(&interface, "tool.py", source),
+            BTreeSet::from(["tokens".into()])
+        );
+        interface.description = "Convert text into identifier".into();
+        assert!(python_projection_symbols(&interface, "tool.py", source).is_empty());
+    }
+
+    #[test]
+    fn python_renderer_preserves_package_plan_and_rejects_class_projection() {
+        let fields = vec![("text".into(), ApiScalar::Text)];
+        let output = ("count".into(), ApiScalar::Integer);
+        let plan = PythonRoots {
+            roots: vec!["src".into()],
+            module: "pkg.tool".into(),
+            direct: false,
+        };
+        let code = render_python_list_projection(
+            "src/pkg/tool.py",
+            "tokens",
+            &fields,
+            &output,
+            ListProjection::Length,
+            Some(&plan),
+        )
+        .unwrap();
+        assert!(code.contains("unexpected module origin"));
+        assert!(code.contains("type(collection) is not list"));
+        assert!(code.contains("len(collection)>4096"));
+        assert!(code.contains("errors=\"strict\""));
+        assert!(
+            render_python_list_projection(
+                "tool.py",
+                "C.tokens",
+                &fields,
+                &output,
+                ListProjection::Length,
+                None
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    #[ignore = "requires local Python; first-party fixture only"]
+    fn live_owned_python_list_bridge() {
+        use std::{
+            io::Write,
+            process::{Command, Stdio},
+        };
+        let root = std::env::temp_dir().join(format!(
+            "composer-py-list-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        fs::write(
+            root.join("tool.py"),
+            r#"class Fancy(list): pass
+def tokens(s: str) -> list[str]:
+    if s=="wrong": return "abc"
+    if s=="mixed": return ["a",1]
+    if s=="tuple": return ("a",)
+    if s=="subclass": return Fancy(["a"])
+    if s=="large": return [""]*4097
+    if s=="payload": return ["x"*1048576]
+    if s=="surrogate": return ["\ud800"]
+    return s.split("|") if s else []
+"#,
+        )
+        .unwrap();
+        for operation in [ListProjection::Length, ListProjection::Nonempty] {
+            let fields = vec![("text".into(), ApiScalar::Text)];
+            let output = ("count".into(), operation.scalar());
+            let bridge = root.join(format!("{}.py", operation.name()));
+            fs::write(
+                &bridge,
+                render_python_list_projection(
+                    "tool.py", "tokens", &fields, &output, operation, None,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            let run = |value: &str| {
+                let mut child = Command::new("python")
+                    .arg(&bridge)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(json!({"text":value}).to_string().as_bytes())
+                    .unwrap();
+                child.wait_with_output().unwrap()
+            };
+            for (input, count) in [
+                ("", 0),
+                ("a", 1),
+                ("e\u{301}|\u{1f469}\u{200d}\u{1f4bb}", 2),
+                ("a|b|c", 3),
+            ] {
+                let result = run(input);
+                assert!(
+                    result.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&result.stderr)
+                );
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap(),
+                    json!({"count":match operation {ListProjection::Length => json!(count),ListProjection::Nonempty=>json!(count>0)}})
+                );
+            }
+            for input in [
+                "wrong",
+                "mixed",
+                "tuple",
+                "subclass",
+                "large",
+                "payload",
+                "surrogate",
+            ] {
+                let result = run(input);
+                assert!(!result.status.success(), "{input}");
+                assert!(result.stdout.is_empty());
+            }
+        }
+        println!(
+            "PYTHON_PROJECTION_RUNTIME_PASS: 8 valid cases, 14 malformed collection rejections"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires pinned cached Python Docker image; first-party fixture only"]
+    fn live_owned_python_projection_selection_and_preflight() {
+        use composer_intelligence::{CapsuleOptions, analyze_repository, create_feature_capsule};
+        struct Select(ListProjection);
+        impl CompositionModel for Select {
+            fn complete(&self, _: &str, input: &serde_json::Value) -> Result<String, String> {
+                assert!(!input.to_string().contains("expected_output"));
+                let choices = input["input"]["candidates"].as_array().unwrap();
+                let projected = choices
+                    .iter()
+                    .find(|c| c["output_projection"]["operation"] == self.0.name())
+                    .expect("missing projected candidate");
+                assert_eq!(projected["symbol"], "tokens");
+                assert!(
+                    choices
+                        .iter()
+                        .any(|c| c["symbol"] == "tokens" && c.get("output_projection").is_none())
+                );
+                Ok(json!({"candidate_id":projected["candidate_id"]}).to_string())
+            }
+        }
+        let image = std::env::var("COMPOSER_PYTHON_IMAGE_ID").unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "composer-owned-py-projection-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let source = root.join("source");
+        fs::create_dir(&source).unwrap();
+        fs::write(
+            source.join("tool.py"),
+            "def tokens(s: str) -> list[str]:\n    return s.split()\n",
+        )
+        .unwrap();
+        fs::write(
+            source.join("LICENSE"),
+            "Locally authored fixture; no external source.\n",
+        )
+        .unwrap();
+        let analysis = analyze_repository(&source).unwrap();
+        let seed = analysis
+            .symbols
+            .iter()
+            .find(|s| s.name == "tokens")
+            .unwrap();
+        let capsule = root.join("capsule");
+        create_feature_capsule(
+            &analysis,
+            &CapsuleOptions {
+                capability_id: "owned-py-list".into(),
+                description: "owned whitespace fixture".into(),
+                seed_symbol_ids: vec![seed.id.clone()],
+                output_dir: capsule.clone(),
+            },
+        )
+        .unwrap();
+        let before = verify_capsule(&capsule)
+            .unwrap()
+            .verification
+            .manifest_sha256;
+        for operation in [ListProjection::Length, ListProjection::Nonempty] {
+            let interface: ReviewedProcessInterface=serde_json::from_value(json!({
+                "description":match operation { ListProjection::Length=>"Count whitespace separated tokens",ListProjection::Nonempty=>"Check whether any tokens exist in text"},
+                "input":[{"name":"text","kind":"text","description":"input"}],
+                "output":[{"name":"count","kind":kind(operation.scalar()),"description":"result"}]
+            })).unwrap();
+            let cases=[("",0),("a",1),("a b c",3)].into_iter().map(|(input,count)|PolyglotContractCase{
+                input:json!({"text":input}),expected_output:json!({"count":match operation {ListProjection::Length=>json!(count),ListProjection::Nonempty=>json!(count>0)}})
+            }).collect::<Vec<_>>();
+            let derived = root.join(operation.name());
+            let component = prepare_library_process(
+                &Select(operation),
+                LibraryProcessRequest {
+                    original: &capsule,
+                    derived: &derived,
+                    entry: Path::new("tool.py"),
+                    language: SourceLanguage::Python,
+                    symbols: &["tokens".into()],
+                    interface: &interface,
+                    runtime_image_id: &image,
+                    cases: &cases,
+                    preflight_cases: Some(&cases),
+                },
+            )
+            .unwrap();
+            let code = fs::read_to_string(
+                component
+                    .capsule_root
+                    .join("source/composer_library_process.py"),
+            )
+            .unwrap();
+            assert!(code.contains("wrong collection shape"));
+            verify_capsule(&component.capsule_root).unwrap();
+            let mut wrong = component.clone();
+            wrong.contract_cases[0].expected_output = json!({"count":match operation {ListProjection::Length=>json!(7),ListProjection::Nonempty=>json!(true)}});
+            assert!(matches!(
+                composer_integration::preflight_verified_process_component(
+                    &wrong,
+                    &root.join(format!("negative-{}", operation.name()))
+                ),
+                Err(composer_integration::PolyglotError::OutputMismatch { .. })
+            ));
+            assert_eq!(
+                before,
+                verify_capsule(&capsule)
+                    .unwrap()
+                    .verification
+                    .manifest_sha256
+            );
+        }
+        println!(
+            "PYTHON_PROJECTION_PREFLIGHT_PASS: 6 Docker positive cases, 2 wrong oracles rejected, parent unchanged"
+        );
     }
 }
