@@ -242,3 +242,6 @@ pub use portable_scheduler::{
 pub use portable_scheduler::{
     PortableAdapterFailure, PortableDriveError, PortableWorkerAdapter, portable_case_sha256,
 };
+
+mod isolated_worker_adapter;
+pub use isolated_worker_adapter::IsolatedWorkerAdapter;

@@ -7,10 +7,10 @@ use composer_core::{
     StorageRequirement,
 };
 use composer_orchestration::{
-    DurablePortableExecutionLedger, PortableAdapterFailure, PortableBindingError,
-    PortableExecutionBinding, PortableImplementationIdentity, PortableScheduleError,
-    PortableScheduler, PortableStage, PortableStageInput, PortableStageStatus,
-    PortableWorkerAdapter, portable_case_sha256,
+    DurablePortableExecutionLedger, IsolatedWorkerAdapter, PortableAdapterFailure,
+    PortableBindingError, PortableExecutionBinding, PortableImplementationIdentity,
+    PortableScheduleError, PortableScheduler, PortableStage, PortableStageInput,
+    PortableStageStatus, PortableWorkerAdapter, portable_case_sha256,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -336,6 +336,29 @@ impl PortableWorkerAdapter for NativeFixtureAdapter<'_> {
     }
 }
 
+fn generic_adapter(worker: &Worker, path: &Path, expected: &[u8]) -> IsolatedWorkerAdapter {
+    IsolatedWorkerAdapter::new(
+        "https://github.com/KUNDURUHIMANEESHREDDY/composer".into(),
+        SOURCE_REVISION.into(),
+        worker.image.into(),
+        worker.executable.into(),
+        worker.filename.into(),
+        fs::read(path).unwrap(),
+        vec!["transform".into()],
+        expected,
+    )
+    .unwrap()
+}
+fn generic_measure(
+    worker: &Worker,
+    path: &Path,
+    input: &[u8],
+    expected: &[u8],
+) -> PortableImplementationIdentity {
+    generic_adapter(worker, path, expected)
+        .measure(input)
+        .unwrap()
+}
 #[test]
 #[ignore = "requires exact cached Python and Node images; first-party fixture only"]
 fn live_native_cv01_measured_durable_pipeline() {
@@ -421,7 +444,7 @@ fn live_native_cv01_measured_durable_pipeline() {
             PortableExecutionBinding::prepare(
                 id.clone(),
                 c,
-                measured(worker, &path, &input, &expected_frame),
+                generic_measure(worker, &path, &input, &expected_frame),
                 hash(b"synthetic-first-party-native-fixture-approval-only"),
                 &input,
             )
@@ -449,7 +472,7 @@ fn live_native_cv01_measured_durable_pipeline() {
         let changed = PortableExecutionBinding::prepare(
             id.clone(),
             c,
-            measured(worker, &path, &input, &input),
+            generic_measure(worker, &path, &input, &input),
             binding.authorization_packet_sha256.clone(),
             &input,
         )
@@ -459,14 +482,8 @@ fn live_native_cv01_measured_durable_pipeline() {
             Err(PortableBindingError::Approval)
         );
         assert_eq!(prepare(), binding);
-        let name = format!("composer-native-receipt-{}-{}", &id[..20], index);
         let case = portable_case_sha256(&binding, &expected_frame).unwrap();
-        let mut adapter = NativeFixtureAdapter {
-            worker,
-            path: &path,
-            expected: &expected_frame,
-            name: &name,
-        };
+        let mut adapter = generic_adapter(worker, &path, &expected_frame);
         let receipt = scheduler
             .drive_approved_case(
                 &c.capability_id,
@@ -652,6 +669,105 @@ fn live_native_fixture_failures_block_downstream_and_cleanup() {
         };
         assert_eq!(result, Err(PortableDriveError::Adapter(category)));
         assert_eq!(adapter.observed, Some(expected_failure));
+        assert_eq!(
+            scheduler.status(&c.capability_id),
+            Ok(PortableStageStatus::Failed)
+        );
+        assert_eq!(
+            scheduler.status(&downstream.capability_id),
+            Ok(PortableStageStatus::Blocked)
+        );
+        assert!(scheduler.admitted_frame(&c.capability_id).is_err());
+        println!(
+            "{mode}: failure returned, container removal verified, downstream blocked; {:?}",
+            start.elapsed()
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires cached Python Docker image; fixed first-party failure controls only"]
+fn live_generic_adapter_failures_block_downstream_and_cleanup() {
+    use composer_orchestration::PortableDriveError;
+    for (index, (mode, timeout, _expected_failure)) in [
+        ("stall", Duration::from_secs(3), FixtureFailure::Deadline),
+        ("stdout", TIMEOUT, FixtureFailure::StdoutLimit),
+        ("stderr", TIMEOUT, FixtureFailure::StderrLimit),
+        ("reject", TIMEOUT, FixtureFailure::WorkerExit),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let scratch = scratch();
+        let root = &scratch.0;
+        let ledger = root.join("ledger");
+        fs::create_dir(&ledger).unwrap();
+        let path = root.join(CONTROL.filename);
+        fs::write(&path, CONTROL.script).unwrap();
+        let c = contract(&CONTROL, vec![]);
+        let downstream = contract(
+            &JS,
+            vec![CapabilityDependency {
+                capability_id: c.capability_id.clone(),
+                revision: c.revision,
+            }],
+        );
+        let initial = value(vec![1, 2], 9, "fixture");
+        let input = c.encode_input_frame(&initial).unwrap();
+        let expected = c.encode_output_frame(&initial).unwrap();
+        let mut scheduler = PortableScheduler::new(
+            vec![
+                PortableStage {
+                    contract: c.clone(),
+                    input: PortableStageInput::Root(input.clone()),
+                },
+                PortableStage {
+                    contract: downstream.clone(),
+                    input: PortableStageInput::Root(input.clone()),
+                },
+            ],
+            &ledger,
+        )
+        .unwrap();
+        let id = hash(format!("{}-{index}", root.display()).as_bytes());
+        let mut adapter = IsolatedWorkerAdapter::new(
+            "https://github.com/KUNDURUHIMANEESHREDDY/composer".into(),
+            SOURCE_REVISION.into(),
+            CONTROL.image.into(),
+            CONTROL.executable.into(),
+            CONTROL.filename.into(),
+            fs::read(&path).unwrap(),
+            vec![mode.into()],
+            &expected,
+        )
+        .unwrap()
+        .with_timeout(timeout)
+        .unwrap();
+        let binding = PortableExecutionBinding::prepare(
+            id,
+            &c,
+            adapter.measure(&input).unwrap(),
+            hash(b"synthetic fixture failure control"),
+            &input,
+        )
+        .unwrap();
+        let approved = binding.binding_sha256().unwrap();
+        let case = portable_case_sha256(&binding, &expected).unwrap();
+        let start = Instant::now();
+        let result = scheduler.drive_approved_case(
+            &c.capability_id,
+            binding,
+            &approved,
+            &expected,
+            &case,
+            &mut adapter,
+        );
+        let category = if mode == "reject" {
+            PortableAdapterFailure::Execution
+        } else {
+            PortableAdapterFailure::Resource
+        };
+        assert_eq!(result, Err(PortableDriveError::Adapter(category)));
         assert_eq!(
             scheduler.status(&c.capability_id),
             Ok(PortableStageStatus::Failed)
