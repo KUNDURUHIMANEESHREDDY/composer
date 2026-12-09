@@ -893,7 +893,9 @@ fn javascript_tree_paths(
 #[path = "python_discovery_paths.rs"]
 mod python_discovery_paths;
 pub use python_discovery_paths::valid_python_entry;
-use python_discovery_paths::{TreeEntry, candidate_paths_with_rejections, python_module_name};
+use python_discovery_paths::{
+    TreeEntry, candidate_paths_with_rejections, python_module_name, tree_root_license_present,
+};
 
 pub type DiscoveryRejections = std::collections::BTreeMap<&'static str, usize>;
 fn reject(counts: &mut DiscoveryRejections, reason: &'static str) {
@@ -905,6 +907,7 @@ fn python_tree_paths(
     pin: &str,
     query: &str,
     module: Option<&str>,
+    require_root_license: bool,
     counts: &mut DiscoveryRejections,
 ) -> Result<Vec<String>, VerifiedRustError> {
     #[derive(Deserialize)]
@@ -923,6 +926,14 @@ fn python_tree_paths(
         "{truncated:.truncated,entries:(.tree[:257]|map([.path,.type,.mode,(.size//0)]))}",
     ])?;
     let inventory: Inventory = serde_json::from_str(&raw)?;
+    if require_root_license
+        && !inventory.truncated
+        && inventory.entries.len() <= 256
+        && !tree_root_license_present(false, &inventory.entries)
+    {
+        reject(counts, "license_file_missing");
+        return Ok(vec![]);
+    }
     let (paths, rejections) =
         candidate_paths_with_rejections(inventory.truncated, &inventory.entries, query, module);
     for (reason, count) in rejections {
@@ -1270,27 +1281,38 @@ fn discover_public_process_git_ordered(
             if pin.len() != 40 || !pin.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err(VerifiedRustError::Unsafe("invalid process commit".into()));
             }
-            let root = gh(&[
-                "api",
-                "--hostname",
-                "github.com",
-                &format!("{base}/contents?ref={pin}"),
-                "--jq",
-                "map({name,type,size})",
-            ])?;
-            let entries: Vec<RootEntry> = serde_json::from_str(&root)?;
-            if !entries.iter().any(|e| {
-                e.kind == "file"
-                    && e.size > 0
-                    && e.size <= 128 * 1024
-                    && matches!(
-                        e.name.to_ascii_lowercase().as_str(),
-                        "license" | "license.md" | "license.txt" | "license-mit" | "copying"
-                    )
-            }) {
-                reject(counts, "license_file_missing");
-                return Ok(vec![]);
-            }
+            // In advisory Python discovery the bounded pinned tree already
+            // supplies root license evidence. Keep the legacy path for
+            // construction, JavaScript, and standalone metadata callers.
+            let reuse_python_tree = language == "Python"
+                && !readme_source
+                && crate::external_discovery::PublicMetadataBudget::remaining().is_some();
+            let entries: Vec<RootEntry> = if reuse_python_tree {
+                Vec::new()
+            } else {
+                let root = gh(&[
+                    "api",
+                    "--hostname",
+                    "github.com",
+                    &format!("{base}/contents?ref={pin}"),
+                    "--jq",
+                    "map({name,type,size})",
+                ])?;
+                let entries: Vec<RootEntry> = serde_json::from_str(&root)?;
+                if !entries.iter().any(|e| {
+                    e.kind == "file"
+                        && e.size > 0
+                        && e.size <= 128 * 1024
+                        && matches!(
+                            e.name.to_ascii_lowercase().as_str(),
+                            "license" | "license.md" | "license.txt" | "license-mit" | "copying"
+                        )
+                }) {
+                    reject(counts, "license_file_missing");
+                    return Ok(vec![]);
+                }
+                entries
+            };
             let description = hit
                 .description
                 .as_deref()
@@ -1302,7 +1324,7 @@ fn discover_public_process_git_ordered(
             let paths = if readme_source {
                 predicate_tree_paths(&base, pin, query, counts)?
             } else if language == "Python" {
-                python_tree_paths(&base, pin, query, None, counts)?
+                python_tree_paths(&base, pin, query, None, reuse_python_tree, counts)?
             } else {
                 let conventional = names
                     .iter()
@@ -2301,7 +2323,7 @@ fn discover_pypi_process_git_for_repository(
             reject(counts, "invalid_module_name");
             continue;
         }
-        let paths = python_tree_paths(&base, &pin, query, Some(&module), counts)?;
+        let paths = python_tree_paths(&base, &pin, query, Some(&module), false, counts)?;
         for entry in paths {
             let description = info["summary"]
                 .as_str()

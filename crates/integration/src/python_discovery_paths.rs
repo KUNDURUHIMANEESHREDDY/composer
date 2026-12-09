@@ -20,6 +20,23 @@ pub fn valid_python_entry(entry: &str) -> bool {
 
 pub(crate) type TreeEntry = (String, String, String, u64);
 
+// Advisory root-file evidence may be obtained from the same complete,
+// bounded pinned inventory used to select Python paths. This is not a
+// source-license review or authorization.
+pub(crate) fn tree_root_license_present(truncated: bool, entries: &[TreeEntry]) -> bool {
+    !truncated
+        && entries.len() <= 256
+        && entries.iter().any(|(path, kind, mode, size)| {
+            kind == "blob"
+                && matches!(mode.as_str(), "100644" | "100755")
+                && (1..=131072).contains(size)
+                && matches!(
+                    path.to_ascii_lowercase().as_str(),
+                    "license" | "license.md" | "license.txt" | "license-mit" | "copying"
+                )
+        })
+}
+
 pub(crate) fn candidate_paths_with_rejections(
     truncated: bool,
     entries: &[TreeEntry],
@@ -285,5 +302,36 @@ mod rejection_tests {
         assert_eq!(counts.get("source_size"), Some(&1));
         assert_eq!(counts.get("nonruntime_path"), Some(&1));
         assert_eq!(counts.get("non_python_path"), Some(&1));
+    }
+}
+
+#[cfg(test)]
+mod tree_license_tests {
+    use super::*;
+
+    fn entry(path: &str, kind: &str, mode: &str, size: u64) -> TreeEntry {
+        (path.into(), kind.into(), mode.into(), size)
+    }
+
+    #[test]
+    fn root_license_requires_bounded_complete_inventory_and_regular_blob() {
+        let good = entry("LICENSE.md", "blob", "100644", 131072);
+        assert!(tree_root_license_present(false, &[good.clone()]));
+        assert!(tree_root_license_present(
+            false,
+            &[entry("COPYING", "blob", "100755", 1)]
+        ));
+        assert!(!tree_root_license_present(true, &[good.clone()]));
+        assert!(!tree_root_license_present(false, &vec![good; 257]));
+        for invalid in [
+            entry("docs/LICENSE", "blob", "100644", 32),
+            entry("LICENSE", "blob", "120000", 32),
+            entry("LICENSE", "tree", "040000", 32),
+            entry("LICENSE", "blob", "100644", 0),
+            entry("LICENSE", "blob", "100644", 131073),
+            entry("LICENSE-other", "blob", "100644", 32),
+        ] {
+            assert!(!tree_root_license_present(false, &[invalid]));
+        }
     }
 }
