@@ -516,6 +516,272 @@ mod tests {
         );
     }
 
+    fn live_aggregate_fixture(structured: bool) {
+        use composer_integration::{NativeValue, PolyglotPipelineCase, WireField, WireSchema};
+        use composer_intelligence::{CapsuleOptions, analyze_repository, create_feature_capsule};
+        use serde_json::{Value, json};
+
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "composer-ffi-aggregate-{}-{}", std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        )));
+        let root = &scratch.0;
+        fs::create_dir(root).unwrap();
+        let target = root.join("target");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("README.md"), "unchanged\n").unwrap();
+        let capsule = |id: &str, files: &[(&str, &str)], seed: &str| {
+            let source = root.join(format!("{id}-source"));
+            fs::create_dir(&source).unwrap();
+            fs::write(source.join("LICENSE"), "MIT test fixture\n").unwrap();
+            for (name, body) in files {
+                fs::write(source.join(name), body).unwrap();
+            }
+            let graph = analyze_repository(&source).unwrap();
+            let seeds = graph
+                .symbols
+                .iter()
+                .filter(|s| s.name == seed)
+                .map(|s| s.id.clone())
+                .collect::<Vec<_>>();
+            assert!(!seeds.is_empty(), "missing fixture symbol {seed}");
+            let output = root.join(format!("{id}-capsule"));
+            create_feature_capsule(
+                &graph,
+                &CapsuleOptions {
+                    capability_id: id.into(),
+                    description: format!("Local {id} fixture"),
+                    seed_symbol_ids: seeds,
+                    output_dir: output.clone(),
+                },
+            )
+            .unwrap();
+            output
+        };
+        let before = capsule(
+            "prepare",
+            &[(
+                "main.py",
+                "import sys,json\ndef prepare(x): return {'args':x['values']}\nif __name__=='__main__': print(json.dumps(prepare(json.load(sys.stdin))))\n",
+            )],
+            "prepare",
+        );
+        let after = capsule(
+            "finish",
+            &[(
+                "main.js",
+                "const fs=require('fs'); function finish(v){return {text:JSON.stringify(v, (k,x)=>x && typeof x==='object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map(n=>[n,x[n]])):x)};} const x=JSON.parse(fs.readFileSync(0,'utf8')); console.log(JSON.stringify(finish(x.result)));\n",
+            )],
+            "finish",
+        );
+        let (cpp, values, results, expected_text, invalid, expected_error) = if structured {
+            let cpp = capsule(
+                "native-record",
+                &[
+                    (
+                        "record.hpp",
+                        "#include <cstdint>\n#include <tuple>\n#include <string>\n#include <vector>\nusing Record=std::tuple<std::string,std::vector<std::vector<double>>,bool>;\nRecord transform(const Record&,int64_t);\n",
+                    ),
+                    (
+                        "record.cpp",
+                        "#include \"record.hpp\"\nRecord transform(const Record& in,int64_t delta){ auto out=in; std::get<0>(out)+=\"!\"; for(auto& row:std::get<1>(out)) for(auto& x:row) x+=delta; std::get<2>(out)=!std::get<2>(out); return out; }\n",
+                    ),
+                ],
+                "transform",
+            );
+            (
+                cpp,
+                vec![
+                    json!([{"label":"caf\u{e9}","matrix":[[1.5,-2.5],[]],"active":true},2]),
+                    json!([{"label":"empty","matrix":[],"active":false},0]),
+                ],
+                vec![
+                    json!({"label":"caf\u{e9}!","matrix":[[3.5,-0.5],[]],"active":false}),
+                    json!({"label":"empty!","matrix":[],"active":true}),
+                ],
+                vec![
+                    "{\"active\":false,\"label\":\"caf\u{e9}!\",\"matrix\":[[3.5,-0.5],[]]}",
+                    "{\"active\":true,\"label\":\"empty!\",\"matrix\":[]}",
+                ],
+                json!([{"label":"bad","matrix":[]},1]),
+                "invalid record",
+            )
+        } else {
+            let cpp = capsule(
+                "native-vector",
+                &[
+                    (
+                        "vector.hpp",
+                        "#include <vector>\nstd::vector<double> scale(const std::vector<double>&, double);\n",
+                    ),
+                    (
+                        "vector.cpp",
+                        "#include \"vector.hpp\"\nstd::vector<double> scale(const std::vector<double>& in,double factor){auto out=in;for(auto& x:out)x*=factor;return out;}\n",
+                    ),
+                ],
+                "scale",
+            );
+            (
+                cpp,
+                vec![json!([[1.5, -2.5], 3.0]), json!([[], 2.0])],
+                vec![json!([4.5, -7.5]), json!([])],
+                vec!["[4.5,-7.5]", "[]"],
+                json!([[1, 2], 2.0]),
+                "invalid vector",
+            )
+        };
+        // Canonical JSON object key ordering is not a cross-runtime ABI guarantee.
+        // Compare canonical structured values directly in the C++ stage; final
+        // JS output uses independently known text with keys in its input order.
+        let finish_results: Vec<Value> = expected_text.iter().map(|s| json!({"text":s})).collect();
+        let cases = |inputs: Vec<Value>, outputs: Vec<Value>| {
+            inputs
+                .into_iter()
+                .zip(outputs)
+                .map(|(input, expected_output)| PolyglotContractCase {
+                    input,
+                    expected_output,
+                })
+                .collect::<Vec<_>>()
+        };
+        let inputs = values
+            .iter()
+            .map(|v| json!({"values":v}))
+            .collect::<Vec<_>>();
+        let args = values.iter().map(|v| json!({"args":v})).collect::<Vec<_>>();
+        let outputs = results
+            .iter()
+            .map(|v| json!({"result":v}))
+            .collect::<Vec<_>>();
+        let options = PolyglotOptions {
+            components: vec![
+                PolyglotComponent {
+                    capsule_root: before,
+                    language: SourceLanguage::Python,
+                    entrypoint: "main.py".into(),
+                    runtime_image_id: std::env::var("COMPOSER_PYTHON_IMAGE_ID").unwrap(),
+                    contract_cases: cases(inputs.clone(), args.clone()),
+                },
+                PolyglotComponent {
+                    capsule_root: after,
+                    language: SourceLanguage::JavaScript,
+                    entrypoint: "main.js".into(),
+                    runtime_image_id: std::env::var("COMPOSER_NODE_IMAGE_ID").unwrap(),
+                    contract_cases: cases(outputs.clone(), finish_results.clone()),
+                },
+            ],
+            pipeline_cases: inputs
+                .into_iter()
+                .zip(finish_results)
+                .map(|(input, expected_output)| PolyglotPipelineCase {
+                    input,
+                    expected_output,
+                })
+                .collect(),
+            target_root: target.clone(),
+            output_root: root.join("published"),
+            license_reviewed: true,
+        };
+        let mut bad = options.clone();
+        bad.output_root = root.join("rejected");
+        let mut contracts = cases(args, outputs);
+        let native = std::env::var("COMPOSER_GCC_IMAGE_ID").unwrap();
+        let (evidence, error) = if structured {
+            let record = WireSchema::Record {
+                fields: vec![
+                    WireField {
+                        name: "label".into(),
+                        schema: WireSchema::Text,
+                    },
+                    WireField {
+                        name: "matrix".into(),
+                        schema: WireSchema::Array {
+                            items: Box::new(WireSchema::Array {
+                                items: Box::new(WireSchema::F64),
+                            }),
+                        },
+                    },
+                    WireField {
+                        name: "active".into(),
+                        schema: WireSchema::Boolean,
+                    },
+                ],
+            };
+            let mut stage = StructuredNativeAbiStage {
+                after_component: 0,
+                capsule_root: cpp,
+                signature: StructuredNativeAbiSpec {
+                    header: "record.hpp".into(),
+                    function: "transform".into(),
+                    parameters: vec![record.clone(), WireSchema::I64],
+                    result: record,
+                },
+                translation_units: vec!["record.cpp".into()],
+                runtime_image_id: native,
+                contract_cases: contracts.clone(),
+            };
+            let evidence = compose_structured_native_abi_polyglot(&options, &stage).unwrap();
+            contracts[0].input = json!({"args":invalid});
+            stage.contract_cases = contracts;
+            (
+                evidence,
+                compose_structured_native_abi_polyglot(&bad, &stage).unwrap_err(),
+            )
+        } else {
+            let mut stage = NativeAbiStage {
+                after_component: 0,
+                capsule_root: cpp,
+                signature: OwnedNativeAbiSpec {
+                    header: "vector.hpp".into(),
+                    function: "scale".into(),
+                    parameters: vec![NativeValue::F64Vector, NativeValue::F64],
+                    result: NativeValue::F64Vector,
+                },
+                translation_units: vec!["vector.cpp".into()],
+                runtime_image_id: native,
+                contract_cases: contracts.clone(),
+            };
+            let evidence = compose_native_abi_polyglot(&options, &stage).unwrap();
+            contracts[0].input = json!({"args":invalid});
+            stage.contract_cases = contracts;
+            (
+                evidence,
+                compose_native_abi_polyglot(&bad, &stage).unwrap_err(),
+            )
+        };
+        assert_eq!(evidence.payload["components"].as_array().unwrap().len(), 3);
+        assert_eq!(evidence.payload["pipeline_cases_passed"], 2);
+        assert!(
+            evidence.payload["components"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c["contract_cases_passed"] == 2)
+        );
+        assert!(options.output_root.is_dir());
+        assert!(error.contains(expected_error), "{error}");
+        assert!(!bad.output_root.exists());
+        assert_eq!(
+            fs::read_to_string(target.join("README.md")).unwrap(),
+            "unchanged\n"
+        );
+        println!(
+            "aggregate structured={structured}: 3 components, 6 component contracts, 2 pipeline contracts; {expected_error} rejected without publication"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires local immutable GCC/Python and Node Docker images"]
+    fn live_vector_ffi_orchestration() {
+        live_aggregate_fixture(false);
+    }
+
+    #[test]
+    #[ignore = "requires local immutable GCC/Python and Node Docker images"]
+    fn live_structured_ffi_orchestration() {
+        live_aggregate_fixture(true);
+    }
+
     #[test]
     fn rejects_path_and_duplicate_units() {
         assert!(flat_unit("math.cpp"));
