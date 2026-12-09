@@ -133,14 +133,6 @@ fn scratch() -> Scratch {
     fs::create_dir(&root).unwrap();
     Scratch(root)
 }
-fn measured(
-    worker: &Worker,
-    path: &Path,
-    input: &[u8],
-    expected: &[u8],
-) -> PortableImplementationIdentity {
-    measured_case(worker, path, input, expected, "transform", TIMEOUT)
-}
 fn measured_case(
     worker: &Worker,
     path: &Path,
@@ -298,42 +290,6 @@ fn run_fixture(
         return Err(FixtureFailure::Cleanup);
     }
     result
-}
-
-fn execute(
-    worker: &Worker,
-    path: &Path,
-    input: &[u8],
-    name: &str,
-) -> Result<Vec<u8>, PortableAdapterFailure> {
-    run_fixture(worker, path, input, name, "transform", TIMEOUT).map_err(adapter_error)
-}
-fn adapter_error(e: FixtureFailure) -> PortableAdapterFailure {
-    match e {
-        FixtureFailure::Deadline | FixtureFailure::StdoutLimit | FixtureFailure::StderrLimit => {
-            PortableAdapterFailure::Resource
-        }
-        _ => PortableAdapterFailure::Execution,
-    }
-}
-// Trusted first-party adapter, fixed image, entrypoint, and script.
-// The host-side expected frame is used in measurement only.
-struct NativeFixtureAdapter<'a> {
-    worker: &'a Worker,
-    path: &'a Path,
-    expected: &'a [u8],
-    name: &'a str,
-}
-impl PortableWorkerAdapter for NativeFixtureAdapter<'_> {
-    fn measure(
-        &mut self,
-        input: &[u8],
-    ) -> Result<PortableImplementationIdentity, PortableAdapterFailure> {
-        Ok(measured(self.worker, self.path, input, self.expected))
-    }
-    fn execute(&mut self, input: &[u8]) -> Result<Vec<u8>, PortableAdapterFailure> {
-        execute(self.worker, self.path, input, self.name)
-    }
 }
 
 fn generic_adapter(worker: &Worker, path: &Path, expected: &[u8]) -> IsolatedWorkerAdapter {

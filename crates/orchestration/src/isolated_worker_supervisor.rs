@@ -124,9 +124,10 @@ pub fn run(command: &mut Command, input: &[u8], timeout: Duration) -> Result<Out
             if status.is_none() {
                 status = child.try_wait().map_err(|_| Failure::Io)?;
             }
-            if input.is_some() && stdout.is_some() && stderr.is_some() && status.is_some() {
-                let status = status.expect("completed");
-                if let Err(error) = input.take().expect("input completed") {
+            if let (Some(input), Some(stdout), Some(stderr), Some(status)) =
+                (input.as_ref(), stdout.as_mut(), stderr.as_mut(), status)
+            {
+                if let Err(error) = input {
                     // Early rejection can legitimately close its input pipe.
                     if status.success() || error.kind() != io::ErrorKind::BrokenPipe {
                         return Err(Failure::Io);
@@ -134,8 +135,8 @@ pub fn run(command: &mut Command, input: &[u8], timeout: Duration) -> Result<Out
                 }
                 return Ok(Output {
                     status,
-                    stdout: stdout.take().unwrap(),
-                    stderr: stderr.take().unwrap(),
+                    stdout: std::mem::take(stdout),
+                    stderr: std::mem::take(stderr),
                 });
             }
             thread::sleep(Duration::from_millis(5));

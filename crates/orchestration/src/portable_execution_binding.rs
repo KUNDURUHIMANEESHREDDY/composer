@@ -97,6 +97,7 @@ impl PortableExecutionBinding {
     /// Prepare a candidate binding from read-only measurements of frozen local
     /// staging. The returned digest still needs separate approval. The image
     /// identity is observed, not an attestation of a running container.
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare_from_staged_artifacts(
         request_id: String,
         contract: &CapabilityContract,
@@ -235,7 +236,7 @@ fn evidence_digest(evidence: &[u8]) -> Result<String, PortableBindingError> {
 
 enum State {
     Pending,
-    Recorded(PortableExecutionReceipt),
+    Recorded(Box<PortableExecutionReceipt>),
     Consumed,
 }
 struct Entry {
@@ -317,7 +318,7 @@ impl PortableExecutionLedger {
             output_sha256,
             verification_evidence_sha256: evidence_digest(verification_evidence)?,
         };
-        entry.state = State::Recorded(receipt.clone());
+        entry.state = State::Recorded(Box::new(receipt.clone()));
         Ok(receipt)
     }
 
@@ -341,7 +342,7 @@ impl PortableExecutionLedger {
         let stored = match &entry.state {
             State::Pending => return Err(E::NotRecorded),
             State::Consumed => return Err(E::Replay),
-            State::Recorded(stored) => stored,
+            State::Recorded(stored) => stored.as_ref(),
         };
         if receipt != stored
             || digest_checked_frame(output)? != stored.output_sha256

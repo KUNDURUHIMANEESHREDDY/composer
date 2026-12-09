@@ -414,8 +414,7 @@ fn explicit_method_query(purpose: &str) -> Option<String> {
     };
     let subject = words[boundary + 2..]
         .iter()
-        .skip_while(|w| matches!(w.as_str(), "a" | "an" | "the" | "all"))
-        .next()?;
+        .find(|w| !matches!(w.as_str(), "a" | "an" | "the" | "all"))?;
     if !(3..=32).contains(&subject.len())
         || !subject.bytes().all(|b| b.is_ascii_alphabetic())
         || matches!(

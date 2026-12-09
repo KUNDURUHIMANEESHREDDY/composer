@@ -1212,11 +1212,7 @@ fn labeled_capability_inventory(requirement: &str) -> Option<Vec<String>> {
     let mut edge_count = 0;
     for clause in clauses.iter().skip(1) {
         if let Some((label, description)) = clause.split_once(':') {
-            let id = label
-                .trim()
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join("-");
+            let id = label.split_whitespace().collect::<Vec<_>>().join("-");
             if !names.contains(&id) || !bounded(description.trim(), 2000) || !described.insert(id) {
                 return None;
             }

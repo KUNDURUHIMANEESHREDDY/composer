@@ -42,17 +42,15 @@ struct MeasuredFile {
 type Inventory = BTreeMap<String, MeasuredFile>;
 
 fn ordinary(m: &fs::Metadata) -> bool {
-    if m.file_type().is_symlink() {
-        return false;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        if m.file_attributes() & 0x400 != 0 {
-            return false;
-        }
+        !m.file_type().is_symlink() && m.file_attributes() & 0x400 == 0
     }
-    true
+    #[cfg(not(windows))]
+    {
+        !m.file_type().is_symlink()
+    }
 }
 fn root_path(path: &Path) -> Result<PathBuf, String> {
     let m = fs::symlink_metadata(path).map_err(|_| "staging root unavailable")?;

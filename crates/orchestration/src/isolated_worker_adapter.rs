@@ -113,7 +113,10 @@ impl IsolatedWorkerAdapter {
     }
     /// A shorter reviewed deadline is included in the binding identity.
     pub fn with_timeout(mut self, timeout: Duration) -> Result<Self, E> {
-        if timeout.is_zero() || timeout > DEADLINE || timeout.subsec_nanos() % 1_000_000 != 0 {
+        if timeout.is_zero()
+            || timeout > DEADLINE
+            || !timeout.subsec_nanos().is_multiple_of(1_000_000)
+        {
             return Err(E::Measurement);
         }
         self.timeout = timeout;

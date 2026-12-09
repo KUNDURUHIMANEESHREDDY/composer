@@ -54,7 +54,7 @@ pub enum PortableScheduleError {
 enum State {
     Waiting,
     Registered {
-        binding: PortableExecutionBinding,
+        binding: Box<PortableExecutionBinding>,
         input: Vec<u8>,
     },
     Admitted(Vec<u8>),
@@ -236,7 +236,10 @@ impl PortableScheduler {
             &input,
             trusted_approved_binding_sha256,
         )?;
-        self.nodes.get_mut(id).unwrap().state = State::Registered { binding, input };
+        self.nodes.get_mut(id).unwrap().state = State::Registered {
+            binding: Box::new(binding),
+            input,
+        };
         Ok(())
     }
     /// Trusted host only: caller must measure and independently verify actual
@@ -256,7 +259,7 @@ impl PortableScheduler {
         };
         let c = &node.stage.contract;
         let result = (|| {
-            if binding != observed {
+            if binding.as_ref() != observed {
                 return Err(E::Binding(PortableBindingError::Observation));
             }
             let receipt = self

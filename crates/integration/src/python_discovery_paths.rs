@@ -316,12 +316,18 @@ mod tree_license_tests {
     #[test]
     fn root_license_requires_bounded_complete_inventory_and_regular_blob() {
         let good = entry("LICENSE.md", "blob", "100644", 131072);
-        assert!(tree_root_license_present(false, &[good.clone()]));
+        assert!(tree_root_license_present(
+            false,
+            std::slice::from_ref(&good)
+        ));
         assert!(tree_root_license_present(
             false,
             &[entry("COPYING", "blob", "100755", 1)]
         ));
-        assert!(!tree_root_license_present(true, &[good.clone()]));
+        assert!(!tree_root_license_present(
+            true,
+            std::slice::from_ref(&good)
+        ));
         assert!(!tree_root_license_present(false, &vec![good; 257]));
         for invalid in [
             entry("docs/LICENSE", "blob", "100644", 32),
