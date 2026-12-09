@@ -440,4 +440,194 @@ mod tests {
         ));
         assert!(!missing.exists());
     }
+
+    // The child entrypoint exists only in the test executable. The parent
+    // supplies a fresh scratch directory; no production ledger is used.
+    const CHILD_TEST: &str = "portable_execution_binding::durable::tests::ledger_process_fixture";
+    const PROCESS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+    const REPLAY_EXIT: i32 = 23;
+
+    struct FixtureChild(std::process::Child);
+    impl FixtureChild {
+        fn launch(d: &Scratch, mode: &str, index: usize) -> Self {
+            use std::process::{Command, Stdio};
+            Self(
+                Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", CHILD_TEST, "--ignored", "--nocapture"])
+                    .env("COMPOSER_LEDGER_TEST_ROOT", &d.0)
+                    .env("COMPOSER_LEDGER_TEST_MODE", mode)
+                    .env("COMPOSER_LEDGER_TEST_INDEX", index.to_string())
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .expect("launch first-party ledger test"),
+            )
+        }
+        fn finish(&mut self) -> std::process::ExitStatus {
+            let start = std::time::Instant::now();
+            loop {
+                if let Some(status) = self.0.try_wait().unwrap() {
+                    return status;
+                }
+                assert!(
+                    start.elapsed() < PROCESS_TIMEOUT,
+                    "fixture child deadline exceeded"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+    }
+    impl Drop for FixtureChild {
+        fn drop(&mut self) {
+            if !matches!(self.0.try_wait(), Ok(Some(_))) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+    }
+    fn await_file(path: &Path) {
+        let start = std::time::Instant::now();
+        while !path.is_file() {
+            assert!(
+                start.elapsed() < PROCESS_TIMEOUT,
+                "fixture synchronization deadline exceeded"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    #[ignore = "internal first-party child entrypoint; invoked only by process tests"]
+    fn ledger_process_fixture() {
+        let root =
+            PathBuf::from(std::env::var_os("COMPOSER_LEDGER_TEST_ROOT").expect("fixture root"));
+        let mode = std::env::var("COMPOSER_LEDGER_TEST_MODE").expect("fixture mode");
+        let index: usize = std::env::var("COMPOSER_LEDGER_TEST_INDEX")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(index < 8);
+        assert!(
+            root.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("composer-receipt-test-")
+        );
+        let l = DurablePortableExecutionLedger::open(&root).unwrap();
+        let (c, b, i, o) = fixture();
+        match mode.as_str() {
+            "register" => l
+                .register_approved(b.clone(), &c, &i, &b.binding_sha256().unwrap())
+                .unwrap(),
+            "record" => {
+                l.record_host_verified_result(&b, &c, &i, &o, EVIDENCE)
+                    .unwrap();
+            }
+            "accept" | "race" => {
+                let r: PortableExecutionReceipt = DurablePortableExecutionLedger::load(
+                    &l.path(&b.request_id, "receipt").unwrap(),
+                    PortableBindingError::NotRecorded,
+                )
+                .unwrap();
+                if mode == "race" {
+                    fs::write(root.join(format!("ready-{index}")), b"ready").unwrap();
+                    await_file(&root.join("release"));
+                }
+                match l.accept_once(&r, &c, &i, &o, EVIDENCE) {
+                    Ok(v) => assert_eq!(v, value("output", "ABC")),
+                    Err(PortableBindingError::Replay) => std::process::exit(REPLAY_EXIT),
+                    Err(e) => panic!("unexpected admission result: {e}"),
+                }
+            }
+            "partial-request" => {
+                // Deliberate fault injection in the disposable fixture directory,
+                // not an interruption hook in the production API.
+                let mut f = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(l.path(&b.request_id, "request").unwrap())
+                    .unwrap();
+                f.write_all(b"{").unwrap();
+                f.sync_all().unwrap();
+                fs::write(root.join("partial-ready"), b"ready").unwrap();
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                panic!("parent did not terminate interrupted fixture");
+            }
+            "check-partial" => {
+                assert_eq!(
+                    l.record_host_verified_result(&b, &c, &i, &o, EVIDENCE),
+                    Err(PortableBindingError::Storage)
+                );
+                assert_eq!(
+                    l.register_approved(b.clone(), &c, &i, &b.binding_sha256().unwrap()),
+                    Err(PortableBindingError::Duplicate)
+                );
+            }
+            _ => panic!("unknown fixture mode"),
+        }
+    }
+
+    #[test]
+    fn separate_process_transitions_preserve_replay_protection() {
+        let d = Scratch::new();
+        for mode in ["register", "record", "accept"] {
+            assert!(
+                FixtureChild::launch(&d, mode, 0).finish().success(),
+                "{mode}"
+            );
+        }
+        assert_eq!(
+            FixtureChild::launch(&d, "accept", 0).finish().code(),
+            Some(REPLAY_EXIT)
+        );
+        let (_, b, _, _) = fixture();
+        assert_eq!(
+            fs::read(d.open().path(&b.request_id, "consumed").unwrap()).unwrap(),
+            b"consumed-v1\n"
+        );
+    }
+
+    #[test]
+    fn eight_processes_race_for_one_admission() {
+        let d = Scratch::new();
+        for mode in ["register", "record"] {
+            assert!(FixtureChild::launch(&d, mode, 0).finish().success());
+        }
+        let mut children: Vec<_> = (0..8)
+            .map(|i| FixtureChild::launch(&d, "race", i))
+            .collect();
+        for i in 0..8 {
+            await_file(&d.0.join(format!("ready-{i}")));
+        }
+        fs::write(d.0.join("release"), b"go").unwrap();
+        let statuses: Vec<_> = children.iter_mut().map(|c| c.finish()).collect();
+        assert_eq!(statuses.iter().filter(|s| s.success()).count(), 1);
+        assert_eq!(
+            statuses
+                .iter()
+                .filter(|s| s.code() == Some(REPLAY_EXIT))
+                .count(),
+            7
+        );
+    }
+
+    #[test]
+    fn killed_partial_writer_blocks_recovery_in_new_process() {
+        let d = Scratch::new();
+        let mut child = FixtureChild::launch(&d, "partial-request", 0);
+        await_file(&d.0.join("partial-ready"));
+        child.0.kill().unwrap();
+        assert!(!child.finish().success());
+        assert!(
+            FixtureChild::launch(&d, "check-partial", 0)
+                .finish()
+                .success()
+        );
+        let (_, b, _, _) = fixture();
+        assert_eq!(
+            fs::read(d.open().path(&b.request_id, "request").unwrap()).unwrap(),
+            b"{"
+        );
+    }
 }
