@@ -148,3 +148,14 @@ pub use git_discovery::{
     discover_compact_javascript_description_git, discover_javascript_readme_predicate_git,
     discover_recent_python_description_git,
 };
+
+mod adapter_selection;
+pub use adapter_selection::{
+    AdapterCandidate, AdapterEvidence, AdapterKind, AdapterPlan, AdapterPolicy,
+    CandidateAssessment, Language as AdapterLanguage, select_adapter,
+};
+
+mod adapter_evidence;
+pub use adapter_evidence::{
+    ProcessAdapterObservation, ProcessAdapterReview, observe_process_adapter,
+};

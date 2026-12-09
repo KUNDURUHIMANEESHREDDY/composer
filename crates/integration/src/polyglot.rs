@@ -290,7 +290,12 @@ fn compose_graph_inner(
             return Err("graph case execution budget exceeds 128".to_owned().into());
         }
         for case in &options.pipeline_cases {
-            crate::polyglot_graph::validate_case(nodes, &case.input, &case.expected_output)?;
+            crate::polyglot_graph::validate_binding_contracts(
+                nodes,
+                &case.input,
+                &case.expected_output,
+                |id| &options.components[id].contract_cases,
+            )?;
         }
         Some(sorted)
     } else {

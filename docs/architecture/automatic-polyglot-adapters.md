@@ -32,3 +32,17 @@ The live test uses exact local GCC and Python image IDs supplied through
 COMPOSER_GCC_IMAGE_ID and COMPOSER_PYTHON_IMAGE_ID. It independently checks
 four component contracts, an end-to-end pipeline and rejection of a
 Boolean in an integer field without publication.
+
+## Language-neutral binding preflight (first slice)
+
+Process graph bindings project named JSON output fields into the downstream
+input object through the same routine during preflight and runtime. The
+preflight rejects missing fields, non-object predecessor outputs and exact
+input contradictions between independent component and graph contracts before
+runtime launch. Nested JSON values and null are preserved without coercion.
+A new input does not imply an inferred semantic contract. This does not
+expand runtime support, authorize sources, generate arbitrary adapters or
+establish application acceptance.
+
+Regression tests: `cargo test --offline --locked -p composer-integration
+--lib polyglot_graph::tests` (live Docker cases remain opt-in).

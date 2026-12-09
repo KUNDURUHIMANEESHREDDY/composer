@@ -80,6 +80,33 @@ pub(crate) fn order(nodes: &[PolyglotGraphNode], count: usize) -> Result<Vec<usi
     }
     Ok(out)
 }
+// Shared projection for offline contract preflight and live runtime binding.
+// Deliberately independent of language, runtime and transport.
+fn project_fields<'a>(
+    node: &PolyglotGraphNode,
+    mut output: impl FnMut(usize) -> Option<&'a Value>,
+) -> Result<Value, String> {
+    let mut fields = Map::new();
+    for binding in &node.fields {
+        let value = output(binding.predecessor)
+            .and_then(|value| value.as_object())
+            .and_then(|object| object.get(&binding.field))
+            .ok_or_else(|| {
+                format!(
+                    "missing binding field '{}' from node {} to node {}",
+                    binding.field, binding.predecessor, node.component
+                )
+            })?;
+        if fields
+            .insert(binding.target.clone(), value.clone())
+            .is_some()
+        {
+            return Err("duplicate target binding".into());
+        }
+    }
+    Ok(Value::Object(fields))
+}
+
 pub(crate) fn validate_case(
     nodes: &[PolyglotGraphNode],
     input: &Value,
@@ -101,8 +128,43 @@ pub(crate) fn validate_case(
     if keys(input) != Some(roots) || keys(expected) != Some(all) {
         return Err("independent contract must cover all roots and every node output".into());
     }
+    // An incomplete graph oracle is impossible to satisfy. Reject it before
+    // starting any runtime rather than discovering a missing field mid-run.
+    for node in nodes.iter().filter(|node| !node.depends_on.is_empty()) {
+        project_fields(node, |id| expected.get(id.to_string().as_str()))?;
+    }
     Ok(())
 }
+
+/// Reject a contradiction between independent component and graph oracles
+/// when they describe the exact same JSON input. Unseen inputs remain valid;
+/// no type inference or semantic mapping is guessed from examples.
+pub(crate) fn validate_binding_contracts<'a>(
+    nodes: &[PolyglotGraphNode],
+    input: &Value,
+    expected: &Value,
+    contracts: impl Fn(usize) -> &'a [crate::PolyglotContractCase],
+) -> Result<(), String> {
+    validate_case(nodes, input, expected)?;
+    for node in nodes {
+        let key = node.component.to_string();
+        let request = if node.depends_on.is_empty() {
+            input[&key].clone()
+        } else {
+            project_fields(node, |id| expected.get(id.to_string().as_str()))?
+        };
+        for contract in contracts(node.component) {
+            if contract.input == request && contract.expected_output != expected[&key] {
+                return Err(format!(
+                    "component {} contract contradicts graph output for identical input",
+                    node.component
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn execute<E>(
     nodes: &[PolyglotGraphNode],
     sorted: &[usize],
@@ -125,15 +187,7 @@ where
         let request = if n.depends_on.is_empty() {
             input[&key].clone()
         } else {
-            let mut fields = Map::new();
-            for f in &n.fields {
-                let value = observed
-                    .get(&f.predecessor)
-                    .and_then(|v| v.get(&f.field))
-                    .ok_or_else(|| E::from(format!("missing runtime field at node {id}")))?;
-                fields.insert(f.target.clone(), value.clone());
-            }
-            Value::Object(fields)
+            project_fields(n, |predecessor| observed.get(&predecessor)).map_err(E::from)?
         };
         let actual = run(*id, &request)?;
         if actual != expected[&key] {
@@ -229,6 +283,89 @@ mod tests {
         assert!(order(&nodes, 4).is_err());
         assert!(validate_case(&diamond(), &json!({"0":{}}), &json!({"3":{}})).is_err());
     }
+    #[test]
+    fn missing_binding_oracle_is_rejected_before_any_runtime_call() {
+        let nodes = diamond();
+        let sorted = order(&nodes, 4).unwrap();
+        let input = json!({"0":{"x":4}});
+        for bad in [
+            json!({"0":{"other":4},"1":{"v":8},"2":{"v":5},"3":{"sum":13}}),
+            json!({"0":4,"1":{"v":8},"2":{"v":5},"3":{"sum":13}}),
+            json!({"0":{"v":4},"1":{"v":8},"2":{"other":5},"3":{"sum":13}}),
+        ] {
+            let mut calls = 0;
+            let result = execute(
+                &nodes,
+                &sorted,
+                &input,
+                &bad,
+                |_, _| -> Result<Value, String> {
+                    calls += 1;
+                    Ok(Value::Null)
+                },
+            );
+            assert!(result.unwrap_err().contains("missing binding field"));
+            assert_eq!(calls, 0);
+        }
+    }
+
+    #[test]
+    fn independent_component_and_graph_contracts_must_agree_on_exact_input() {
+        use crate::PolyglotContractCase;
+        let nodes = diamond();
+        let input = json!({"0":{"x":4}});
+        let expected = json!({"0":{"v":4},"1":{"v":8},"2":{"v":5},"3":{"sum":13}});
+        let mut contracts = [vec![], vec![], vec![], vec![]];
+        contracts[3].push(PolyglotContractCase {
+            input: json!({"left":8,"right":5}),
+            expected_output: json!({"sum":999}),
+        });
+        let error =
+            validate_binding_contracts(&nodes, &input, &expected, |id| &contracts[id]).unwrap_err();
+        assert!(error.contains("component 3 contract contradicts graph"));
+        contracts[3][0].expected_output = json!({"sum":13});
+        validate_binding_contracts(&nodes, &input, &expected, |id| &contracts[id]).unwrap();
+        contracts[3][0].input = json!({"left":9,"right":5});
+        contracts[3][0].expected_output = json!({"sum":14});
+        validate_binding_contracts(&nodes, &input, &expected, |id| &contracts[id]).unwrap();
+        contracts[0].push(PolyglotContractCase {
+            input: input["0"].clone(),
+            expected_output: json!({"v":0}),
+        });
+        assert!(
+            validate_binding_contracts(&nodes, &input, &expected, |id| &contracts[id]).is_err()
+        );
+    }
+
+    #[test]
+    fn language_neutral_binding_preserves_nested_json_and_null() {
+        let nodes = vec![
+            n(0, vec![], vec![]),
+            n(1, vec![0], vec![(0, "v", "payload")]),
+        ];
+        let sorted = order(&nodes, 2).unwrap();
+        let payload = json!({"items":[1, true, null, {"name":"x"}]});
+        let input = json!({"0":{"x":payload}});
+        let expected = json!({"0":{"v":payload},"1":{"result":payload}});
+        let output = execute(
+            &nodes,
+            &sorted,
+            &input,
+            &expected,
+            |id, v| -> Result<Value, String> {
+                Ok(if id == 0 {
+                    json!({"v":v["x"]})
+                } else {
+                    json!({"result":v["payload"]})
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(output, expected);
+        let null_expected = json!({"0":{"v":null},"1":{"result":null}});
+        assert!(validate_case(&nodes, &input, &null_expected).is_ok());
+    }
+
     #[test]
     fn multiple_roots_and_sinks() {
         let nodes = vec![
