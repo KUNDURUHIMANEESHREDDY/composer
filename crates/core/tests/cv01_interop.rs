@@ -278,3 +278,199 @@ fn supervisor_drains_before_input_completion_and_rejects_oversized_input() {
         supervisor::Failure::InputLimit
     );
 }
+
+// Fixed repository-owned scripts and cached images only. This is not a
+// generic container runner, authorization mechanism or production adapter.
+fn isolated_peer(runtime: &str, mode: &str, input: &[u8]) -> Output {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let (image, executable, script) = match runtime {
+        "python" => (
+            "sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7",
+            "python3",
+            "peer.py",
+        ),
+        "node" => (
+            "sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694",
+            "node",
+            "peer.cjs",
+        ),
+        _ => panic!("unsupported first-party fixture"),
+    };
+    assert!(matches!(mode, "echo" | "transform"));
+    let name = format!(
+        "composer-cv01-fixture-{}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/cv01")
+        .join(script);
+    assert!(path.is_file());
+    let mount = format!(
+        "type=bind,source={},target=/fixture/{script},readonly",
+        path.display()
+    );
+    let mut cmd = Command::new("docker");
+    cmd.args([
+        "run",
+        "--rm",
+        "--pull=never",
+        "-i",
+        "--name",
+        &name,
+        "--network=none",
+        "--ipc=none",
+        "--read-only",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--pids-limit=64",
+        "--memory=512m",
+        "--cpus=1",
+        "--user",
+        "65534:65534",
+        "--ulimit",
+        "nofile=256:256",
+        "--log-driver=none",
+        "--mount",
+        &mount,
+        "--entrypoint",
+        executable,
+        image,
+        &format!("/fixture/{script}"),
+        mode,
+    ]);
+    let result = supervisor::run(&mut cmd, input, Duration::from_secs(20));
+    if result.is_err() {
+        // Docker's daemon owns the container; killing the CLI alone is
+        // insufficient. Attempt bounded cleanup of this unique test name.
+        let cleanup = supervisor::run(
+            Command::new("docker").args(["rm", "-f", &name]),
+            &[],
+            Duration::from_secs(10),
+        );
+        eprintln!(
+            "fixture cleanup command returned: {:?}",
+            cleanup.map(|o| o.status)
+        );
+    }
+    result.expect("bounded isolated fixture execution")
+}
+
+#[test]
+#[ignore = "requires exact local Python and Node Docker images; first-party fixtures only"]
+fn native_cv01_isolated_transformation_pipeline() {
+    let c = contract(vec![
+        field("binary", T::Bytes),
+        field(
+            "integer",
+            T::Integer {
+                minimum: i64::MIN,
+                maximum: i64::MAX,
+            },
+        ),
+        field("text", T::Text),
+    ]);
+    let input = record(vec![
+        ("binary", V::Bytes(vec![0, 255, 128])),
+        ("integer", V::Integer(9_007_199_254_740_993)),
+        ("text", V::Text("caf\u{e9}\u{1f600}\0".into())),
+    ]);
+    let frame = c.encode_input_frame(&input).unwrap();
+    let start = Instant::now();
+    for (first, second, first_suffix, second_suffix) in [
+        ("python", "node", ":py", ":js"),
+        ("node", "python", ":js", ":py"),
+    ] {
+        let observed = isolated_peer(first, "transform", &frame);
+        assert!(
+            observed.status.success(),
+            "{first} failed: {:?}",
+            observed.status
+        );
+        assert!(observed.stderr.is_empty());
+        let expected = record(vec![
+            ("binary", V::Bytes(vec![128, 255, 0])),
+            ("integer", V::Integer(9_007_199_254_740_994)),
+            (
+                "text",
+                V::Text(format!("caf\u{e9}\u{1f600}\0{first_suffix}")),
+            ),
+        ]);
+        assert_eq!(c.decode_output_frame(&observed.stdout).unwrap(), expected);
+        assert_eq!(observed.stdout, c.encode_output_frame(&expected).unwrap());
+        // Exact observed binary output goes directly to the next worker.
+        c.decode_input_frame(&observed.stdout).unwrap();
+        let downstream = isolated_peer(second, "transform", &observed.stdout);
+        assert!(
+            downstream.status.success(),
+            "{second} failed: {:?}",
+            downstream.status
+        );
+        assert!(downstream.stderr.is_empty());
+        let expected = record(vec![
+            ("binary", V::Bytes(vec![0, 255, 128])),
+            ("integer", V::Integer(9_007_199_254_740_995)),
+            (
+                "text",
+                V::Text(format!("caf\u{e9}\u{1f600}\0{first_suffix}{second_suffix}")),
+            ),
+        ]);
+        assert_eq!(c.decode_output_frame(&downstream.stdout).unwrap(), expected);
+        assert_eq!(downstream.stdout, c.encode_output_frame(&expected).unwrap());
+    }
+    println!(
+        "4 isolated native CV01 transformations in both runtime orders; elapsed {:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+#[ignore = "requires exact local Python and Node Docker images; first-party fixtures only"]
+fn native_cv01_isolated_boundary_controls() {
+    let (c, v) = fixture();
+    let frame = c.encode_input_frame(&v).unwrap();
+    let start = Instant::now();
+    let large_contract = contract(vec![field("data", T::Bytes)]);
+    let large = large_contract
+        .encode_input_frame(&record(vec![(
+            "data",
+            V::Bytes(vec![0xAB; 1024 * 1024 - 4]),
+        )]))
+        .unwrap();
+    let mut trailing = frame.clone();
+    trailing.push(0);
+    for runtime in ["python", "node"] {
+        for valid in [&frame, &large] {
+            let observed = isolated_peer(runtime, "echo", valid);
+            assert!(
+                observed.status.success(),
+                "{runtime} failed: {:?}",
+                observed.status
+            );
+            assert!(observed.stderr.is_empty());
+            assert_eq!(&observed.stdout, valid);
+        }
+        for malformed in [
+            b"CV02\0".as_slice(),
+            b"CV01\x06\xff\xff\xff\xff".as_slice(),
+            trailing.as_slice(),
+        ] {
+            let observed = isolated_peer(runtime, "echo", malformed);
+            assert_eq!(observed.status.code(), Some(2), "{runtime} negative");
+            assert!(observed.stdout.is_empty());
+            assert_eq!(
+                String::from_utf8_lossy(&observed.stderr).trim(),
+                "CV01 rejected"
+            );
+        }
+    }
+    println!(
+        "4 isolated native echoes and 6 malformed frames rejected; elapsed {:?}",
+        start.elapsed()
+    );
+}

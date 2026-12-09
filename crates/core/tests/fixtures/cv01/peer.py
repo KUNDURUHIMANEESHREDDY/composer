@@ -125,8 +125,16 @@ def main():
         mode = sys.argv[1]
         if mode == "fixture":
             value = fixture()
-        elif mode == "echo":
+        elif mode in ("echo", "transform"):
             value = decode(sys.stdin.buffer.read(FRAME + 1))
+            if mode == "transform":
+                if type(value) is not dict or set(value) != {"binary", "integer", "text"}:
+                    raise ValueError("fixture shape")
+                if type(value["binary"]) is not bytes or type(value["integer"]) is not int or type(value["text"]) is not str:
+                    raise ValueError("fixture type")
+                value = {"binary": value["binary"][::-1],
+                         "integer": value["integer"] + 1,
+                         "text": value["text"] + ":py"}
         else:
             raise ValueError("mode")
         output = b"CV01" + encode_value(value)

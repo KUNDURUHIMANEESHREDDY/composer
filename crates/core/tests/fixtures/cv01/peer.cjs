@@ -104,8 +104,18 @@ function readBounded() {
 }
 try {
     const mode = process.argv[2];
-    if (mode !== "fixture" && mode !== "echo") fail();
-    const value = mode === "fixture" ? fixture() : decode(readBounded());
+    if (mode !== "fixture" && mode !== "echo" && mode !== "transform") fail();
+    let value = mode === "fixture" ? fixture() : decode(readBounded());
+    if (mode === "transform") {
+        if (!(value instanceof Map) || value.size !== 3 ||
+            !Buffer.isBuffer(value.get("binary")) || typeof value.get("integer") !== "bigint" ||
+            typeof value.get("text") !== "string") fail();
+        value = new Map([
+            ["binary", Buffer.from(value.get("binary")).reverse()],
+            ["integer", value.get("integer") + 1n],
+            ["text", value.get("text") + ":js"]
+        ]);
+    }
     const output = Buffer.concat([Buffer.from("CV01"),encodeValue(value)]);
     decode(output);
     fs.writeFileSync(1, output);
