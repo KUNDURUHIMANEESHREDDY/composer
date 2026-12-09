@@ -50,6 +50,13 @@ impl PublicMetadataBudget {
             _thread: std::marker::PhantomData,
         }
     }
+    /// Remaining allowance of the current advisory scope, if any.
+    pub fn remaining() -> Option<Duration> {
+        PUBLIC_METADATA_DEADLINE.with(|cell| {
+            cell.get()
+                .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+        })
+    }
     pub fn exhausted() -> bool {
         PUBLIC_METADATA_DEADLINE.with(|cell| cell.get().is_some_and(|d| Instant::now() >= d))
     }

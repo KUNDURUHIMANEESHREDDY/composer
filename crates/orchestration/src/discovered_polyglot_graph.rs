@@ -729,6 +729,32 @@ struct DiscoveryResult {
     gap_evidence: Vec<GapEvidence>,
 }
 
+// Keep at least half the currently remaining advisory allowance for the
+// subsequent GitHub route. Construction runs without a nested deadline.
+// Partial results are retained, but exhaustion is explicitly reported.
+fn registry_route_budget<T>(advisory: bool, search: impl FnOnce() -> T) -> (T, bool) {
+    let nested = if advisory {
+        composer_integration::PublicMetadataBudget::remaining()
+            .map(|remaining| composer_integration::PublicMetadataBudget::start(remaining / 2))
+    } else {
+        None
+    };
+    let result = search();
+    let exhausted = nested.is_some() && composer_integration::PublicMetadataBudget::exhausted();
+    drop(nested);
+    (result, exhausted)
+}
+
+fn advisory_report_partial(diagnostics: &[Value], empty_pool: bool) -> bool {
+    empty_pool
+        || diagnostics.iter().any(|d| {
+            d["metadata_budget_exhausted"] == true
+                || d["query_inference_failed"] == true
+                || d["search_incomplete"] == true
+                || d["search_failures"].as_u64().is_some_and(|n| n > 0)
+        })
+}
+
 fn discover(
     provider: &dyn CompositionModel,
     r: &DiscoveredGraphRequest,
@@ -767,6 +793,7 @@ fn discover(
         let mut pool = vec![];
         let mut errors = 0;
         let mut incomplete_search = false;
+        let mut registry_route_exhaustions = 0usize;
         let mut pypi_counts = DiscoveryRejections::new();
         let mut github_counts = DiscoveryRejections::new();
         let mut npm_counts = DiscoveryRejections::new();
@@ -872,19 +899,24 @@ fn discover(
             let query = query.replace('-', " ");
             attempted_queries.push(json!({"query":query,"description_search":description_search}));
             if !budget_exhausted() && accepts("Python") && !description_search {
-                match crate::construction_timing::discovery_span(
-                    "pypi_search",
-                    i,
-                    query_count,
-                    || {
-                        discover_pypi_process_git_with_rejections(
-                            &query,
-                            3,
-                            &r.excluded_owners,
-                            &mut pypi_counts,
-                        )
-                    },
-                ) {
+                let (report, route_exhausted) = registry_route_budget(advisory, || {
+                    crate::construction_timing::discovery_span(
+                        "pypi_search",
+                        i,
+                        query_count,
+                        || {
+                            discover_pypi_process_git_with_rejections(
+                                &query,
+                                3,
+                                &r.excluded_owners,
+                                &mut pypi_counts,
+                            )
+                        },
+                    )
+                });
+                registry_route_exhaustions += usize::from(route_exhausted);
+                incomplete_search |= route_exhausted;
+                match report {
                     Ok(candidates) => {
                         for c in candidates {
                             if seen.insert((
@@ -900,11 +932,8 @@ fn discover(
                 }
             }
             if !budget_exhausted() && accepts("JavaScript") && !description_search {
-                match crate::construction_timing::discovery_span(
-                    "npm_search",
-                    i,
-                    query_count,
-                    || {
+                let (report, route_exhausted) = registry_route_budget(advisory, || {
+                    crate::construction_timing::discovery_span("npm_search", i, query_count, || {
                         discover_npm_process_git_with_reviewed_tags(
                             &query,
                             3,
@@ -923,8 +952,11 @@ fn discover(
                             },
                             &mut tag_hints,
                         )
-                    },
-                ) {
+                    })
+                });
+                registry_route_exhaustions += usize::from(route_exhausted);
+                incomplete_search |= route_exhausted;
+                match report {
                     Ok(candidates) => {
                         for c in candidates {
                             if seen.insert((
@@ -1251,7 +1283,11 @@ fn discover(
             eligible_remaining: approved_count,
             search_uncertain: exhausted || incomplete_search || errors > 0 || protocol_rejected > 0,
             review_blocked: pool.len() > approved_count,
-            bounded_search_complete: !exhausted && query_count > 0 && pool.is_empty(),
+            bounded_search_complete: !exhausted
+                && !incomplete_search
+                && errors == 0
+                && query_count > 0
+                && pool.is_empty(),
             ..GapEvidence::default()
         };
         for (reason, count) in pypi_counts
@@ -1263,7 +1299,7 @@ fn discover(
         }
         gap_evidence.push(gap);
         diagnostics.push(
-            json!({"capability_gap":gap_diagnostic(gap),"slot":i,"metadata_budget_ms":metadata_ms,"metadata_elapsed_ms":metadata_start.elapsed().as_millis(),"metadata_budget_exhausted":exhausted,"inferred_purpose":purpose,"reviewed_description":slot.interface.description,"contract_search_context":contract_search_purpose(&slot.interface,purpose),"attempted_queries":attempted_queries,"approved_candidates":approved_count,"queries_attempted":query_count,"search_failures":errors,"registry_recovery_attempts":registry_recovery_attempts,"registry_recovered_candidates":registry_recovered_candidates,
+            json!({"capability_gap":gap_diagnostic(gap),"slot":i,"metadata_budget_ms":metadata_ms,"metadata_elapsed_ms":metadata_start.elapsed().as_millis(),"metadata_budget_exhausted":exhausted,"inferred_purpose":purpose,"reviewed_description":slot.interface.description,"contract_search_context":contract_search_purpose(&slot.interface,purpose),"attempted_queries":attempted_queries,"approved_candidates":approved_count,"queries_attempted":query_count,"search_failures":errors,"search_incomplete":incomplete_search,"registry_route_budget_exhaustions":registry_route_exhaustions,"registry_recovery_attempts":registry_recovery_attempts,"registry_recovered_candidates":registry_recovered_candidates,
             "pypi_rejections":pypi_counts,"github_rejections":github_counts,"npm_rejections":npm_counts,"npm_release_tag_review_hints":tag_hints,"semantic_rejections":0,"ranking_method":if advisory_unary {"ast_unary_type_tiers_then_name_or_metadata_evidence"} else if r.approved_sources.is_empty() {"advisory_multi_argument_declaration_then_metadata_overlap"} else {"bounded_metadata_term_overlap"},"ranking_evidence":relevance_evidence,
             "graph_protocol_rejections":protocol_rejected,"protocol_inspection_cache_hits":cache.hits()-initial_hits,"eligible_candidates":pool.len(),"distinct_repositories":pool.iter().filter_map(|c| normalize_repo(&c.repository).ok()).collect::<BTreeSet<_>>().len()}),
         );
@@ -1292,10 +1328,7 @@ pub fn discover_graph_component_candidates(
     let DiscoveryResult {
         pools, diagnostics, ..
     } = discovery?;
-    let partial = diagnostics
-        .iter()
-        .any(|d| d["metadata_budget_exhausted"] == true || d["query_inference_failed"] == true)
-        || pools.iter().any(Vec::is_empty);
+    let partial = advisory_report_partial(&diagnostics, pools.iter().any(Vec::is_empty));
     Ok(
         json!({"discovery_only":true,"partial":partial,"execution_authorized":false,"behavior_verified":false,
         "source_license_review_required":true,"metadata_cache":metadata_cache,"discovery_diagnostics":diagnostics,"slots":pools.iter().enumerate().map(|(i,p)|json!({
@@ -4312,4 +4345,59 @@ fn live_h13_reviewed_context_retrieval() {
     let mut wrong = request;
     wrong.approved_sources[0].entrypoint = Some("other.js".into());
     assert!(!approved(&rows[0], &wrong.approved_sources));
+}
+
+#[cfg(test)]
+mod route_budget_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn slow_registry_leaves_time_for_the_next_route_and_retains_result() {
+        let _slot = composer_integration::PublicMetadataBudget::start(Duration::from_secs(2));
+        let (value, expired) = registry_route_budget(true, || {
+            let allocated = composer_integration::PublicMetadataBudget::remaining().unwrap();
+            assert!(allocated <= Duration::from_secs(1));
+            std::thread::sleep(allocated + Duration::from_millis(10));
+            "retained candidate"
+        });
+        assert_eq!(value, "retained candidate");
+        assert!(expired);
+        assert!(!composer_integration::PublicMetadataBudget::exhausted());
+    }
+
+    #[test]
+    fn construction_does_not_install_advisory_subdeadline() {
+        let (value, expired) = registry_route_budget(false, || {
+            assert!(composer_integration::PublicMetadataBudget::remaining().is_none());
+            42
+        });
+        assert_eq!(value, 42);
+        assert!(!expired);
+    }
+
+    #[test]
+    fn report_does_not_claim_complete_search_after_partial_route_or_error() {
+        assert!(advisory_report_partial(
+            &[json!({"search_incomplete": true})],
+            false
+        ));
+        assert!(advisory_report_partial(
+            &[json!({"search_failures": 1})],
+            false
+        ));
+        assert!(advisory_report_partial(
+            &[json!({"metadata_budget_exhausted": true})],
+            false
+        ));
+        assert!(advisory_report_partial(
+            &[json!({"query_inference_failed": true})],
+            false
+        ));
+        assert!(advisory_report_partial(&[], true));
+        assert!(!advisory_report_partial(
+            &[json!({"search_failures": 0, "search_incomplete": false})],
+            false
+        ));
+    }
 }
