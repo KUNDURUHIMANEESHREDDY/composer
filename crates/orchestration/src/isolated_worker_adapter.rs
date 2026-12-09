@@ -1,8 +1,9 @@
-//! Host-configured single-file Docker workers. No discovery or approval issuance.
+//! Host-configured bounded Docker workers. No discovery or approval issuance.
 //! Docker daemon and host PATH are trusted; image identity is not attestation.
 use crate::{PortableAdapterFailure as E, PortableImplementationIdentity, PortableWorkerAdapter};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::PathBuf,
     process::Command,
@@ -43,6 +44,46 @@ fn hex(s: &str, n: usize) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+fn safe_sibling(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    !name.is_empty()
+        && name.len() <= 64
+        && !name.starts_with('.')
+        && !name.ends_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && !matches!(
+            stem.as_str(),
+            "CON"
+                | "PRN"
+                | "AUX"
+                | "NUL"
+                | "COM1"
+                | "COM2"
+                | "COM3"
+                | "COM4"
+                | "COM5"
+                | "COM6"
+                | "COM7"
+                | "COM8"
+                | "COM9"
+                | "LPT1"
+                | "LPT2"
+                | "LPT3"
+                | "LPT4"
+                | "LPT5"
+                | "LPT6"
+                | "LPT7"
+                | "LPT8"
+                | "LPT9"
+        )
+}
+
 /// An immutable host-owned artifact and reviewed invocation. The scheduler
 /// independently verifies the binding and case before calling execute.
 pub struct IsolatedWorkerAdapter {
@@ -52,6 +93,7 @@ pub struct IsolatedWorkerAdapter {
     executable: String,
     filename: String,
     script: Vec<u8>,
+    siblings: BTreeMap<String, Vec<u8>>,
     args: Vec<String>,
     expected_sha256: String,
     measured_input: Option<String>,
@@ -105,12 +147,53 @@ impl IsolatedWorkerAdapter {
             executable,
             filename,
             script,
+            siblings: BTreeMap::new(),
             args,
             expected_sha256: hash(expected),
             measured_input: None,
             timeout: DEADLINE,
         })
     }
+    /// Add reviewed flat sibling files. No package installation or discovery.
+    pub fn with_sibling_files(mut self, files: Vec<(String, Vec<u8>)>) -> Result<Self, E> {
+        if files.len() > 15 {
+            return Err(E::Resource);
+        }
+        if !files.is_empty() && !safe_sibling(&self.filename) {
+            return Err(E::Measurement);
+        }
+        let mut seen = BTreeSet::from([self.filename.to_ascii_lowercase()]);
+        let mut total = self.script.len();
+        let mut siblings = BTreeMap::new();
+        for (name, bytes) in files {
+            if !safe_sibling(&name) || !seen.insert(name.to_ascii_lowercase()) {
+                return Err(E::Measurement);
+            }
+            total = total.checked_add(bytes.len()).ok_or(E::Resource)?;
+            if bytes.len() > 64 * 1024 || total > 512 * 1024 {
+                return Err(E::Resource);
+            }
+            siblings.insert(name, bytes);
+        }
+        self.siblings = siblings;
+        self.measured_input = None;
+        Ok(self)
+    }
+
+    fn dependency_identity(&self) -> Result<String, E> {
+        if self.siblings.is_empty() {
+            return Ok(hash(b"composer-single-file-no-staged-dependencies-v1"));
+        }
+        let manifest: BTreeMap<_, _> = self
+            .siblings
+            .iter()
+            .map(|(name, bytes)| (name, hash(bytes)))
+            .collect();
+        let encoded = serde_json::to_vec(&("composer-flat-worker-dependencies-v1", manifest))
+            .map_err(|_| E::Measurement)?;
+        Ok(hash(&encoded))
+    }
+
     /// A shorter reviewed deadline is included in the binding identity.
     pub fn with_timeout(mut self, timeout: Duration) -> Result<Self, E> {
         if timeout.is_zero()
@@ -199,7 +282,7 @@ impl PortableWorkerAdapter for IsolatedWorkerAdapter {
                 .strip_prefix("sha256:")
                 .ok_or(E::Measurement)?
                 .into(),
-            dependencies_sha256: hash(b"composer-single-file-no-staged-dependencies-v1"),
+            dependencies_sha256: self.dependency_identity()?,
         })
     }
     fn execute(&mut self, input: &[u8]) -> Result<Vec<u8>, E> {
@@ -234,16 +317,16 @@ impl PortableWorkerAdapter for IsolatedWorkerAdapter {
         command
             .arg("create")
             .args(FLAGS)
-            .args([
-                "--name",
-                &name,
-                "--mount",
-                &mount,
-                "--entrypoint",
-                &self.executable,
-                &self.image,
-                &target,
-            ])
+            .args(["--name", &name, "--mount", &mount]);
+        for (filename, bytes) in &self.siblings {
+            let path = scratch.0.join(filename);
+            fs::write(&path, bytes).map_err(|_| E::Execution)?;
+            let host = path.to_str().ok_or(E::Execution)?;
+            let mount = format!("type=bind,source={host},target=/worker/{filename},readonly");
+            command.args(["--mount", &mount]);
+        }
+        command
+            .args(["--entrypoint", &self.executable, &self.image, &target])
             .args(&self.args);
         let created = supervisor::run(&mut command, &[], CONTROL);
         let id = created
@@ -319,5 +402,82 @@ mod tests {
         )
         .unwrap();
         assert_eq!(a.execute(b"input"), Err(E::Measurement));
+    }
+    #[test]
+    fn sibling_manifest_is_order_independent_and_content_bound() {
+        let make = || {
+            adapter(
+                &format!("sha256:{}", "a".repeat(64)),
+                "python3",
+                "x.py",
+                vec![1],
+            )
+            .unwrap()
+        };
+        let a = make()
+            .with_sibling_files(vec![("a.py".into(), vec![1]), ("b.py".into(), vec![2])])
+            .unwrap();
+        let b = make()
+            .with_sibling_files(vec![("b.py".into(), vec![2]), ("a.py".into(), vec![1])])
+            .unwrap();
+        let c = make()
+            .with_sibling_files(vec![("a.py".into(), vec![3]), ("b.py".into(), vec![2])])
+            .unwrap();
+        assert_eq!(
+            a.dependency_identity().unwrap(),
+            b.dependency_identity().unwrap()
+        );
+        assert_ne!(
+            a.dependency_identity().unwrap(),
+            c.dependency_identity().unwrap()
+        );
+        assert_ne!(
+            a.dependency_identity().unwrap(),
+            make().dependency_identity().unwrap()
+        );
+    }
+
+    #[test]
+    fn sibling_manifest_rejects_unsafe_collisions_and_limits() {
+        let make = || {
+            adapter(
+                &format!("sha256:{}", "a".repeat(64)),
+                "python3",
+                "x.py",
+                vec![1],
+            )
+            .unwrap()
+        };
+        for name in ["../x.py", "X.PY", "CON.py", "a.", "a/b.py", "a,b.py"] {
+            assert!(
+                make()
+                    .with_sibling_files(vec![(name.into(), vec![1])])
+                    .is_err()
+            );
+        }
+        assert!(
+            make()
+                .with_sibling_files(vec![("a.py".into(), vec![]), ("A.py".into(), vec![])])
+                .is_err()
+        );
+        assert!(
+            make()
+                .with_sibling_files(vec![("a.py".into(), vec![0; 65537])])
+                .is_err()
+        );
+        assert!(
+            make()
+                .with_sibling_files((0..16).map(|n| (format!("f{n}.py"), vec![1])).collect())
+                .is_err()
+        );
+        assert!(
+            make()
+                .with_sibling_files(
+                    (0..8)
+                        .map(|n| (format!("f{n}.py"), vec![0; 65536]))
+                        .collect()
+                )
+                .is_err()
+        );
     }
 }

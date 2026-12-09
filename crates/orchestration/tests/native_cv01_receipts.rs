@@ -739,3 +739,105 @@ fn live_generic_adapter_failures_block_downstream_and_cleanup() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires cached Python and Node images; first-party multi-file workers"]
+fn live_generic_sibling_workers_bind_dependencies_and_admit_exact_cases() {
+    for (worker, filename, wrapper, suffix) in [
+        (
+            &PY,
+            "main.py",
+            b"import sys\nsys.dont_write_bytecode = True\nimport peer\nsys.exit(peer.main())\n"
+                .as_slice(),
+            ":py",
+        ),
+        (
+            &JS,
+            "main.cjs",
+            b"require('./peer.cjs');\n".as_slice(),
+            ":js",
+        ),
+    ] {
+        let scratch = scratch();
+        let ledger = scratch.0.join("ledger");
+        fs::create_dir(&ledger).unwrap();
+        let c = contract(worker, vec![]);
+        let input = c
+            .encode_input_frame(&value(vec![1, 2], 9, "fixture"))
+            .unwrap();
+        let expected = c
+            .encode_output_frame(&value(vec![2, 1], 10, &format!("fixture{suffix}")))
+            .unwrap();
+        let make = |script: Vec<u8>| {
+            IsolatedWorkerAdapter::new(
+                "https://github.com/KUNDURUHIMANEESHREDDY/composer".into(),
+                SOURCE_REVISION.into(),
+                worker.image.into(),
+                worker.executable.into(),
+                filename.into(),
+                wrapper.to_vec(),
+                vec!["transform".into()],
+                &expected,
+            )
+            .unwrap()
+            .with_sibling_files(vec![(worker.filename.into(), script)])
+            .unwrap()
+        };
+        let mut adapter = make(worker.script.to_vec());
+        let identity = adapter.measure(&input).unwrap();
+        let mut changed = make(b"changed dependency".to_vec());
+        assert_ne!(
+            identity.dependencies_sha256,
+            changed.measure(&input).unwrap().dependencies_sha256
+        );
+        let binding = PortableExecutionBinding::prepare(
+            hash(scratch.0.to_string_lossy().as_bytes()),
+            &c,
+            identity,
+            hash(b"synthetic first-party multi-file approval"),
+            &input,
+        )
+        .unwrap();
+        let approved = binding.binding_sha256().unwrap();
+        let case = portable_case_sha256(&binding, &expected).unwrap();
+        let mut scheduler = PortableScheduler::new(
+            vec![PortableStage {
+                contract: c.clone(),
+                input: PortableStageInput::Root(input.clone()),
+            }],
+            &ledger,
+        )
+        .unwrap();
+        assert!(
+            scheduler
+                .drive_approved_case(
+                    &c.capability_id,
+                    binding.clone(),
+                    &approved,
+                    &expected,
+                    &case,
+                    &mut changed
+                )
+                .is_err()
+        );
+        assert_eq!(
+            scheduler.status(&c.capability_id),
+            Ok(PortableStageStatus::Ready)
+        );
+        scheduler
+            .drive_approved_case(
+                &c.capability_id,
+                binding,
+                &approved,
+                &expected,
+                &case,
+                &mut adapter,
+            )
+            .unwrap();
+        assert_eq!(
+            scheduler.admitted_frame(&c.capability_id).unwrap(),
+            expected.as_slice()
+        );
+        println!("{} multi-file exact case admitted", worker.id);
+    }
+}
