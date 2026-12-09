@@ -161,3 +161,5 @@ pub use adapter_evidence::{
     FfiAdapterReview, ProcessAdapterObservation, ProcessAdapterReview, ffi_adapter_fingerprint,
     observe_ffi_adapter, observe_process_adapter,
 };
+
+pub use adapter_evidence::{PortableArtifactMeasurement, measure_portable_artifacts};

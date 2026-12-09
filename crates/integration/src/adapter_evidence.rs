@@ -517,6 +517,95 @@ mod tests {
             None
         );
     }
+    #[test]
+    fn portable_measurement_binds_real_files_and_rejects_changes() {
+        let f = fixture();
+        let deps = f.root.join("staged-deps");
+        fs::create_dir(&deps).unwrap();
+        fs::write(deps.join("package.whl"), b"first-party fixture bytes").unwrap();
+        let m = portable_measurement::measure(&f.capsule, &deps, &f.contracts, &f.review, |id| {
+            Ok(id.into())
+        })
+        .unwrap();
+        let again =
+            portable_measurement::measure(&f.capsule, &deps, &f.contracts, &f.review, |id| {
+                Ok(id.into())
+            })
+            .unwrap();
+        assert_eq!(m, again);
+        assert_eq!(m.dependency_files, 1);
+        fs::write(deps.join("package.whl"), b"changed fixture bytes").unwrap();
+        let changed =
+            portable_measurement::measure(&f.capsule, &deps, &f.contracts, &f.review, |id| {
+                Ok(id.into())
+            })
+            .unwrap();
+        assert_eq!(m.implementation_sha256, changed.implementation_sha256);
+        assert_ne!(
+            m.dependency_staging_sha256,
+            changed.dependency_staging_sha256
+        );
+        assert!(
+            portable_measurement::measure(&f.capsule, &deps, &f.contracts, &f.review, |_| Ok(
+                "wrong".into()
+            ))
+            .is_err()
+        );
+        fs::write(f.capsule.join("unlisted.py"), b"fixture").unwrap();
+        assert!(
+            portable_measurement::measure(&f.capsule, &deps, &f.contracts, &f.review, |_| panic!(
+                "must reject before inspect"
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn portable_measurement_rejects_tampering_and_overlapping_roots() {
+        let f = fixture();
+        let deps = f.root.join("staged-deps");
+        fs::create_dir(&deps).unwrap();
+        assert!(
+            portable_measurement::measure(
+                &f.capsule,
+                &f.capsule,
+                &f.contracts,
+                &f.review,
+                |_| panic!("must reject overlap")
+            )
+            .is_err()
+        );
+        fs::write(f.capsule.join("source/main.py"), b"changed").unwrap();
+        assert!(
+            portable_measurement::measure(&f.capsule, &deps, &f.contracts, &f.review, |_| panic!(
+                "must reject changed source"
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    #[ignore = "requires exact already-cached Python image; read-only Docker inspection"]
+    fn portable_measurement_inspects_actual_pinned_runtime() {
+        let mut f = fixture();
+        f.review.runtime_image_id =
+            "sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7".into();
+        let deps = f.root.join("staged-deps");
+        fs::create_dir(&deps).unwrap();
+        let m = measure_portable_artifacts(&f.capsule, &deps, &f.contracts, &f.review).unwrap();
+        assert_eq!(m.runtime_image_id, f.review.runtime_image_id);
+        assert_eq!(m.dependency_files, 0);
+        println!(
+            "measured capsule files: {}, implementation: {}, dependency staging: {}, runtime: {}",
+            m.capsule_files,
+            m.implementation_sha256,
+            m.dependency_staging_sha256,
+            m.runtime_image_id
+        );
+        f.review.runtime_image_id = format!("sha256:{}", "0".repeat(64));
+        assert!(measure_portable_artifacts(&f.capsule, &deps, &f.contracts, &f.review).is_err());
+    }
+
     fn ffi_fixture() -> (Fixture, FfiAdapterReview) {
         use crate::NativeValue;
         let mut f = fixture();
@@ -672,3 +761,7 @@ mod tests {
         );
     }
 }
+
+#[path = "portable_artifact_measurement.rs"]
+mod portable_measurement;
+pub use portable_measurement::{PortableArtifactMeasurement, measure_portable_artifacts};

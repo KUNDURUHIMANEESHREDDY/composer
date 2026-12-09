@@ -94,6 +94,49 @@ fn contract_digest(c: &CapabilityContract) -> Result<String, PortableBindingErro
 }
 
 impl PortableExecutionBinding {
+    /// Prepare a candidate binding from read-only measurements of frozen local
+    /// staging. The returned digest still needs separate approval. The image
+    /// identity is observed, not an attestation of a running container.
+    pub fn prepare_from_staged_artifacts(
+        request_id: String,
+        contract: &CapabilityContract,
+        capsule: &std::path::Path,
+        dependencies: &std::path::Path,
+        contracts: &std::path::Path,
+        review: &composer_integration::ProcessAdapterReview,
+        authorization_packet_sha256: String,
+        input_frame: &[u8],
+    ) -> Result<(Self, composer_integration::PortableArtifactMeasurement), PortableBindingError>
+    {
+        let measured = composer_integration::measure_portable_artifacts(
+            capsule,
+            dependencies,
+            contracts,
+            review,
+        )
+        .map_err(|_| PortableBindingError::Observation)?;
+        let runtime_sha256 = measured
+            .runtime_image_id
+            .strip_prefix("sha256:")
+            .ok_or(PortableBindingError::Observation)?
+            .to_owned();
+        let implementation = PortableImplementationIdentity {
+            repository_url: measured.repository_url.clone(),
+            commit_sha: measured.commit_sha.clone(),
+            implementation_sha256: measured.implementation_sha256.clone(),
+            runtime_sha256,
+            dependencies_sha256: measured.dependency_staging_sha256.clone(),
+        };
+        let binding = Self::prepare(
+            request_id,
+            contract,
+            implementation,
+            authorization_packet_sha256,
+            input_frame,
+        )?;
+        Ok((binding, measured))
+    }
+
     fn validate_shape(&self) -> Result<(), PortableBindingError> {
         let i = &self.implementation;
         if self.schema_version != VERSION
