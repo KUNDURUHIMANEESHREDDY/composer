@@ -4440,6 +4440,148 @@ fn live_h13_reviewed_context_retrieval() {
 mod offline_bundle_tests {
     use super::*;
     #[test]
+    fn reviewed_bundle_materialization_refuses_substitution_before_model_or_execution() {
+        use sha2::{Digest, Sha256};
+
+        struct NoModel;
+        impl CompositionModel for NoModel {
+            fn complete(&self, _: &str, _: &Value) -> Result<String, String> {
+                panic!("invalid offline source must not reach model selection")
+            }
+        }
+
+        let root = std::env::temp_dir().join(format!(
+            "composer-bundle-route-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let _cleanup = Scratch(root.clone());
+        let fixture = root.join("owned");
+        fs::create_dir(&fixture).unwrap();
+        let git = |args: &[&str]| {
+            let out = composer_repository::hardened_git_command()
+                .arg("-C")
+                .arg(&fixture)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "fixture Git: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "--quiet", "--template=", "--object-format=sha1"]);
+        // Deliberately omit the reviewed index.js entrypoint. Even a genuine
+        // reviewed bundle must not be materialized with another callable.
+        fs::write(fixture.join("other.js"), "module.exports = x => x;\n").unwrap();
+        fs::write(fixture.join("LICENSE"), "First-party fixture only\n").unwrap();
+        git(&["add", "--", "other.js", "LICENSE"]);
+        git(&[
+            "-c",
+            "user.name=Composer Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "owned static fixture",
+        ]);
+        let pin = git(&["rev-parse", "HEAD"]);
+        let tree = git(&["rev-parse", "HEAD^{tree}"]);
+        let path = root.join("source.bundle");
+        git(&["bundle", "create", path.to_str().unwrap(), "HEAD"]);
+        let original = fs::read(&path).unwrap();
+        let digest = format!("{:x}", Sha256::digest(&original));
+        let candidate = ProcessGitCandidate {
+            repository: "https://github.com/example/owned-bundle-fixture.git".into(),
+            commit: pin.clone(),
+            language: "JavaScript".into(),
+            entrypoint: "index.js".into(),
+            description: "Owned fixture".into(),
+            declared_license: "MIT".into(),
+        };
+        let approval = ReviewedSourceApproval {
+            repository: candidate.repository.clone(),
+            commit: pin.clone(),
+            license_reviewed: true,
+            entrypoint: Some(candidate.entrypoint.clone()),
+        };
+        let bundle = ReviewedSourceBundle {
+            repository: candidate.repository.clone(),
+            commit: pin,
+            tree,
+            entrypoint: candidate.entrypoint.clone(),
+            sha256: digest.clone(),
+            path: path.clone(),
+        };
+        let slot = DiscoverySlot {
+            interface: ReviewedProcessInterface {
+                description: "Owned fixture".into(),
+                input: vec![],
+                output: vec![],
+            },
+            required_language: Some("JavaScript".into()),
+            contract_cases: vec![],
+        };
+        let mut request = DiscoveredGraphRequest {
+            requirement: "First-party offline acquisition refusal fixture".into(),
+            slots: vec![slot.clone(), slot],
+            graph_cases: vec![],
+            target_root: root.clone(),
+            output_root: root.join("publication"),
+            python_image_id: String::new(),
+            node_image_id: String::new(),
+            approved_sources: vec![approval],
+            reviewed_bundles: vec![bundle],
+            excluded_owners: vec![],
+            allow_single_runtime: true,
+            manifest_provisioning: None,
+        };
+        validate_request(&request).unwrap();
+        let check = |r: &DiscoveredGraphRequest, expected: &str| {
+            let error = materialize(
+                &NoModel,
+                &candidate,
+                0,
+                &root,
+                r,
+                &[],
+                &mut ProtocolCache::default(),
+            )
+            .err()
+            .expect("fixture must stop before capsule or execution");
+            assert!(
+                error.message.contains(expected),
+                "unexpected failure: {:?}",
+                error
+            );
+            assert!(!error.dependency_stage);
+            assert!(!root.join("component-0").exists());
+            assert!(!r.output_root.exists());
+        };
+        check(&request, "entrypoint not successfully analyzed");
+        request.reviewed_bundles[0].sha256 = "0".repeat(64);
+        check(&request, "offline bundle SHA-256 mismatch");
+        request.reviewed_bundles[0].sha256 = digest;
+        let original_tree = request.reviewed_bundles[0].tree.clone();
+        request.reviewed_bundles[0].tree = "0".repeat(40);
+        check(&request, "offline bundle commit or tree mismatch");
+        request.reviewed_bundles[0].tree = original_tree;
+        let mut changed = original.clone();
+        changed.push(0);
+        fs::write(&path, changed).unwrap();
+        check(&request, "offline bundle SHA-256 mismatch");
+        fs::write(&path, &original).unwrap();
+        check(&request, "entrypoint not successfully analyzed");
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+
+    #[test]
     fn offline_bundle_requires_exact_path_scoped_source_approval() {
         let approval = ReviewedSourceApproval {
             repository: "https://github.com/example/project.git".into(),
