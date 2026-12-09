@@ -175,7 +175,11 @@ fn bind_graph(
         .filter(|node| !node.depends_on.iter().any(|id| nodes.contains_key(id)))
         .count();
     if root_count != root_slots.len() {
-        return Err("architecture root count conflicts with reviewed external inputs".into());
+        return Err(format!(
+            "architecture root count conflicts with reviewed external inputs (inferred roots {root_count}, reviewed roots {}, inferred nodes {})",
+            root_slots.len(),
+            nodes.len()
+        ));
     }
     let mut used = BTreeSet::new();
     let mut assignments = BTreeMap::<String, usize>::new();
@@ -648,6 +652,35 @@ mod tests {
         assert_eq!(assignments["inferred-produce"], 0);
         assert_eq!(assignments["inferred-consume"], 1);
         assert_eq!(graph[1].depends_on, vec![0]);
+    }
+
+    #[test]
+    fn disconnected_graph_refuses_before_model_selection_with_bounded_counts() {
+        struct NeverPick;
+        impl CompositionModel for NeverPick {
+            fn complete(&self, _: &str, _: &Value) -> Result<String, String> {
+                panic!("invalid graph must not reach model selection");
+            }
+        }
+        let node = |id: &str| composer_core::SubsystemPlan {
+            id: id.into(),
+            title: id.into(),
+            purpose: "Handle item quantity".into(),
+            depends_on: vec![],
+            risk: composer_core::DecisionRisk::High,
+        };
+        let plan = composer_core::compile_inferred_architecture(
+            "Build a quantity application",
+            &[node("inferred-produce"), node("inferred-consume")],
+        )
+        .unwrap();
+        let cases = [composer_integration::PolyglotPipelineCase {
+            input: json!({"0":{"x":1}}),
+            expected_output: json!({"0":{"v":987654321},"1":{"total":987654321}}),
+        }];
+        let error = bind_graph_for_cases(&NeverPick, &plan, &interfaces(), &cases).unwrap_err();
+        assert!(error.contains("inferred roots 2, reviewed roots 1, inferred nodes 2"));
+        assert!(!error.contains("987654321"));
     }
 
     #[test]

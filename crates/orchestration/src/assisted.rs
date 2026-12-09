@@ -991,11 +991,33 @@ pub(crate) fn explicit_dependency_edges(
     }
     let mut edges = BTreeSet::new();
     let lower = requirement.to_ascii_lowercase();
-    for clause in lower.split([';', '.', ',', '\n']) {
-        let Some((left, right)) = clause
+    for (clause, comma_context) in lower.split([';', '.', '\n']).flat_map(|sentence| {
+        sentence
+            .split(',')
+            .map(move |clause| (clause, sentence.contains(',')))
+    }) {
+        let (left, right, dataflow) = if let Some((left, right)) = clause
             .split_once(" depends on ")
             .or_else(|| clause.split_once(" depend on "))
-        else {
+        {
+            (left, right, false)
+        } else if let Some((left, right)) = clause.trim().split_once(" uses ") {
+            // Comma-separated qualifiers can change the meaning of the whole sentence.
+            if comma_context {
+                continue;
+            }
+            // A concise possessive result used as input states a direct data
+            // dependency. Do not interpret arbitrary uses/reads prose.
+            let Some(right) = right
+                .strip_suffix("'s result as input")
+                .or_else(|| right.strip_suffix("'s result as its input"))
+                .or_else(|| right.strip_suffix("'s output as input"))
+                .or_else(|| right.strip_suffix("'s output as its input"))
+            else {
+                continue;
+            };
+            (left, right, true)
+        } else {
             continue;
         };
         // A conjunction of concise affirmative endpoints denotes each
@@ -1003,6 +1025,9 @@ pub(crate) fn explicit_dependency_edges(
         // or dependencies from unrestricted prose.
         let left_parts = left.split(" and ").collect::<Vec<_>>();
         let right_parts = right.split(" and ").collect::<Vec<_>>();
+        if dataflow && (left_parts.len() != 1 || right_parts.len() != 1) {
+            continue; // A possessive dataflow clause has a single named source and consumer.
+        }
         if left_parts.len() > 16 || right_parts.len() > 16 {
             return Err("explicit dependency conjunction exceeds bound".into());
         }
@@ -1033,6 +1058,32 @@ pub(crate) fn explicit_dependency_edges(
                 })
         };
         if !left_parts.iter().chain(&right_parts).all(concise) {
+            continue;
+        }
+        if dataflow
+            && [left, right].iter().any(|part| {
+                part.split_whitespace().any(|word| {
+                    matches!(
+                        word,
+                        "sometimes"
+                            | "usually"
+                            | "only"
+                            | "also"
+                            | "can"
+                            | "could"
+                            | "would"
+                            | "should"
+                            | "must"
+                            | "when"
+                            | "while"
+                            | "except"
+                            | "without"
+                    )
+                }) || part
+                    .chars()
+                    .any(|c| !(c.is_ascii_alphabetic() || c == '-' || c == ' '))
+            })
+        {
             continue;
         }
         let resolve = |parts: &[&str]| -> Result<Vec<String>, String> {
@@ -3070,6 +3121,90 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn explicit_result_dataflow_requires_direct_edge() {
+        let mut intent = declared_inventory(&["producer".into(), "consumer".into()]);
+        let requirement = "Build a Python producer and a JavaScript consumer. Producer: Convert a camelCase identifier to snake_case. Consumer: Count UTF-8 bytes in a string. The consumer uses the producer's result as input.";
+        assert_eq!(
+            explicit_dependency_edges(requirement, &intent).unwrap(),
+            BTreeSet::from([("consumer".into(), "producer".into())])
+        );
+        assert!(check_explicit_dependencies(requirement, &intent).is_err());
+        intent.capabilities[1].depends_on = vec!["producer".into()];
+        assert!(check_explicit_dependencies(requirement, &intent).is_ok());
+
+        let mut other = declared_inventory(&["sensor-reader".into(), "alert-filter".into()]);
+        let clause = "The alert filter uses the sensor reader's output as its input.";
+        assert!(check_explicit_dependencies(clause, &other).is_err());
+        other.capabilities[1].depends_on = vec!["sensor-reader".into()];
+        assert!(check_explicit_dependencies(clause, &other).is_ok());
+        assert!(
+            explicit_dependency_edges(
+                "The alert filter uses the missing source's output as input.",
+                &other
+            )
+            .is_err()
+        );
+        assert!(
+            explicit_dependency_edges(
+                "The alert filter uses the alert filter's output as input.",
+                &other
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn result_dataflow_guard_does_not_invent_optional_or_ambiguous_edges() {
+        let intent = declared_inventory(&["producer".into(), "consumer".into(), "archive".into()]);
+        for clause in [
+            "The consumer optionally uses the producer's result as input.",
+            "The consumer sometimes uses the producer's result as input.",
+            "The consumer does not use the producer's result as input.",
+            "The consumer uses the producer's result as input if available.",
+            "If available, the consumer uses the producer's result as input.",
+            "The consumer uses the producer's result as input, if available.",
+            "The consumer uses the producer's result as input or falls back to the archive.",
+            "The consumer uses the producer and archive's result as input.",
+            "The consumer uses the producer's result for documentation.",
+        ] {
+            assert!(
+                explicit_dependency_edges(clause, &intent)
+                    .unwrap()
+                    .is_empty(),
+                "{clause}"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_result_edge_retries_before_architecture_is_compiled() {
+        struct CorrectingModel(std::cell::Cell<usize>);
+        impl CompositionModel for CorrectingModel {
+            fn complete(&self, system: &str, input: &Value) -> Result<String, String> {
+                assert_eq!(system, INTENT);
+                let attempt = self.0.get();
+                self.0.set(attempt + 1);
+                assert!(!input.to_string().contains("987654321"));
+                Ok(json!({
+                    "capabilities":[
+                        {"id":"producer","description":"Produce text","search_queries":["text conversion"],"depends_on":[]},
+                        {"id":"consumer","description":"Consume text","search_queries":["byte length"],"depends_on":if attempt==0 { vec![] } else { vec!["producer"] }}
+                    ],
+                    "glue":"Pass text"
+                }).to_string())
+            }
+        }
+        let model = CorrectingModel(std::cell::Cell::new(0));
+        let (_, intent, _) = infer_intent_architecture(
+            &model,
+            "Build a producer and a consumer. The consumer uses the producer's result as input.",
+        )
+        .unwrap();
+        assert_eq!(model.0.get(), 2);
+        assert_eq!(intent.capabilities[1].depends_on, ["producer"]);
     }
 
     #[test]
