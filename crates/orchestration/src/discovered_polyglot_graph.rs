@@ -688,6 +688,9 @@ fn callable_observations(
         "type_evidence": discovery_relevance::unary_type_evidence(
             kind(interface.input[0].kind), kind(interface.output[0].kind), &api.input, &api.output),
         "declared_name":api.declared_name,
+        "semantic_callable_tier":discovery_relevance::semantic_callable_tier(
+            purpose, &interface.output[0].name, kind(interface.output[0].kind),
+            api.declared_name.as_deref().unwrap_or(&api.symbol)),
         "callable_name_match_score":discovery_relevance::callable_name_score(purpose, &api.symbol)
             .max(api.declared_name.as_deref().map_or(0, |name|
                 discovery_relevance::callable_name_score(purpose, name))),
@@ -759,6 +762,36 @@ fn callable_rank(rows: &[Value]) -> u8 {
         0
     }
 }
+// A semantic hint never admits a candidate. Contradictory scalar evidence
+// cannot contribute to the strong-match tier.
+fn semantic_priority(rows: &[Value]) -> u64 {
+    rows.iter()
+        .filter(|r| r["type_evidence"] != "contradictory_type")
+        .filter_map(|r| r["semantic_callable_tier"].as_u64())
+        .max()
+        .unwrap_or(0)
+}
+
+fn additional_recovery_ms(primary_ms: u64, weak: bool) -> u64 {
+    if !weak { return 0; }
+    (primary_ms / 4).min(5_000).min(120_000_u64.saturating_sub(primary_ms))
+}
+
+// Recovered entries are appended only after their own successful static
+// inspection. The primary pool is never filtered or replaced by recovery.
+fn append_recovered<T>(
+    pool: &mut Vec<T>,
+    candidate: T,
+    identity: impl Fn(&T) -> (String, String, String),
+) -> bool {
+    let key = identity(&candidate);
+    if pool.iter().any(|existing| identity(existing) == key) {
+        return false;
+    }
+    pool.push(candidate);
+    true
+}
+
 fn candidate_identity(c: &ProcessGitCandidate) -> (String, String, String) {
     (
         c.repository.to_ascii_lowercase(),
@@ -1279,6 +1312,75 @@ fn discover(
             })
         });
         protocol_rejected += before - pool.len();
+
+        // Preserve the entire original primary allowance. A weak unary
+        // advisory result may receive one additional bounded description
+        // search, never taking time away from the primary routes. The
+        // original exhaustion and incomplete-search flags remain sticky.
+        let primary_exhausted = budget_exhausted();
+        let primary_candidates = pool.len();
+        let mut alternate_attempts = 0;
+        let mut alternate_added = 0;
+        let mut alternate_exhausted = false;
+        let weak = !pool.iter().any(|c| {
+            callable_evidence.get(&candidate_identity(c))
+                .is_some_and(|rows| semantic_priority(rows) >= 3 && callable_rank(rows) >= 2)
+        });
+        let recovery_ms = additional_recovery_ms(
+            metadata_ms,
+            advisory && advisory_unary && r.approved_sources.is_empty()
+                && slot.required_language.is_some() && weak,
+        );
+        if recovery_ms > 0
+            && let Some(query) = discovery_relevance::semantic_recovery_query(purpose)
+            && !attempted_queries.iter().any(|row| {
+                row["description_search"] == true
+                    && row["query"].as_str().is_some_and(|q| q.eq_ignore_ascii_case(&query))
+            })
+        {
+            drop(_metadata_budget);
+            let _recovery = composer_integration::PublicMetadataBudget::start(
+                std::time::Duration::from_millis(recovery_ms),
+            );
+            alternate_attempts += 1;
+            query_count += 1;
+            attempted_queries.push(json!({
+                "query":query,"description_search":true,"additional_recovery":true
+            }));
+            let result = if accepts("JavaScript") {
+                composer_integration::discover_compact_javascript_description_git(
+                    &query, &r.excluded_owners, &mut github_counts)
+            } else {
+                composer_integration::discover_recent_python_description_git(
+                    &query, 3, &r.excluded_owners, &mut github_counts)
+            };
+            match result {
+                Ok(report) => {
+                    incomplete_search |= report.search_incomplete || report.inspection_failures > 0;
+                    for candidate in report.candidates {
+                        if pool.iter().any(|c| candidate_identity(c) == candidate_identity(&candidate)) {
+                            continue;
+                        }
+                        if budget_exhausted() {
+                            incomplete_search = true;
+                            break;
+                        }
+                        match inspect_protocol(cache, &candidate) {
+                            Ok(h) if h.direct_json_process_hint
+                                || (h.library_export_marker && !h.stdin_marker && !h.stdout_marker) => {
+                                callable_evidence.insert(candidate_identity(&candidate),
+                                    callable_observations(&slot.interface, purpose, &h.unary_apis));
+                                alternate_added += usize::from(append_recovered(
+                                    &mut pool, candidate, candidate_identity));
+                            }
+                            _ => { protocol_rejected += 1; incomplete_search = true; }
+                        }
+                    }
+                }
+                Err(_) => { errors += 1; incomplete_search = true; }
+            }
+            alternate_exhausted = budget_exhausted();
+        }
         if r.approved_sources.is_empty() && !advisory_unary {
             for c in &pool {
                 if let Ok(hint) = inspect_protocol(cache, c) {
@@ -1297,7 +1399,10 @@ fn discover(
             rank_review_candidates(purpose, &mut pool);
             if advisory_unary {
                 pool.sort_by_key(|c| {
-                    std::cmp::Reverse(discovery_relevance::candidate_review_priority(
+                    let semantic = callable_evidence
+                        .get(&candidate_identity(c))
+                        .map_or(0, |rows| semantic_priority(rows));
+                    std::cmp::Reverse((semantic, discovery_relevance::candidate_review_priority(
                         discovery_relevance::match_score(
                             purpose,
                             (&c.repository, &c.entrypoint, &c.description),
@@ -1312,7 +1417,7 @@ fn discover(
                                     r["callable_name_match_score"].as_u64().unwrap_or(0),
                                 )
                             }),
-                    ))
+                    )))
                 });
             } else {
                 pool.sort_by_key(|c| {
@@ -1343,7 +1448,7 @@ fn discover(
             .iter()
             .filter(|c| approved(c, &r.approved_sources))
             .count();
-        let exhausted = budget_exhausted();
+        let exhausted = primary_exhausted || alternate_exhausted || budget_exhausted();
         let mut gap = GapEvidence {
             eligible_remaining: approved_count,
             search_uncertain: exhausted || incomplete_search || errors > 0 || protocol_rejected > 0,
@@ -1364,8 +1469,8 @@ fn discover(
         }
         gap_evidence.push(gap);
         diagnostics.push(
-            json!({"capability_gap":gap_diagnostic(gap),"slot":i,"metadata_budget_ms":metadata_ms,"metadata_elapsed_ms":metadata_start.elapsed().as_millis(),"metadata_budget_exhausted":exhausted,"inferred_purpose":purpose,"reviewed_description":slot.interface.description,"contract_search_context":contract_search_purpose(&slot.interface,purpose),"attempted_queries":attempted_queries,"approved_candidates":approved_count,"queries_attempted":query_count,"search_failures":errors,"search_incomplete":incomplete_search,"registry_route_budget_exhaustions":registry_route_exhaustions,"registry_recovery_attempts":registry_recovery_attempts,"registry_recovered_candidates":registry_recovered_candidates,
-            "pypi_rejections":pypi_counts,"github_rejections":github_counts,"npm_rejections":npm_counts,"npm_release_tag_review_hints":tag_hints,"semantic_rejections":0,"ranking_method":if advisory_unary {"ast_unary_type_tiers_then_name_or_metadata_evidence"} else if r.approved_sources.is_empty() {"advisory_multi_argument_declaration_then_metadata_overlap"} else {"bounded_metadata_term_overlap"},"ranking_evidence":relevance_evidence,
+            json!({"capability_gap":gap_diagnostic(gap),"slot":i,"metadata_budget_ms":metadata_ms,"metadata_elapsed_ms":metadata_start.elapsed().as_millis(),"metadata_budget_exhausted":exhausted,"primary_metadata_exhausted":primary_exhausted,"primary_candidates":primary_candidates,"additional_recovery_budget_ms":recovery_ms,"additional_recovery_attempts":alternate_attempts,"additional_recovery_candidates":alternate_added,"additional_recovery_exhausted":alternate_exhausted,"inferred_purpose":purpose,"reviewed_description":slot.interface.description,"contract_search_context":contract_search_purpose(&slot.interface,purpose),"attempted_queries":attempted_queries,"approved_candidates":approved_count,"queries_attempted":query_count,"search_failures":errors,"search_incomplete":incomplete_search,"registry_route_budget_exhaustions":registry_route_exhaustions,"registry_recovery_attempts":registry_recovery_attempts,"registry_recovered_candidates":registry_recovered_candidates,
+            "pypi_rejections":pypi_counts,"github_rejections":github_counts,"npm_rejections":npm_counts,"npm_release_tag_review_hints":tag_hints,"semantic_rejections":0,"ranking_method":if advisory_unary {"ast_unary_semantic_subject_then_type_and_name_metadata"} else if r.approved_sources.is_empty() {"advisory_multi_argument_declaration_then_metadata_overlap"} else {"bounded_metadata_term_overlap"},"ranking_evidence":relevance_evidence,
             "graph_protocol_rejections":protocol_rejected,"protocol_inspection_cache_hits":cache.hits()-initial_hits,"eligible_candidates":pool.len(),"distinct_repositories":pool.iter().filter_map(|c| normalize_repo(&c.repository).ok()).collect::<BTreeSet<_>>().len()}),
         );
         if pool.is_empty() && !advisory {
@@ -4870,6 +4975,34 @@ mod route_budget_tests {
         assert_eq!(value, "retained candidate");
         assert!(expired);
         assert!(!composer_integration::PublicMetadataBudget::exhausted());
+    }
+
+    #[test]
+    fn adaptive_recovery_does_not_shorten_primary_and_is_globally_capped() {
+        assert_eq!(additional_recovery_ms(20_000, true), 5_000);
+        assert_eq!(additional_recovery_ms(20_000, false), 0);
+        assert_eq!(additional_recovery_ms(1_000, true), 250);
+        assert_eq!(additional_recovery_ms(119_000, true), 1_000);
+        assert_eq!(additional_recovery_ms(120_000, true), 0);
+        assert_eq!(additional_recovery_ms(1, true), 0);
+    }
+
+    #[test]
+    fn additive_recovery_never_removes_primary_or_duplicates_pin() {
+        let key = |s: &String| (s.clone(), "pin".to_owned(), "entry".to_owned());
+        let mut pool = vec!["primary".to_owned()];
+        assert!(!append_recovered(&mut pool, "primary".to_owned(), key));
+        assert!(append_recovered(&mut pool, "alternate".to_owned(), key));
+        assert_eq!(pool, vec!["primary".to_owned(), "alternate".to_owned()]);
+    }
+
+    #[test]
+    fn contradictory_type_cannot_become_strong_semantic_evidence() {
+        let rows = vec![
+            json!({"type_evidence":"contradictory_type","semantic_callable_tier":3}),
+            json!({"type_evidence":"unknown_type","semantic_callable_tier":1}),
+        ];
+        assert_eq!(semantic_priority(&rows), 1);
     }
 
     #[test]
