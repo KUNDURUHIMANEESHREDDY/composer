@@ -131,17 +131,29 @@ pub(crate) fn candidate_paths_with_rejections(
             let module_match = module
                 .as_ref()
                 .is_some_and(|m| stem == m.as_str() || stem.starts_with(&format!("{m}/")));
+            let basename = stem.rsplit('/').next().unwrap_or(stem);
+            let base_tokens = basename
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|t| !t.is_empty())
+                .collect::<std::collections::BTreeSet<_>>();
+            let basename_hits = terms
+                .iter()
+                .filter(|t| base_tokens.contains(t.as_str()))
+                .count();
+            let extra = base_tokens.iter().filter(|t| !terms.contains(**t)).count();
             let conventional = matches!(path.as_str(), "main.py" | "cli.py" | "app.py");
             Some((
                 std::cmp::Reverse(relevance),
                 std::cmp::Reverse(module_match),
                 conventional,
+                std::cmp::Reverse(basename_hits),
+                extra,
                 path.clone(),
             ))
         })
         .collect::<Vec<_>>();
     found.sort();
-    found.dedup_by(|a, b| a.3 == b.3);
+    found.dedup_by(|a, b| a.5 == b.5);
     if found.len() > 8 {
         counts.insert("probe_budget", found.len() - 8);
     }
@@ -149,7 +161,7 @@ pub(crate) fn candidate_paths_with_rejections(
         found
             .into_iter()
             .take(8)
-            .map(|(_, _, _, path)| path)
+            .map(|(_, _, _, _, _, path)| path)
             .collect(),
         counts,
     )
@@ -253,6 +265,18 @@ mod tests {
         assert!(!valid_python_entry("garden/a/b/c/d/e/f/g/pruning.py"));
     }
 
+    #[test]
+    fn operation_module_beats_related_helpers_with_same_package_terms() {
+        let rows = vec![
+            file("url_normalize/normalize_fragment.py"),
+            file("url_normalize/normalize_host.py"),
+            file("url_normalize/normalize.py"),
+            file("url_normalize/normalize_url.py"),
+        ];
+        let paths = candidate_paths(false, &rows, "normalize url", None);
+        assert_eq!(paths[0], "url_normalize/normalize_url.py");
+        assert_eq!(paths[1], "url_normalize/normalize.py");
+    }
     #[test]
     fn bounds_probes_and_is_order_independent() {
         let mut entries = (0..20)

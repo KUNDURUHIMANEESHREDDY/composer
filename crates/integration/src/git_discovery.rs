@@ -5,10 +5,555 @@ use composer_repository::GitHubRepository;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, process::Command};
 
+#[derive(Clone)]
+struct EntrypointIntent {
+    purpose: String,
+    input: String,
+    output: String,
+    result: String,
+    preserve_parts: bool,
+    offline: bool,
+    default_port: bool,
+    broad_mime: bool,
+    negative_pins: BTreeSet<(String, String, String, String)>,
+}
+thread_local! {
+    static ENTRYPOINT_INTENT: std::cell::RefCell<Option<EntrypointIntent>> = const { std::cell::RefCell::new(None) };
+}
+pub struct EntrypointIntentGuard {
+    previous: Option<EntrypointIntent>,
+    _thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+impl Drop for EntrypointIntentGuard {
+    fn drop(&mut self) {
+        ENTRYPOINT_INTENT.with(|cell| cell.replace(self.previous.take()));
+    }
+}
+pub fn scoped_entrypoint_intent(
+    purpose: &str,
+    input: &str,
+    output: &str,
+    result: &str,
+) -> EntrypointIntentGuard {
+    let previous = ENTRYPOINT_INTENT.with(|cell| {
+        cell.replace(Some(EntrypointIntent {
+            purpose: purpose.into(),
+            input: input.into(),
+            output: output.into(),
+            result: result.into(),
+            preserve_parts: false,
+            offline: false,
+            default_port: false,
+            broad_mime: false,
+            negative_pins: BTreeSet::new(),
+        }))
+    });
+    EntrypointIntentGuard {
+        previous,
+        _thread: std::marker::PhantomData,
+    }
+}
+// Only explicit public requirement text, never independent cases or answers.
+pub fn scoped_entrypoint_contract(
+    purpose: &str,
+    input: &str,
+    output: &str,
+    result: &str,
+    requirement: &str,
+) -> EntrypointIntentGuard {
+    let guard = scoped_entrypoint_intent(purpose, input, output, result);
+    let negatives = std::env::var("COMPOSER_NEGATIVE_REVIEW_LEDGER")
+        .ok()
+        .filter(|s| s.len() <= 64 * 1024)
+        .map(|raw| {
+            negative_pins(
+                &raw,
+                &negative_scope(purpose, input, output, result, requirement),
+            )
+        })
+        .unwrap_or_default();
+    let requirements = requirement.to_ascii_lowercase();
+    let local = purpose.to_ascii_lowercase();
+    ENTRYPOINT_INTENT.with(|cell| {
+        if let Some(intent) = cell.borrow_mut().as_mut() {
+            // Match the requested operation rather than an adjective describing its input.
+            let operation = local
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .find(|word| !word.is_empty())
+                .unwrap_or("");
+            let normalizes = matches!(
+                operation,
+                "normalize" | "normalise" | "canonicalize" | "canonicalise"
+            ) && api_terms(result).contains("url");
+            intent.negative_pins = negatives;
+            intent.preserve_parts = normalizes
+                && requirements.contains("preserv")
+                && requirements.contains("path")
+                && requirements.contains("query");
+            intent.default_port = normalizes && requirements.contains("default port");
+            intent.offline = requirements.contains("offline")
+                || requirements.contains("no network")
+                || requirements.contains("without accessing a file or network");
+            intent.broad_mime =
+                local.contains("mime") && !local.contains("audio") && !local.contains("video");
+        }
+    });
+    guard
+}
+// Opt-in advisory negative memory: immutable repository/commit/path/language
+// and exact public contract only. No held candidates or positive source hints.
+fn negative_scope(
+    purpose: &str,
+    input: &str,
+    output: &str,
+    result: &str,
+    requirement: &str,
+) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for part in [purpose, input, output, result, requirement] {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part.as_bytes());
+    }
+    format!("{:x}", hash.finalize())
+}
+fn negative_pins(raw: &str, scope: &str) -> BTreeSet<(String, String, String, String)> {
+    let Ok(rows) = serde_json::from_str::<Vec<serde_json::Value>>(raw) else {
+        return BTreeSet::new();
+    };
+    if rows.len() > 256 {
+        return BTreeSet::new();
+    }
+    rows.into_iter()
+        .filter_map(|row| {
+            if row["scope"].as_str() != Some(scope)
+                || row["verdict"] != "reject"
+                || row["source_sha256"]
+                    .as_str()
+                    .is_none_or(|h| h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                return None;
+            }
+            let repository = row["repository"].as_str()?;
+            let pin = row["commit"].as_str()?;
+            let entry = row["entrypoint"].as_str()?;
+            let language = row["language"].as_str()?;
+            if GitHubRepository::parse(repository).is_err()
+                || !valid_source_blob(pin)
+                || !valid_process_entry(language, entry)
+            {
+                return None;
+            }
+            Some((
+                repository.to_ascii_lowercase(),
+                pin.to_ascii_lowercase(),
+                entry.into(),
+                language.into(),
+            ))
+        })
+        .collect()
+}
+fn retained_negative(c: &ProcessGitCandidate) -> bool {
+    ENTRYPOINT_INTENT.with(|cell| {
+        cell.borrow().as_ref().is_some_and(|i| {
+            i.negative_pins.contains(&(
+                c.repository.to_ascii_lowercase(),
+                c.commit.to_ascii_lowercase(),
+                c.entrypoint.clone(),
+                c.language.clone(),
+            ))
+        })
+    })
+}
+fn entrypoint_intent() -> Option<EntrypointIntent> {
+    ENTRYPOINT_INTENT.with(|cell| cell.borrow().clone())
+}
+fn api_terms(text: &str) -> BTreeSet<String> {
+    let mut spaced = String::new();
+    let mut previous = ' ';
+    for c in text.chars() {
+        if c.is_ascii_uppercase() && previous.is_ascii_lowercase() {
+            spaced.push(' ');
+        }
+        spaced.push(c.to_ascii_lowercase());
+        previous = c;
+    }
+    spaced
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| s.len() >= 3)
+        .map(str::to_owned)
+        .collect()
+}
+fn semantic_subject_terms(text: &str) -> BTreeSet<String> {
+    let mut words = api_terms(text);
+    for (left, right, joined) in [
+        ("host", "name", "hostname"),
+        ("path", "name", "pathname"),
+        ("mime", "type", "media_type"),
+        ("media", "type", "media_type"),
+    ] {
+        if words.contains(left) && words.contains(right) {
+            words.remove(left);
+            words.remove(right);
+            words.insert(joined.into());
+        }
+    }
+    words
+}
+
+// Same-callable advisory evidence; no description or oracle.
+fn export_priority(intent: &EntrypointIntent, api: &PublicUnaryApi) -> (u8, usize, usize) {
+    if (api.input != "unknown" && api.input != intent.input)
+        || (api.output != "unknown" && api.output != intent.output)
+    {
+        return (0, 0, 0);
+    }
+    let name = api.declared_name.as_deref().unwrap_or(&api.symbol);
+    let words = semantic_subject_terms(name);
+    let verb = intent
+        .purpose
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let synonyms: &[&str] = match verb.as_str() {
+        "normalize" => &["normalize", "canonicalize"],
+        "extract" => &["extract", "get", "read", "parse"],
+        "lookup" => &["lookup", "find", "get"],
+        _ => &[],
+    };
+    let action = words.contains(&verb) || synonyms.iter().any(|w| words.contains(*w));
+    let subject = semantic_subject_terms(&intent.result)
+        .into_iter()
+        .filter(|t| {
+            !matches!(
+                t.as_str(),
+                "raw" | "normalized" | "result" | "output" | "value" | "text" | "string"
+            )
+        })
+        .collect::<BTreeSet<_>>();
+    let hit = subject.intersection(&words).count();
+    let direct = !subject.is_empty() && hit == subject.len() && action;
+    let documented = subject
+        .intersection(&semantic_subject_terms(&api.documentation))
+        .count();
+    let typed = api.input == intent.input && api.output == intent.output;
+    let predicate = ["is", "has", "can", "check", "validate", "verify"]
+        .iter()
+        .any(|v| {
+            name == *v
+                || name.starts_with(&format!("{v}_"))
+                || name
+                    .strip_prefix(*v)
+                    .is_some_and(|tail| tail.chars().next().is_some_and(|c| c.is_ascii_uppercase()))
+        });
+    if intent.output != "boolean" && predicate {
+        return (0, 0, 0);
+    }
+    (
+        if direct && typed {
+            4
+        } else if direct {
+            3
+        } else if !subject.is_empty()
+            && hit == subject.len()
+            && (typed || documented == subject.len())
+        {
+            2
+        } else if typed && hit > 0 {
+            2
+        } else {
+            1
+        },
+        hit,
+        documented,
+    )
+}
+fn behavior_conflicts(
+    intent: &EntrypointIntent,
+    behavior: &composer_intelligence::StaticBehavior,
+    data: &[composer_intelligence::MimeDataProfile],
+) -> Vec<String> {
+    let mut findings = Vec::new();
+    if !behavior.parsed || behavior.truncated {
+        findings.push("incomplete_static_analysis".into());
+    }
+    if intent.preserve_parts {
+        for flag in [
+            "ordering_transform",
+            "path_rewrite",
+            "query_or_encoding_transform",
+        ] {
+            if behavior.flags.contains(flag) {
+                findings.push(flag.into());
+            }
+        }
+    }
+    if intent.default_port
+        && !behavior
+            .identifiers
+            .iter()
+            .any(|id| api_terms(id).contains("port") || api_terms(id).contains("ports"))
+    {
+        findings.push("default_port_handling_not_observed".into());
+    }
+    if intent.offline {
+        for flag in [
+            "possible_external_effect",
+            "environment_read",
+            "network_capability_import",
+        ] {
+            if behavior.flags.contains(flag) {
+                findings.push(flag.into());
+            }
+        }
+    }
+    let result = semantic_subject_terms(&intent.result);
+    // A conservative review finding. Splitting both delimiters without an
+    // observed parser is not evidence of correct authority parsing.
+    if result.contains("hostname")
+        && behavior.flags.contains("colon_split")
+        && behavior.flags.contains("slash_split")
+        && !behavior
+            .calls
+            .iter()
+            .any(|n| matches!(n.as_str(), "URL" | "url.parse" | "urlparse" | "urlsplit"))
+    {
+        findings.push("authority_delimiter_review".into());
+    }
+    if (result.contains("pathname") || intent.preserve_parts)
+        && behavior
+            .flags
+            .contains("possible_trailing_character_removal")
+    {
+        findings.push("trailing_boundary_review".into());
+    }
+    if behavior.flags.contains("legacy_runtime_symbol") {
+        findings.push("legacy_runtime_symbol".into());
+    }
+    if intent.broad_mime && !data.is_empty() && data.iter().all(|p| !p.text_or_application) {
+        findings.push("narrow_mime_table".into());
+    }
+    findings
+}
+pub fn current_contract_findings(hint: &ProcessProtocolHint) -> Vec<String> {
+    entrypoint_intent().map_or_else(Vec::new, |intent| {
+        let mut findings =
+            behavior_conflicts(&intent, &hint.static_behavior, &hint.local_mime_data);
+        let rows = semantic_compatibility(&intent, hint);
+        if !rows.is_empty()
+            && rows
+                .iter()
+                .all(|r| matches!(r.status.as_str(), "input_conflict" | "output_conflict"))
+        {
+            findings.push("semantic_input_output_conflict".into());
+        }
+        findings
+    })
+}
+#[derive(Debug, Clone, Serialize)]
+pub struct SemanticCompatibility {
+    pub callable: String,
+    pub status: String,
+    pub input_evidence: String,
+    pub projection: Option<String>,
+    pub return_lines: Vec<usize>,
+    pub requires_review: bool,
+    pub nullable_projection: bool,
+}
+fn semantic_compatibility(
+    intent: &EntrypointIntent,
+    hint: &ProcessProtocolHint,
+) -> Vec<SemanticCompatibility> {
+    if !hint.static_behavior.parsed || hint.static_behavior.truncated {
+        return vec![];
+    }
+    let purpose = intent.purpose.to_ascii_lowercase();
+    let expects_host = purpose.contains("from hostname") || purpose.contains("from host name");
+    let subject = semantic_subject_terms(&intent.result)
+        .into_iter()
+        .filter(|t| {
+            !matches!(
+                t.as_str(),
+                "normalized" | "raw" | "result" | "output" | "value" | "text" | "string"
+            )
+        })
+        .collect::<BTreeSet<_>>();
+    let target = intent.result.to_ascii_lowercase();
+    let matches_field = |name: &str| {
+        name.eq_ignore_ascii_case(&target)
+            || (!subject.is_empty() && semantic_subject_terms(name) == subject)
+            || (target == "hostname" && name == "host")
+    };
+    let mut rows = vec![];
+    for api in hint.unary_apis.iter().chain(hint.projection_apis.iter()) {
+        let name = api.declared_name.as_deref().unwrap_or(&api.symbol);
+        let mut fs = hint
+            .static_behavior
+            .functions
+            .iter()
+            .filter(|f| f.name == name);
+        let Some(f) = fs.next() else {
+            continue;
+        };
+        if fs.next().is_some() || f.return_paths.is_empty() {
+            continue;
+        }
+        let parameter = api_terms(&f.parameter_text);
+        let input_conflict = expects_host
+            && (parameter.contains("url") || parameter.contains("uri"))
+            && !parameter.contains("host")
+            && !parameter.contains("hostname");
+        let input_evidence = if input_conflict {
+            "url_named_input_for_hostname_contract"
+        } else {
+            "declared_or_unknown_semantic_input"
+        };
+        let mut projection = None;
+        let mut status = "unknown";
+        let non_null_returns = f
+            .return_paths
+            .iter()
+            .filter(|p| p.shape != "nullish")
+            .collect::<Vec<_>>();
+        let mut nullable_projection = non_null_returns.len() != f.return_paths.len();
+        if input_conflict || (api.input != "unknown" && api.input != intent.input) {
+            status = "input_conflict";
+        } else if intent.output == "text" {
+            let all_object = !non_null_returns.is_empty()
+                && non_null_returns
+                    .iter()
+                    .all(|p| p.shape == "object" && p.complete_literal);
+            let all_sequence = !non_null_returns.is_empty()
+                && non_null_returns
+                    .iter()
+                    .all(|p| p.shape == "sequence" && p.complete_literal);
+            if all_object {
+                let fields = non_null_returns[0]
+                    .fields
+                    .iter()
+                    .filter(|k| {
+                        matches_field(k) && non_null_returns.iter().all(|p| p.fields.contains(*k))
+                    })
+                    .collect::<Vec<_>>();
+                if fields.len() == 1 {
+                    projection = Some(format!("field:{}", fields[0]));
+                    status = "projection_review";
+                } else {
+                    status = "output_conflict";
+                }
+            } else if all_sequence {
+                let width = non_null_returns[0].elements.len();
+                // A tuple position requires a named element or an explicit tuple
+                // label in the function's own documentation. Never guess index 0.
+                let docs = f
+                    .documentation
+                    .split_once('(')
+                    .and_then(|(_, tail)| tail.split_once(')'))
+                    .map(|(labels, _)| labels.split(',').map(str::trim).collect::<Vec<_>>())
+                    .unwrap_or_default();
+                let indices = (0..width)
+                    .filter(|&i| {
+                        non_null_returns.iter().all(|p| p.elements.len() == width)
+                            && ((docs.len() == width && matches_field(docs[i]))
+                                || non_null_returns
+                                    .iter()
+                                    .all(|p| matches_field(&p.element_labels[i])))
+                            && non_null_returns.iter().any(|p| {
+                                !matches!(
+                                    p.elements[i].as_str(),
+                                    "nullish" | "boolean" | "number" | "object" | "sequence"
+                                )
+                            })
+                            && non_null_returns.iter().all(|p| {
+                                !matches!(
+                                    p.elements[i].as_str(),
+                                    "boolean" | "number" | "object" | "sequence"
+                                )
+                            })
+                    })
+                    .collect::<Vec<_>>();
+                if indices.len() == 1 {
+                    projection = Some(format!("index:{}", indices[0]));
+                    nullable_projection |= non_null_returns
+                        .iter()
+                        .any(|p| p.elements[indices[0]] == "nullish");
+                    status = "projection_review";
+                } else {
+                    status = "output_conflict";
+                }
+            } else if f.return_paths.iter().any(|p| {
+                matches!(
+                    p.shape.as_str(),
+                    "object" | "sequence" | "boolean" | "number"
+                )
+            }) {
+                status = "output_conflict";
+            } else if api.output != "unknown" && api.output != intent.output {
+                status = "output_conflict";
+            } else if export_priority(intent, api).0 >= 3 {
+                status = "scalar_signature";
+            }
+        }
+        let nullable_projection = projection.is_some() && nullable_projection;
+        rows.push(SemanticCompatibility {
+            callable: api.symbol.clone(),
+            status: status.into(),
+            input_evidence: input_evidence.into(),
+            projection,
+            return_lines: f.return_paths.iter().map(|p| p.line).collect(),
+            requires_review: true,
+            nullable_projection,
+        });
+    }
+    rows
+}
+pub fn current_semantic_compatibility(hint: &ProcessProtocolHint) -> Vec<SemanticCompatibility> {
+    entrypoint_intent().map_or_else(Vec::new, |intent| semantic_compatibility(&intent, hint))
+}
+fn source_priority(intent: &EntrypointIntent, hint: &ProcessProtocolHint) -> (u8, usize, usize) {
+    if !behavior_conflicts(intent, &hint.static_behavior, &hint.local_mime_data).is_empty() {
+        return (0, 0, 0);
+    }
+    let evidence = semantic_compatibility(intent, hint);
+    hint.unary_apis
+        .iter()
+        .chain(hint.projection_apis.iter())
+        .map(|api| {
+            let row = evidence.iter().find(|r| r.callable == api.symbol);
+            match row.map(|r| r.status.as_str()) {
+                Some("input_conflict" | "output_conflict") => (0, 0, 0),
+                // A projection is a reviewable proposal, not a qualified API.
+                Some("projection_review") => (2, 1, 1),
+                _ => export_priority(intent, api),
+            }
+        })
+        .max()
+        .unwrap_or_default()
+}
+fn bounded_ranked_candidates(
+    mut rows: Vec<(ProcessGitCandidate, (u8, usize, usize))>,
+    limit: usize,
+) -> Vec<ProcessGitCandidate> {
+    rows.sort_by_key(|(_, rank)| std::cmp::Reverse(*rank));
+    let mut seen = BTreeSet::new();
+    rows.into_iter()
+        .filter(|(c, _)| {
+            seen.insert((
+                c.repository.to_ascii_lowercase(),
+                c.commit.to_ascii_lowercase(),
+                c.entrypoint.clone(),
+            ))
+        })
+        .take(limit)
+        .map(|(c, _)| c)
+        .collect()
+}
+
 const SEARCH_WINDOW: usize = 20;
 
 // Only the explicitly read-only discovery entry point opens this scope.
-// No persistent, process-wide, or cross-thread cache; transport failures
+// No persistent or process-wide cache; explicitly scoped workers share it. Transport failures
 // are never memoized. The raw response is revalidated by each caller.
 const METADATA_CACHE_ENTRIES: usize = 256;
 const METADATA_CACHE_BYTES: usize = 8 * 1024 * 1024;
@@ -31,9 +576,10 @@ struct PublicDiscoveryCache {
     stats: PublicDiscoveryCacheStats,
 }
 thread_local! {
-    static PUBLIC_DISCOVERY_CACHE: std::cell::RefCell<Option<PublicDiscoveryCache>> = const { std::cell::RefCell::new(None) };
+    static PUBLIC_DISCOVERY_CACHE: std::cell::RefCell<Option<SharedDiscoveryCache>> = const { std::cell::RefCell::new(None) };
 }
-struct CacheScope(Option<PublicDiscoveryCache>);
+type SharedDiscoveryCache = std::sync::Arc<std::sync::Mutex<PublicDiscoveryCache>>;
+struct CacheScope(Option<SharedDiscoveryCache>);
 impl Drop for CacheScope {
     fn drop(&mut self) {
         PUBLIC_DISCOVERY_CACHE.with(|c| c.replace(self.0.take()));
@@ -42,12 +588,21 @@ impl Drop for CacheScope {
 pub fn with_public_discovery_cache<T>(
     operation: impl FnOnce() -> T,
 ) -> (T, PublicDiscoveryCacheStats) {
-    let prior = PUBLIC_DISCOVERY_CACHE.with(|c| c.replace(Some(PublicDiscoveryCache::default())));
+    let prior = PUBLIC_DISCOVERY_CACHE.with(|c| {
+        c.replace(Some(std::sync::Arc::new(std::sync::Mutex::new(
+            PublicDiscoveryCache::default(),
+        ))))
+    });
     let _scope = CacheScope(prior);
     let result = operation();
     let stats = PUBLIC_DISCOVERY_CACHE.with(|c| {
-        let mut cache = c.borrow_mut();
-        std::mem::take(&mut cache.as_mut().expect("active discovery scope").stats)
+        let cache = c.borrow();
+        let mut cache = cache
+            .as_ref()
+            .expect("active discovery scope")
+            .lock()
+            .expect("metadata cache lock");
+        std::mem::take(&mut cache.stats)
     });
     (result, stats)
 }
@@ -56,12 +611,12 @@ fn cached_metadata(
     fetch: impl FnOnce() -> Result<CachedMetadata, VerifiedRustError>,
 ) -> Result<CachedMetadata, VerifiedRustError> {
     let hit = PUBLIC_DISCOVERY_CACHE.with(|cell| {
-        let mut cache = cell.borrow_mut();
-        let cache = cache.as_mut()?;
-        if let Some(value) = cache.values.get(&key) {
+        let scope = cell.borrow();
+        let mut cache = scope.as_ref()?.lock().ok()?;
+        if let Some(value) = cache.values.get(&key).cloned() {
             cache.stats.hits += 1;
             cache.stats.not_found_hits += usize::from(matches!(value, CachedMetadata::NotFound));
-            Some(value.clone())
+            Some(value)
         } else {
             cache.stats.misses += 1;
             None
@@ -72,7 +627,8 @@ fn cached_metadata(
     }
     let result = fetch()?;
     PUBLIC_DISCOVERY_CACHE.with(|cell| {
-        if let Some(cache) = cell.borrow_mut().as_mut() {
+        if let Some(cache) = cell.borrow().as_ref() {
+            let mut cache = cache.lock().expect("metadata cache lock");
             let bytes = key.iter().map(String::len).sum::<usize>()
                 + match &result {
                     CachedMetadata::Present(s) => s.len(),
@@ -199,6 +755,46 @@ fn valid_query(q: &str) -> bool {
             .all(|c| c.is_alphanumeric() || c == ' ' || c == '_')
 }
 
+// Only exact public GET search shapes are cacheable. Failed requests,
+// malformed JSON and incomplete pages are not negative cache entries.
+fn public_search_get(args: &[&str]) -> bool {
+    matches!(args, ["api","--hostname","github.com","--method","GET","search/repositories" | "search/code","-f",query,"-f",page,"--jq",_]
+        if query.starts_with("q=") && !query.contains(['\r','\n']) && matches!(*page,"per_page=10"|"per_page=12"))
+}
+fn staged_search(args: &[&str]) -> Result<String, VerifiedRustError> {
+    if !public_search_get(args) {
+        return Err(VerifiedRustError::Unsafe(
+            "invalid staged metadata GET".into(),
+        ));
+    }
+    let key = std::iter::once("github-search".to_owned())
+        .chain(args.iter().map(|s| s.to_string()))
+        .collect();
+    let mut partial = None;
+    let result = cached_metadata(key, || {
+        let raw = gh(args)?;
+        let value: serde_json::Value = serde_json::from_str(&raw)?;
+        if !value["items"].is_array() {
+            return Err(VerifiedRustError::Unsafe("invalid search rows".into()));
+        }
+        if value["incomplete_results"] != false {
+            partial = Some(raw);
+            return Err(VerifiedRustError::Dependency(
+                "incomplete staged page".into(),
+            ));
+        }
+        Ok(CachedMetadata::Present(raw))
+    });
+    if let Some(raw) = partial {
+        return Ok(raw);
+    }
+    match result? {
+        CachedMetadata::Present(raw) => Ok(raw),
+        CachedMetadata::NotFound => Err(VerifiedRustError::Dependency(
+            "unexpected search cache status".into(),
+        )),
+    }
+}
 fn gh(args: &[&str]) -> Result<String, VerifiedRustError> {
     let mut cmd = Command::new("gh");
     cmd.args(args)
@@ -622,6 +1218,12 @@ pub struct ProcessProtocolHint {
     pub library_export_marker: bool,
     pub direct_json_process_hint: bool,
     pub unary_apis: Vec<PublicUnaryApi>,
+    #[serde(default)]
+    pub projection_apis: Vec<PublicUnaryApi>,
+    #[serde(default)]
+    pub static_behavior: composer_intelligence::StaticBehavior,
+    #[serde(default)]
+    pub local_mime_data: Vec<composer_intelligence::MimeDataProfile>,
     pub multi_argument_declarations: Vec<composer_intelligence::MultiArgumentCallable>,
 }
 fn protocol_hint(language: &str, source: &str) -> ProcessProtocolHint {
@@ -651,6 +1253,9 @@ fn protocol_hint(language: &str, source: &str) -> ProcessProtocolHint {
         library_export_marker: exports,
         direct_json_process_hint: stdin && stdout && json,
         unary_apis: vec![],
+        projection_apis: vec![],
+        static_behavior: Default::default(),
+        local_mime_data: vec![],
         multi_argument_declarations: vec![],
     }
 }
@@ -674,6 +1279,12 @@ mod process_protocol_tests {
 }
 impl ProcessGitCandidate {
     pub fn inspect_protocol(&self) -> Result<ProcessProtocolHint, VerifiedRustError> {
+        if retained_negative(self) {
+            return Err(VerifiedRustError::Dependency(
+                "retained exact-contract static rejection".into(),
+            ));
+        }
+
         let repo = GitHubRepository::parse(&self.repository)
             .map_err(|e| VerifiedRustError::Unsafe(e.to_string()))?;
         if self.commit.len() != 40
@@ -703,6 +1314,14 @@ impl ProcessGitCandidate {
         let mut hint = protocol_hint(&self.language, &source);
         if hint.library_export_marker && !hint.direct_json_process_hint {
             hint.unary_apis = inspect_unary_source(&self.language, &self.entrypoint, &source);
+            if self.language == "Python" && entrypoint_intent().is_some() {
+                hint.projection_apis =
+                    python_unary_inventory(&self.entrypoint, &source, false, true)
+                        .into_iter()
+                        .filter(|a| a.output == "composite_review")
+                        .collect();
+            }
+
             let language = if self.language == "Python" {
                 composer_intelligence::SourceLanguage::Python
             } else {
@@ -710,6 +1329,41 @@ impl ProcessGitCandidate {
             };
             hint.multi_argument_declarations =
                 composer_intelligence::inspect_multi_argument_callables(language, &source);
+        }
+        if let Some(intent) = entrypoint_intent() {
+            let language = if self.language == "Python" {
+                composer_intelligence::SourceLanguage::Python
+            } else {
+                composer_intelligence::SourceLanguage::JavaScript
+            };
+            hint.static_behavior =
+                composer_intelligence::inspect_static_behavior(language, &source);
+            if intent.broad_mime {
+                for filename in &hint.static_behavior.relative_json {
+                    if crate::external_discovery::PublicMetadataBudget::exhausted() {
+                        break;
+                    }
+                    let path = self
+                        .entrypoint
+                        .rsplit_once('/')
+                        .map_or_else(|| filename.clone(), |(dir, _)| format!("{dir}/{filename}"));
+                    if let Ok(raw) = gh(&[
+                        "api",
+                        "--hostname",
+                        "github.com",
+                        "-H",
+                        "Accept: application/vnd.github.raw+json",
+                        &format!(
+                            "repos/{}/{}/contents/{}?ref={}",
+                            repo.owner, repo.name, path, self.commit
+                        ),
+                    ]) {
+                        if let Some(profile) = composer_intelligence::inspect_mime_data(&raw) {
+                            hint.local_mime_data.push(profile);
+                        }
+                    }
+                }
+            }
         }
         Ok(hint)
     }
@@ -1166,6 +1820,262 @@ pub fn discover_javascript_readme_predicate_git(
     )
 }
 
+/// A code-index hit is a discovery hint, not a trusted source or an approval.
+/// Re-resolve HEAD, verify the bounded regular tree and license, and inspect
+/// the actual pinned export. Never download or execute a package.
+pub fn discover_capability_source_git(
+    symbol: &str,
+    language: &str,
+    excluded: &[String],
+    counts: &mut DiscoveryRejections,
+) -> Result<ProcessGitDiscovery, VerifiedRustError> {
+    if !api_identifier(symbol) || !matches!(language, "Python" | "JavaScript") {
+        return Err(VerifiedRustError::Unsafe(
+            "invalid capability symbol search".into(),
+        ));
+    }
+    let q = format!("q={symbol} in:file language:{language}");
+    let raw = gh(&[
+        "api",
+        "--hostname",
+        "github.com",
+        "--method",
+        "GET",
+        "search/code",
+        "-f",
+        &q,
+        "-f",
+        "per_page=12",
+        "--jq",
+        "{incomplete_results,items:(.items|map({path,sha,repository:.repository.html_url}))}",
+    ])?;
+    let page: serde_json::Value = serde_json::from_str(&raw)?;
+    let hits = page["items"]
+        .as_array()
+        .ok_or_else(|| VerifiedRustError::Unsafe("invalid source search page".into()))?;
+    let mut report = ProcessGitDiscovery {
+        query: symbol.into(),
+        language: language.into(),
+        candidates: vec![],
+        examined: 0,
+        inspection_failures: 0,
+        search_incomplete: page["incomplete_results"].as_bool().unwrap_or(true),
+    };
+    let mut seen = BTreeSet::new();
+    let mut ranked = vec![];
+    let intent = entrypoint_intent();
+    for hit in hits.iter().take(12) {
+        if crate::external_discovery::PublicMetadataBudget::exhausted() {
+            report.search_incomplete = true;
+            break;
+        }
+        let (Some(url), Some(path), Some(blob)) = (
+            hit["repository"].as_str(),
+            hit["path"].as_str(),
+            hit["sha"].as_str(),
+        ) else {
+            continue;
+        };
+        if !valid_process_entry(language, path) || !valid_source_blob(blob) {
+            reject(counts, "source_index_invalid_path");
+            continue;
+        }
+        let Ok(repo) = GitHubRepository::parse(url) else {
+            continue;
+        };
+        if excluded.iter().any(|o| o.eq_ignore_ascii_case(&repo.owner)) {
+            continue;
+        }
+        if !seen.insert(repo.clone_url.to_ascii_lowercase()) {
+            continue;
+        }
+        if report.examined >= 4 {
+            report.search_incomplete = true;
+            break;
+        }
+        report.examined += 1;
+        let result =
+            (|| -> Result<Option<(ProcessGitCandidate, (u8, usize, usize))>, VerifiedRustError> {
+                let base = format!("repos/{}/{}", repo.owner, repo.name);
+                let info: serde_json::Value =
+                    serde_json::from_str(&gh(&["api", "--hostname", "github.com", &base])?)?;
+                if info["private"] != false
+                    || info["archived"] != false
+                    || info["language"] != language
+                    || info["size"].as_u64().is_none_or(|n| n > 32768)
+                    || info["html_url"]
+                        .as_str()
+                        .and_then(registry_repo)
+                        .is_none_or(|r| !r.clone_url.eq_ignore_ascii_case(&repo.clone_url))
+                {
+                    reject(counts, "source_index_repository_policy");
+                    return Ok(None);
+                }
+                let Some(license) = info["license"]["spdx_id"].as_str().filter(|s| {
+                    matches!(
+                        *s,
+                        "MIT" | "Apache-2.0" | "BSD-2-Clause" | "BSD-3-Clause" | "ISC"
+                    )
+                }) else {
+                    reject(counts, "license_not_allowed_or_missing");
+                    return Ok(None);
+                };
+                let pin = gh(&[
+                    "api",
+                    "--hostname",
+                    "github.com",
+                    &format!("{base}/commits/HEAD"),
+                    "--jq",
+                    ".sha",
+                ])?;
+                let pin = pin.trim();
+                if !valid_source_blob(pin) {
+                    return Ok(None);
+                }
+                let inventory: serde_json::Value = serde_json::from_str(&gh(&[
+                    "api",
+                    "--hostname",
+                    "github.com",
+                    &format!("{base}/git/trees/{pin}?recursive=1"),
+                    "--jq",
+                    "{truncated:.truncated,entries:(.tree[:257]|map([.path,.type,.mode,(.size//0),.sha]))}",
+                ])?)?;
+                let Some(entries) = inventory["entries"].as_array() else {
+                    return Ok(None);
+                };
+                if inventory["truncated"] != false || entries.len() > 256 {
+                    reject(counts, "source_index_tree_bound");
+                    return Ok(None);
+                }
+                let mut tree: Vec<TreeEntry> = vec![];
+                let mut exact = false;
+                let mut names = BTreeSet::new();
+                for entry in entries {
+                    let Some(name) = entry[0].as_str() else {
+                        return Ok(None);
+                    };
+                    let (Some(kind), Some(mode), Some(size)) =
+                        (entry[1].as_str(), entry[2].as_str(), entry[3].as_u64())
+                    else {
+                        return Ok(None);
+                    };
+                    if !names.insert(name.to_ascii_lowercase()) {
+                        return Ok(None);
+                    }
+                    if name == path
+                        && kind == "blob"
+                        && mode == "100644"
+                        && (1..=131072).contains(&size)
+                        && entry[4].as_str() == Some(blob)
+                    {
+                        exact = true;
+                    }
+                    tree.push((name.into(), kind.into(), mode.into(), size));
+                }
+                if !exact || !tree_root_license_present(false, &tree) {
+                    reject(counts, "source_index_stale_or_license_missing");
+                    return Ok(None);
+                }
+                if language == "Python" {
+                    // Apply the existing runtime path and initializer gates to
+                    // this exact indexed path, not an unrelated top-eight list.
+                    let filtered = tree
+                        .iter()
+                        .filter(|(name, _, _, _)| name == path || name.ends_with("/__init__.py"))
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    let (paths, rejections) =
+                        candidate_paths_with_rejections(false, &filtered, symbol, None);
+                    for (reason, n) in rejections {
+                        *counts.entry(reason).or_insert(0) += n;
+                    }
+                    if !paths.iter().any(|p| p == path) {
+                        return Ok(None);
+                    }
+                }
+                let c = ProcessGitCandidate {
+                    repository: repo.clone_url.clone(),
+                    commit: pin.into(),
+                    language: language.into(),
+                    entrypoint: path.into(),
+                    description: info["description"]
+                        .as_str()
+                        .unwrap_or("")
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(240)
+                        .collect(),
+                    declared_license: license.into(),
+                };
+                let h = c.inspect_protocol()?;
+                // An indexed reference/comment alone is not a callable hit.
+                if h.stdin_marker
+                    || h.stdout_marker
+                    || !h.library_export_marker
+                    || !h.unary_apis.iter().any(|a| {
+                        a.symbol.eq_ignore_ascii_case(symbol)
+                            || a.declared_name
+                                .as_deref()
+                                .is_some_and(|n| n.eq_ignore_ascii_case(symbol))
+                    })
+                {
+                    reject(counts, "source_index_export_not_observed");
+                    return Ok(None);
+                }
+                let rank = intent
+                    .as_ref()
+                    .map_or((1, 0, 0), |i| source_priority(i, &h));
+                Ok(Some((c, rank)))
+            })();
+        match result {
+            Ok(Some(row)) => ranked.push(row),
+            Ok(None) => {}
+            Err(_) => {
+                report.inspection_failures += 1;
+                reject(counts, "source_index_inspection_failed");
+            }
+        }
+        if ranked.len() >= 3 {
+            break;
+        }
+    }
+    report.candidates = bounded_ranked_candidates(ranked, 3);
+    Ok(report)
+}
+fn valid_source_blob(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod acquisition_source_tests {
+    use super::*;
+    #[test]
+    fn source_route_validates_before_transport() {
+        for symbol in ["--help", "repo:owner/name", "a b", "../x", ""] {
+            assert!(
+                discover_capability_source_git(
+                    symbol,
+                    "Python",
+                    &[],
+                    &mut DiscoveryRejections::new()
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            discover_capability_source_git(
+                "getResult",
+                "Rust",
+                &[],
+                &mut DiscoveryRejections::new()
+            )
+            .is_err()
+        );
+        assert!(!valid_source_blob("HEAD"));
+        assert!(valid_source_blob(&"a".repeat(40)));
+    }
+}
+
 fn discover_public_process_git_ordered(
     query: &str,
     language: &str,
@@ -1223,9 +2133,17 @@ fn discover_public_process_git_ordered(
     } else if readme_source {
         args.extend(["-f", "sort=stars", "-f", "order=desc"]);
     }
-    let raw = gh(&args)?;
+    let raw = if public_search_get(&args) {
+        staged_search(&args)?
+    } else {
+        gh(&args)?
+    };
     let page: ProcessPage = serde_json::from_str(&raw)?;
     let mut candidates = vec![];
+    let intent = entrypoint_intent();
+    let mut priorities = std::collections::BTreeMap::new();
+    let identity =
+        |c: &ProcessGitCandidate| (c.repository.clone(), c.commit.clone(), c.entrypoint.clone());
     let mut examined = 0;
     let mut failures = 0;
     let mut seen = BTreeSet::new();
@@ -1234,7 +2152,18 @@ fn discover_public_process_git_ordered(
         .into_iter()
         .take(if readme_source { 5 } else { 10 })
     {
-        if candidates.len() >= limit {
+        if crate::external_discovery::PublicMetadataBudget::exhausted() {
+            reject(counts, "entrypoint_metadata_budget");
+            break;
+        }
+        if candidates.len() >= limit
+            && (intent.is_none()
+                || candidates.iter().all(|c| {
+                    priorities
+                        .get(&identity(c))
+                        .is_some_and(|rank: &(u8, usize, usize)| rank.0 >= 3)
+                }))
+        {
             break;
         }
         examined += 1;
@@ -1352,7 +2281,13 @@ fn discover_public_process_git_ordered(
                 reject(counts, "no_candidate_path");
             }
             let mut found = Vec::new();
+            let intent = entrypoint_intent();
+            let mut ranked = Vec::new();
             for path in paths {
+                if crate::external_discovery::PublicMetadataBudget::exhausted() {
+                    reject(counts, "entrypoint_metadata_budget");
+                    break;
+                }
                 let candidate = ProcessGitCandidate {
                     repository: repo.clone_url.clone(),
                     commit: pin.into(),
@@ -1363,6 +2298,25 @@ fn discover_public_process_git_ordered(
                 };
                 // In Python, do not spend the result budget on a file with
                 // no callable/protocol marker. This is only advisory.
+                if let Some(intent) = &intent {
+                    match candidate.inspect_protocol() {
+                        Ok(h)
+                            if h.direct_json_process_hint
+                                || (h.library_export_marker
+                                    && !h.stdin_marker
+                                    && !h.stdout_marker) =>
+                        {
+                            let rank = source_priority(intent, &h);
+                            priorities.insert(identity(&candidate), rank);
+                            ranked.push((candidate, rank));
+                            if ranked.iter().filter(|(_, r)| r.0 >= 3).count() >= limit {
+                                break;
+                            }
+                        }
+                        _ => reject(counts, "protocol_not_eligible_or_unavailable"),
+                    }
+                    continue;
+                }
                 if (language != "Python" && !candidate.entrypoint.contains('/'))
                     || candidate.inspect_protocol().is_ok_and(|h| {
                         h.direct_json_process_hint
@@ -1377,12 +2331,27 @@ fn discover_public_process_git_ordered(
                     reject(counts, "protocol_not_eligible_or_unavailable");
                 }
             }
-            Ok(found)
+            if intent.is_some() {
+                Ok(bounded_ranked_candidates(ranked, limit))
+            } else {
+                Ok(found)
+            }
         })();
         match result {
             Ok(mut found) => {
                 candidates.append(&mut found);
-                candidates.truncate(limit);
+                if intent.is_some() {
+                    let ranked = candidates
+                        .drain(..)
+                        .map(|c| {
+                            let rank = priorities.get(&identity(&c)).copied().unwrap_or_default();
+                            (c, rank)
+                        })
+                        .collect();
+                    candidates = bounded_ranked_candidates(ranked, limit);
+                } else {
+                    candidates.truncate(limit);
+                }
             }
             Err(_) => {
                 failures += 1;
@@ -2324,7 +3293,13 @@ fn discover_pypi_process_git_for_repository(
             continue;
         }
         let paths = python_tree_paths(&base, &pin, query, Some(&module), false, counts)?;
+        let intent = entrypoint_intent();
+        let mut ranked = Vec::new();
         for entry in paths {
+            if crate::external_discovery::PublicMetadataBudget::exhausted() {
+                reject(counts, "entrypoint_metadata_budget");
+                break;
+            }
             let description = info["summary"]
                 .as_str()
                 .unwrap_or("")
@@ -2340,14 +3315,28 @@ fn discover_pypi_process_git_for_repository(
                 description: format!("PyPI {project}@{version} (release-tag hint): {description}"),
                 declared_license: license.clone(),
             };
-            if candidate
-                .inspect_protocol()
-                .is_ok_and(|h| h.direct_json_process_hint || h.library_export_marker)
-            {
-                out.push(candidate);
-            } else {
-                reject(counts, "protocol_not_eligible_or_unavailable");
+            match candidate.inspect_protocol() {
+                Ok(h) if h.direct_json_process_hint || h.library_export_marker => {
+                    if let Some(intent) = &intent {
+                        ranked.push((candidate, source_priority(intent, &h)));
+                    } else {
+                        out.push(candidate);
+                    }
+                }
+                _ => reject(counts, "protocol_not_eligible_or_unavailable"),
             }
+            if out.len() >= limit {
+                return Ok(out);
+            }
+            if ranked.iter().filter(|(_, r)| r.0 >= 3).count() >= limit {
+                break;
+            }
+        }
+        if intent.is_some() {
+            out.extend(bounded_ranked_candidates(
+                ranked,
+                limit.saturating_sub(out.len()),
+            ));
             if out.len() >= limit {
                 return Ok(out);
             }
@@ -2514,7 +3503,7 @@ fn api_identifier(s: &str) -> bool {
         && !matches!(s, "main" | "constructor" | "prototype" | "self" | "super")
 }
 fn python_unary_apis(path: &str, source: &str) -> Vec<PublicUnaryApi> {
-    python_unary_inventory(path, source, false)
+    python_unary_inventory(path, source, false, false)
 }
 
 /// Separate advisory inventory for explicitly annotated, synchronous, plain
@@ -2523,7 +3512,7 @@ pub fn inspect_python_text_list_source(path: &str, source: &str) -> Vec<PublicUn
     if source.len() > 128 * 1024 {
         return vec![];
     }
-    python_unary_inventory(path, source, true)
+    python_unary_inventory(path, source, true, false)
         .into_iter()
         .filter(|api| api.output == "text_list" && api.input == "text")
         .collect()
@@ -2533,6 +3522,7 @@ fn python_unary_inventory(
     path: &str,
     source: &str,
     include_text_lists: bool,
+    include_composites: bool,
 ) -> Vec<PublicUnaryApi> {
     let mut parser = tree_sitter::Parser::new();
     if parser
@@ -2554,6 +3544,15 @@ fn python_unary_inventory(
     for node in root.named_children(&mut cursor) {
         if node.kind() == "function_definition" {
             candidates.push((None, false, node));
+        } else if include_composites && node.kind() == "decorated_definition" {
+            // Review-only inventory: decorator semantics are not assumed safe.
+            // A wrapped callable is never added to the ordinary executable API inventory.
+            if let Some(definition) = node
+                .child_by_field_name("definition")
+                .filter(|n| n.kind() == "function_definition")
+            {
+                candidates.push((None, false, definition));
+            }
         } else if node.kind() == "class_definition" {
             let Some(class) = node.child_by_field_name("name").and_then(text) else {
                 continue;
@@ -2716,6 +3715,14 @@ fn python_unary_inventory(
                     )
                 {
                     "text_list"
+                } else if include_composites
+                    && class.is_none()
+                    && (annotation.starts_with("tuple[")
+                        || annotation.starts_with("Tuple[")
+                        || annotation.starts_with("dict[")
+                        || annotation.starts_with("Dict["))
+                {
+                    "composite_review"
                 } else {
                     scalar(annotation)?
                 }
@@ -2752,7 +3759,14 @@ fn python_unary_inventory(
                 input: input.into(),
                 output: output.into(),
                 implementation_terms: bounded_api_terms(text(body)?),
-                documentation: String::new(),
+                documentation: body
+                    .named_child(0)
+                    .filter(|n| n.kind() == "expression_statement")
+                    .and_then(|n| n.named_child(0))
+                    .filter(|n| n.kind() == "string")
+                    .and_then(text)
+                    .map(|v| v.chars().filter(|c| !c.is_control()).take(240).collect())
+                    .unwrap_or_default(),
             })
         })
         .take(129)
@@ -3451,4 +4465,603 @@ fn text_list_inventory_is_separate_and_narrow() {
         )
         .is_empty()
     );
+}
+
+#[cfg(test)]
+mod entrypoint_selection_regressions {
+    use super::*;
+    fn intent(purpose: &str, result: &str) -> EntrypointIntent {
+        EntrypointIntent {
+            purpose: purpose.into(),
+            input: "text".into(),
+            output: "text".into(),
+            result: result.into(),
+            preserve_parts: false,
+            offline: false,
+            default_port: false,
+            broad_mime: false,
+            negative_pins: BTreeSet::new(),
+        }
+    }
+    fn rank(i: &EntrypointIntent, language: &str, source: &str) -> (u8, usize, usize) {
+        let mut h = protocol_hint(language, source);
+        h.unary_apis = inspect_unary_source(
+            language,
+            if language == "Python" {
+                "api.py"
+            } else {
+                "index.js"
+            },
+            source,
+        );
+        h.static_behavior = composer_intelligence::inspect_static_behavior(
+            if language == "Python" {
+                composer_intelligence::SourceLanguage::Python
+            } else {
+                composer_intelligence::SourceLanguage::JavaScript
+            },
+            source,
+        );
+        source_priority(i, &h)
+    }
+    #[test]
+    fn whole_operation_beats_parts_configuration_range_and_unrelated_helpers() {
+        let i = intent("Normalize URL", "normalized_url");
+        let good = rank(
+            &i,
+            "Python",
+            "def normalize_url(value: str) -> str:\n    return value\n",
+        );
+        assert_eq!(good.0, 4);
+        for name in [
+            "normalize_fragment",
+            "normalize_host",
+            "normalize_path",
+            "parse_cache_config",
+            "parse_range",
+            "classify_url",
+            "analyze_script",
+        ] {
+            let src = format!("def {name}(value: str) -> str:\n    return value\n");
+            assert!(rank(&i, "Python", &src) < good, "{name}");
+        }
+    }
+    #[test]
+    fn hostname_predicate_and_relative_path_resolver_not_exact_matches() {
+        let i = intent("Extract hostname", "hostname");
+        let good = rank(
+            &i,
+            "JavaScript",
+            "export function getHostname(x) { return x; }",
+        );
+        assert!(good.0 >= 3);
+        assert_eq!(
+            rank(
+                &i,
+                "JavaScript",
+                "export function isAbsoluteUrl(x) { return true; }"
+            )
+            .0,
+            0
+        );
+        let i = intent("Extract pathname", "pathname");
+        assert!(
+            rank(
+                &i,
+                "JavaScript",
+                "export function getPathname(x) { return x; }"
+            ) > rank(
+                &i,
+                "JavaScript",
+                "export function resolvePathname(x) { return x; }"
+            )
+        );
+    }
+    #[test]
+    fn domain_result_beats_checker_and_base_class() {
+        let i = intent("Extract registrable domain", "registrable_domain");
+        let good = rank(
+            &i,
+            "Python",
+            "def get_registrable_domain(value: str) -> str:\n    return value\n",
+        );
+        for src in [
+            "class Base:\n    def __init__(self):\n        pass\n",
+            "def verify_checksum(value: str) -> bool:\n    return True\n",
+            "def compare_suffix(value: str, other: str) -> str:\n    return value\n",
+        ] {
+            assert!(rank(&i, "Python", src) < good);
+        }
+    }
+    #[test]
+    fn parsed_docstring_is_not_repository_text() {
+        let i = intent("Normalize URL", "normalized_url");
+        let api = inspect_unary_source(
+            "Python",
+            "api.py",
+            "def normalize_url(value: str) -> str:\n    \"Normalize a URL.\"\n    return value\n",
+        );
+        assert_eq!(api.len(), 1);
+        assert!(api[0].documentation.contains("Normalize a URL"));
+        assert_eq!(export_priority(&i, &api[0]).0, 4);
+    }
+    #[test]
+    fn ranking_preserves_unique_candidates_and_is_bounded() {
+        let c = |entry: &str| ProcessGitCandidate {
+            repository: "https://github.com/example/lib.git".into(),
+            commit: "a".repeat(40),
+            language: "Python".into(),
+            entrypoint: entry.into(),
+            description: "untrusted description".into(),
+            declared_license: "MIT".into(),
+        };
+        let rows = vec![
+            (c("part.py"), (1, 0, 0)),
+            (c("full.py"), (4, 1, 1)),
+            (c("full.py"), (3, 1, 0)),
+            (c("fallback.py"), (1, 0, 0)),
+        ];
+        let kept = bounded_ranked_candidates(rows, 3);
+        assert_eq!(
+            kept.iter()
+                .map(|c| c.entrypoint.as_str())
+                .collect::<Vec<_>>(),
+            vec!["full.py", "part.py", "fallback.py"]
+        );
+    }
+    #[test]
+    fn scope_restores_prior_intent() {
+        assert!(entrypoint_intent().is_none());
+        {
+            let _guard = scoped_entrypoint_intent("Normalize URL", "text", "text", "url");
+            assert_eq!(entrypoint_intent().unwrap().result, "url");
+        }
+        assert!(entrypoint_intent().is_none());
+    }
+}
+
+#[cfg(test)]
+mod contract_behavior_pinned_regressions {
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    // Explicitly invoked with retained review evidence. Never use this
+    // manifest or its expected rejection decisions as discovery inputs.
+    #[test]
+    #[ignore = "requires retained pinned static-review files; never executes them"]
+    fn rejects_or_demotes_previously_rejected_pinned_sources() {
+        let manifest = std::env::var("COMPOSER_STATIC_REVIEW_FIXTURES").expect("fixture manifest");
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
+        assert_eq!(rows.len(), 16);
+        let mut identities = BTreeSet::new();
+        for row in rows {
+            let field = |k: &str| row[k].as_str().unwrap();
+            assert!(identities.insert((
+                row["slot"].as_u64().unwrap(),
+                field("repo").to_owned(),
+                field("pin").to_owned(),
+                field("entrypoint").to_owned()
+            )));
+            let raw = std::fs::read(field("path")).unwrap();
+            assert_eq!(format!("{:x}", Sha256::digest(&raw)), field("sha256"));
+            let source = std::str::from_utf8(&raw).unwrap();
+            let _guard = scoped_entrypoint_contract(
+                field("purpose"),
+                "text",
+                "text",
+                field("result"),
+                field("requirement"),
+            );
+            let language = if field("language") == "Python" {
+                composer_intelligence::SourceLanguage::Python
+            } else {
+                composer_intelligence::SourceLanguage::JavaScript
+            };
+            let mut hint = protocol_hint(field("language"), source);
+            hint.unary_apis = inspect_unary_source(field("language"), field("entrypoint"), source);
+            hint.static_behavior = composer_intelligence::inspect_static_behavior(language, source);
+            if let Some(path) = row["data_path"].as_str() {
+                let bytes = std::fs::read(path).unwrap();
+                assert_eq!(
+                    format!("{:x}", Sha256::digest(&bytes)),
+                    field("data_sha256")
+                );
+                let profile =
+                    composer_intelligence::inspect_mime_data(std::str::from_utf8(&bytes).unwrap())
+                        .unwrap();
+                assert!(!profile.text_or_application);
+                hint.local_mime_data.push(profile);
+            }
+            let findings = current_contract_findings(&hint);
+            let rank = source_priority(&entrypoint_intent().unwrap(), &hint);
+            if field("entrypoint") == "normalizer/normalizer.py" {
+                assert!(findings.iter().any(|f| f == "ordering_transform"));
+            }
+            if row["data_path"].is_string() {
+                assert!(findings.iter().any(|f| f == "narrow_mime_table"));
+            }
+            println!(
+                "PINNED_STATIC {} {} {} rank={:?} findings={:?} parse={} functions={}",
+                row["slot"],
+                field("pin"),
+                field("entrypoint"),
+                rank,
+                findings,
+                hint.static_behavior.parsed,
+                hint.static_behavior.functions.len()
+            );
+            // A low tier is advisory, not a proof of incompatibility.
+            assert!(
+                rank.0 < 3,
+                "strong shortlist for rejected pin {} {}",
+                field("pin"),
+                field("entrypoint")
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod contract_scope_controls {
+    use super::*;
+    const REQUIREMENT: &str = "Offline application. Normalize absolute HTTP(S) URL, remove default port, preserving path and query. Extract hostname and pathname from normalized URL. Extract registrable domain using an offline suffix snapshot. Lookup MIME media type without accessing a file or network.";
+    fn positive(
+        purpose: &str,
+        result: &str,
+        language: &str,
+        source: &str,
+        data: Option<&str>,
+        normalization: bool,
+    ) {
+        let _guard = scoped_entrypoint_contract(purpose, "text", "text", result, REQUIREMENT);
+        let intent = entrypoint_intent().unwrap();
+        assert_eq!(intent.default_port, normalization);
+        assert_eq!(intent.preserve_parts, normalization);
+        assert!(intent.offline);
+        let lang = if language == "Python" {
+            composer_intelligence::SourceLanguage::Python
+        } else {
+            composer_intelligence::SourceLanguage::JavaScript
+        };
+        let mut hint = protocol_hint(language, source);
+        hint.unary_apis = inspect_unary_source(
+            language,
+            if language == "Python" {
+                "api.py"
+            } else {
+                "index.js"
+            },
+            source,
+        );
+        hint.static_behavior = composer_intelligence::inspect_static_behavior(lang, source);
+        assert!(hint.static_behavior.parsed);
+        if let Some(raw) = data {
+            hint.local_mime_data
+                .push(composer_intelligence::inspect_mime_data(raw).unwrap());
+        }
+        assert!(
+            current_contract_findings(&hint).is_empty(),
+            "{purpose}: {:?}",
+            current_contract_findings(&hint)
+        );
+        assert!(
+            source_priority(&intent, &hint).0 >= 3,
+            "{purpose}: {:?}",
+            source_priority(&intent, &hint)
+        );
+    }
+    // Static ranking controls, not executed implementations or acceptance cases.
+    #[test]
+    fn normalization_retains_relevant_callable() {
+        positive(
+            "Normalize absolute HTTP(S) URL",
+            "normalized_url",
+            "Python",
+            r#"from urllib.parse import urlsplit, urlunsplit
+def normalize_url(raw: str) -> str:
+    parts = urlsplit(raw)
+    scheme = parts.scheme.lower()
+    hostname = parts.hostname.lower()
+    port = parts.port
+    if (scheme, port) in (("http",80),("https",443)):
+        port = None
+    authority = hostname if port is None else f"{hostname}:{port}"
+    return urlunsplit((scheme,authority,parts.path,parts.query,parts.fragment))
+"#,
+            None,
+            true,
+        );
+    }
+    #[test]
+    fn hostname_from_normalized_url_not_normalization() {
+        positive(
+            "Extract hostname from normalized absolute URL",
+            "hostname",
+            "JavaScript",
+            "export function getHostname(x) { return new URL(x).hostname; }",
+            None,
+            false,
+        );
+    }
+    #[test]
+    fn pathname_from_normalized_url_not_normalization() {
+        positive(
+            "Extract pathname from normalized absolute URL without query or fragment",
+            "pathname",
+            "JavaScript",
+            "export function getPathname(x) { return new URL(x).pathname; }",
+            None,
+            false,
+        );
+    }
+    #[test]
+    fn offline_domain_callable_retained() {
+        positive(
+            "Extract registrable domain from hostname using an offline public suffix snapshot",
+            "registrable_domain",
+            "Python",
+            r#"from .snapshot import suffixes
+def get_registrable_domain(host: str) -> str:
+    labels = host.split(".")
+    for i in range(1, len(labels)):
+        if ".".join(labels[i:]) in suffixes:
+            return ".".join(labels[i-1:])
+    return ".".join(labels[-2:])
+"#,
+            None,
+            false,
+        );
+    }
+    #[test]
+    fn broad_mime_callable_retained() {
+        positive(
+            "Lookup MIME media type from pathname extension",
+            "media_type",
+            "JavaScript",
+            r#"const types = require("./types.json");
+export function getMediaType(pathname) { const ext = pathname.split(".").pop().toLowerCase(); return Object.keys(types).find(type => types[type].includes(ext)) || "application/octet-stream"; }"#,
+            Some(r#"{"text/html":["html"],"application/json":["json"],"image/png":["png"]}"#),
+            false,
+        );
+    }
+    #[test]
+    fn scope_restores_and_does_not_require_port_for_extractors() {
+        let _outer = scoped_entrypoint_contract(
+            "Normalize URL",
+            "text",
+            "text",
+            "normalized_url",
+            REQUIREMENT,
+        );
+        assert!(entrypoint_intent().unwrap().default_port);
+        {
+            let _inner = scoped_entrypoint_contract(
+                "Extract hostname from normalized URL",
+                "text",
+                "text",
+                "hostname",
+                REQUIREMENT,
+            );
+            assert!(!entrypoint_intent().unwrap().default_port);
+            assert!(!entrypoint_intent().unwrap().preserve_parts);
+        }
+        assert!(entrypoint_intent().unwrap().default_port);
+    }
+}
+
+#[path = "staged_acquisition.rs"]
+mod staged_acquisition;
+pub use staged_acquisition::{StagedAcquisitionReport, discover_staged_process_git};
+
+#[cfg(test)]
+mod semantic_projection_tests {
+    use super::*;
+    fn review(purpose: &str, result: &str, lang: &str, source: &str) -> Vec<SemanticCompatibility> {
+        let _scope =
+            scoped_entrypoint_contract(purpose, "text", "text", result, "offline application");
+        let mut h = protocol_hint(lang, source);
+        h.unary_apis = inspect_unary_source(
+            lang,
+            if lang == "Python" {
+                "api.py"
+            } else {
+                "index.js"
+            },
+            source,
+        );
+        if lang == "Python" {
+            h.projection_apis = python_unary_inventory("api.py", source, false, true)
+                .into_iter()
+                .filter(|a| a.output == "composite_review")
+                .collect();
+        }
+        h.static_behavior = composer_intelligence::inspect_static_behavior(
+            if lang == "Python" {
+                composer_intelligence::SourceLanguage::Python
+            } else {
+                composer_intelligence::SourceLanguage::JavaScript
+            },
+            source,
+        );
+        current_semantic_compatibility(&h)
+    }
+    #[test]
+    fn object_projection_has_source_line_evidence() {
+        let r = review(
+            "Extract hostname from URL",
+            "hostname",
+            "JavaScript",
+            "export function getHostname(url) { return {host: new URL(url).hostname, other: url}; }",
+        );
+        assert!(
+            r.iter()
+                .any(|x| x.projection.as_deref() == Some("field:host")
+                    && x.requires_review
+                    && !x.return_lines.is_empty()),
+            "{r:?}"
+        );
+    }
+    #[test]
+    fn tuple_projection_is_advisory_and_label_bound() {
+        let r = review(
+            "Extract registrable domain from hostname",
+            "registrable_domain",
+            "Python",
+            r#"def get_registrable_domain(host: str) -> tuple[str, str]:
+    "Return (label, registrable_domain) from a hostname."
+    return "label", host
+"#,
+        );
+        assert!(
+            r.iter()
+                .any(|x| x.projection.as_deref() == Some("index:1") && x.requires_review),
+            "{r:?}"
+        );
+        let r = review(
+            "Extract registrable domain from hostname",
+            "registrable_domain",
+            "Python",
+            "def get_registrable_domain(host: str) -> tuple[str, str]:\n    return 'label', host\n",
+        );
+        assert!(r.iter().all(|x| x.projection.is_none()));
+    }
+    #[test]
+    fn incompatible_inputs_and_missing_fields_are_not_projected() {
+        let r = review(
+            "Extract registrable domain from hostname",
+            "registrable_domain",
+            "Python",
+            "def get_registrable_domain(url: str) -> str:\n    return url\n",
+        );
+        assert!(r.iter().any(|x| x.status == "input_conflict"), "{r:?}");
+        let r = review(
+            "Extract hostname from URL",
+            "hostname",
+            "JavaScript",
+            "export function getHostname(url) { if (url) return {host: url}; return {other: url}; }",
+        );
+        assert!(r.iter().all(|x| x.projection.is_none()));
+    }
+}
+
+#[cfg(test)]
+mod acquisition11_projection_tests {
+    use super::*;
+    #[test]
+    fn decorated_nullable_tuple_is_review_only() {
+        let source = r#"from functools import lru_cache
+@lru_cache(maxsize=32)
+def extract_domain(host: str | None) -> tuple[str | None, str | None]:
+    "Return (label, registrable_domain) from a host."
+    if not host:
+        return None, None
+    return "label", host
+"#;
+        let _scope = scoped_entrypoint_contract(
+            "Extract registrable domain from hostname",
+            "text",
+            "text",
+            "registrable_domain",
+            "offline application",
+        );
+        let mut h = protocol_hint("Python", source);
+        h.unary_apis = inspect_unary_source("Python", "api.py", source);
+        assert!(h.unary_apis.is_empty());
+        h.projection_apis = python_unary_inventory("api.py", source, false, true)
+            .into_iter()
+            .filter(|a| a.output == "composite_review")
+            .collect();
+        h.static_behavior = composer_intelligence::inspect_static_behavior(
+            composer_intelligence::SourceLanguage::Python,
+            source,
+        );
+        let rows = current_semantic_compatibility(&h);
+        assert!(
+            rows.iter()
+                .any(|r| r.projection.as_deref() == Some("index:1")
+                    && r.nullable_projection
+                    && r.requires_review),
+            "{rows:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod acquisition12_negative_tests {
+    use super::*;
+    #[test]
+    fn exact_contract_and_pin_only() {
+        let scope = negative_scope("Extract value", "text", "text", "label", "offline");
+        let raw=serde_json::json!([{"scope":scope,"verdict":"reject","repository":"https://github.com/example/sample.git","commit":"a".repeat(40),"entrypoint":"index.js","language":"JavaScript","source_sha256":"b".repeat(64)},{"scope":scope,"verdict":"hold","repository":"https://github.com/example/held.git","commit":"a".repeat(40),"entrypoint":"index.js","language":"JavaScript","source_sha256":"b".repeat(64)}]).to_string();
+        assert_eq!(negative_pins(&raw, &scope).len(), 1);
+        assert!(
+            negative_pins(
+                &raw,
+                &negative_scope("Extract value", "text", "text", "label", "online")
+            )
+            .is_empty()
+        );
+        let _guard = scoped_entrypoint_intent("Extract value", "text", "text", "label");
+        ENTRYPOINT_INTENT
+            .with(|c| c.borrow_mut().as_mut().unwrap().negative_pins = negative_pins(&raw, &scope));
+        let mut candidate = ProcessGitCandidate {
+            repository: "https://github.com/example/sample.git".into(),
+            commit: "a".repeat(40),
+            entrypoint: "index.js".into(),
+            language: "JavaScript".into(),
+            declared_license: "MIT".into(),
+            description: String::new(),
+        };
+        assert!(retained_negative(&candidate));
+        candidate.commit = "c".repeat(40);
+        assert!(!retained_negative(&candidate));
+    }
+}
+
+#[cfg(test)]
+mod acquisition14_semantic_tests {
+    use super::*;
+    #[test]
+    fn compound_callable_names_share_subject() {
+        assert_eq!(
+            semantic_subject_terms("getHostName"),
+            semantic_subject_terms("getHostname")
+        );
+        assert_eq!(
+            semantic_subject_terms("mime_type"),
+            semantic_subject_terms("mediaType")
+        );
+        assert_ne!(
+            semantic_subject_terms("host"),
+            semantic_subject_terms("hostname")
+        );
+    }
+    #[test]
+    fn offline_url_contract_requires_review_for_dns_or_delimiter_parsing() {
+        let _scope = scoped_entrypoint_contract(
+            "Extract hostname from URL",
+            "text",
+            "text",
+            "hostname",
+            "offline application",
+        );
+        let intent = entrypoint_intent().unwrap();
+        for (source, flag) in [
+            (
+                "const d=require('node:dns'); module.exports=x=>d.promises.lookup(x)",
+                "network_capability_import",
+            ),
+            (
+                "module.exports=url=>url.split('/')[2].split(':')[0]",
+                "authority_delimiter_review",
+            ),
+        ] {
+            let b = composer_intelligence::inspect_static_behavior(
+                composer_intelligence::SourceLanguage::JavaScript,
+                source,
+            );
+            assert!(behavior_conflicts(&intent, &b, &[]).contains(&flag.to_owned()));
+        }
+    }
 }

@@ -1052,3 +1052,237 @@ mod explicit_method_tests {
         }
     }
 }
+
+/// Advisory acquisition plan grounded in field identities, never a source
+/// catalog, known candidate or acceptance output.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct AcquisitionPlan {
+    pub source_symbol: String,
+    pub registry_queries: Vec<String>,
+}
+pub(crate) fn acquisition_plan(
+    purpose: &str,
+    input: &str,
+    output: &str,
+    language: &str,
+) -> Option<AcquisitionPlan> {
+    if !matches!(language, "Python" | "JavaScript") {
+        return None;
+    }
+    let tokens = |s: &str| {
+        s.split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| (3..=24).contains(&w.len()))
+            .map(str::to_ascii_lowercase)
+            .filter(|w| {
+                !matches!(
+                    w.as_str(),
+                    "raw"
+                        | "normalized"
+                        | "input"
+                        | "output"
+                        | "value"
+                        | "result"
+                        | "text"
+                        | "string"
+                        | "integer"
+                        | "boolean"
+                        | "data"
+                )
+            })
+            .take(4)
+            .collect::<Vec<_>>()
+    };
+    let subject = tokens(output);
+    if subject.is_empty() {
+        return None;
+    }
+    let verb = purpose
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .find(|w| !w.is_empty())?
+        .to_ascii_lowercase();
+    let action = match verb.as_str() {
+        "extract" | "lookup" | "find" => "get",
+        "normalize" | "normalise" | "canonicalize" => "normalize",
+        "calculate" | "compute" => "compute",
+        "decode" | "encode" | "parse" | "format" | "convert" | "count" | "validate" | "check" => {
+            verb.as_str()
+        }
+        _ => return None,
+    };
+    // Generic result labels must never become fabricated callable names.
+    // A grounded description route owns these contracts instead.
+    if subject.len() == 1
+        && (subject[0] == action
+            || matches!(
+                subject[0].as_str(),
+                "count" | "number" | "length" | "size" | "status"
+            ))
+    {
+        return None;
+    }
+    let mut words = vec![action.to_owned()];
+    words.extend(subject.iter().cloned());
+    let source_symbol = if language == "Python" {
+        words.join("_")
+    } else {
+        let mut s = words[0].clone();
+        for word in words.iter().skip(1) {
+            let mut chars = word.chars();
+            s.extend(chars.next()?.to_uppercase());
+            s.extend(chars);
+        }
+        s
+    };
+    if source_symbol.len() > 64
+        || !source_symbol
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return None;
+    }
+    let mut context = tokens(input);
+    context.retain(|w| !subject.contains(w));
+    let mut queries = vec![];
+    let mut seen = BTreeSet::new();
+    let mut append = |parts: Vec<String>| {
+        let s = parts.join(" ");
+        if (3..=64).contains(&s.len()) && seen.insert(s.clone()) && queries.len() < 3 {
+            queries.push(s);
+        }
+    };
+    // A named method/format in the request may be a better registry noun
+    // than the abstract operation. Derive it from literal words only.
+    if let Some((_, method)) = purpose.to_ascii_lowercase().split_once(" using ") {
+        let method = method
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| {
+                (3..=24).contains(&w.len())
+                    && !matches!(*w, "the" | "with" | "offline" | "local" | "based")
+            })
+            .take(2)
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        if method.len() == 2 {
+            append(method);
+        }
+    }
+    if let Some(acronym) = purpose
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .find(|w| (3..=8).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_uppercase()))
+    {
+        let a = acronym.to_ascii_lowercase();
+        if !subject.contains(&a) && action != "normalize" {
+            append(vec![a, subject.last()?.clone()]);
+        }
+    }
+    // Input/result pair is more discriminating than a generic verb.
+    if !context.is_empty() {
+        let mut pair = context;
+        pair.extend(subject.iter().cloned());
+        append(pair);
+    }
+    if action == "normalize" {
+        let mut noun = subject.clone();
+        noun.push("normalization".into());
+        append(noun);
+    }
+    // Prefer operation-bearing queries over bare result nouns.
+    append(words);
+    append(subject.clone());
+    Some(AcquisitionPlan {
+        source_symbol,
+        registry_queries: queries,
+    })
+}
+
+#[cfg(test)]
+mod acquisition_plan_tests {
+    use super::*;
+    #[test]
+    fn fields_distinguish_operations_and_do_not_inherit_input_adjectives() {
+        let p = acquisition_plan(
+            "Extract hostname from normalized URL",
+            "normalized_url",
+            "hostname",
+            "JavaScript",
+        )
+        .unwrap();
+        assert_eq!(p.source_symbol, "getHostname");
+        assert_eq!(p.registry_queries[0], "url hostname");
+        let p = acquisition_plan(
+            "Normalize absolute URL",
+            "raw_url",
+            "normalized_url",
+            "Python",
+        )
+        .unwrap();
+        assert_eq!(p.source_symbol, "normalize_url");
+        assert_eq!(p.registry_queries[0], "url normalization");
+        let p = acquisition_plan(
+            "Extract pathname from normalized URL",
+            "normalized_url",
+            "pathname",
+            "JavaScript",
+        )
+        .unwrap();
+        assert_eq!(p.source_symbol, "getPathname");
+    }
+    #[test]
+    fn unfamiliar_contract_and_safe_bounded_fallback() {
+        let p = acquisition_plan(
+            "Compute edit distance",
+            "source_label",
+            "edit_distance",
+            "Python",
+        )
+        .unwrap();
+        assert_eq!(p.source_symbol, "compute_edit_distance");
+        assert!(p.registry_queries.len() <= 3);
+        assert!(acquisition_plan("Perform operation", "input", "result", "Python").is_none());
+        assert!(acquisition_plan("Extract name", "raw", "name", "Rust").is_none());
+        let p = acquisition_plan(
+            "Extract word",
+            "raw_text",
+            "name repo:private --flag",
+            "JavaScript",
+        )
+        .unwrap();
+        assert!(
+            p.source_symbol
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        );
+        assert!(
+            p.registry_queries
+                .iter()
+                .all(|q| q.bytes().all(|b| b.is_ascii_alphanumeric() || b == b' '))
+        );
+    }
+}
+
+#[cfg(test)]
+mod acquisition11_query_tests {
+    use super::*;
+    #[test]
+    fn generic_outputs_preserve_description_grounding() {
+        for (purpose, output, expected) in [
+            (
+                "Count whitespace separated words in text",
+                "count",
+                "count words string",
+            ),
+            (
+                "Count newline separated lines in text",
+                "count",
+                "count lines string",
+            ),
+            ("Remove accents in text", "result", "remove accents string"),
+        ] {
+            assert!(acquisition_plan(purpose, "value", output, "JavaScript").is_none());
+            assert_eq!(
+                description_recovery_query(purpose, "value", output).as_deref(),
+                Some(expected)
+            );
+        }
+    }
+}

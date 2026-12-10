@@ -867,18 +867,63 @@ fn discover(
         let mut registry_budget = RegistryRecoveryBudget::default();
         let mut registry_recovered_candidates = 0usize;
         let mut callable_evidence = std::collections::BTreeMap::new();
+        let mut behavior_findings = std::collections::BTreeMap::new();
+        let mut semantic_evidence = std::collections::BTreeMap::new();
         let mut multi_argument_evidence = std::collections::BTreeMap::new();
         let advisory_unary = r.approved_sources.is_empty()
             && slot.interface.input.len() == 1
             && slot.interface.output.len() == 1;
 
+        let kind = |k| match k {
+            composer_integration::ApiScalar::Text => "text",
+            composer_integration::ApiScalar::Integer => "integer",
+            composer_integration::ApiScalar::Boolean => "boolean",
+        };
+        let _entrypoint_intent = (advisory && advisory_unary).then(|| {
+            composer_integration::scoped_entrypoint_contract(
+                purpose,
+                kind(slot.interface.input[0].kind),
+                kind(slot.interface.output[0].kind),
+                &slot.interface.output[0].name,
+                &r.requirement,
+            )
+        });
         let mut query_count = 0usize;
         let mut attempted_queries = Vec::new();
         let mut seen = BTreeSet::new();
-        let inferred =
+        // A structured unary contract supports cheap, reproducible retrieval.
+        // Preserve model inference for underspecified and construction requests.
+        let grounded_description = if advisory_unary {
+            discovery_query_recovery::description_recovery_query(
+                &slot.interface.description,
+                &slot.interface.input[0].name,
+                &slot.interface.output[0].name,
+            )
+        } else {
+            None
+        };
+        let acquisition = if advisory && advisory_unary {
+            slot.required_language.as_deref().and_then(|lang| {
+                discovery_query_recovery::acquisition_plan(
+                    purpose,
+                    &slot.interface.input[0].name,
+                    &slot.interface.output[0].name,
+                    lang,
+                )
+            })
+        } else {
+            None
+        };
+        let inferred = if let Some(plan) = &acquisition {
+            Ok(plan.registry_queries.clone())
+        } else if advisory && grounded_description.is_some() {
+            // No generic name inference should consume the grounded route.
+            Ok(vec![])
+        } else {
             crate::construction_timing::discovery_span("infer_slot_queries", i, 0, || {
                 infer_slot_queries(provider, slot, purpose)
-            });
+            })
+        };
         let mut queries = match inferred {
             Ok(queries) => queries,
             Err(error) if !advisory => {
@@ -910,6 +955,48 @@ fn discover(
         });
         let budget_exhausted =
             || advisory && composer_integration::PublicMetadataBudget::exhausted();
+        let source_index_candidates = 0usize;
+        let mut source_index_attempts = 0usize;
+        let source_index_exhausted = false;
+        let mut staged_diagnostics = serde_json::Value::Null;
+        if let Some(plan) = &acquisition {
+            let language = slot
+                .required_language
+                .as_deref()
+                .expect("structured plan has language");
+            match composer_integration::discover_staged_process_git(
+                &plan.source_symbol,
+                &plan.registry_queries,
+                language,
+                &r.excluded_owners,
+                &mut github_counts,
+            ) {
+                Ok(report) => {
+                    incomplete_search |= report.incomplete;
+                    source_index_attempts = report.source_queries;
+                    errors += report.collection_failures + report.inspection_failures;
+                    staged_diagnostics = json!({"references":report.references,"distinct_repositories":report.distinct_repositories,
+                        "registry_references":report.registry_references,"source_references":report.source_references,"source_queries":report.source_queries,"registry_queries":report.registry_queries,"repository_queries":report.repository_queries,
+                        "inspected_repositories":report.inspected_repositories,"inspection_failures":report.inspection_failures,"inspection_waves":report.inspection_waves,"peak_workers":report.peak_workers,"exact_callable_candidates":report.exact_callable_candidates,"release_pinned_candidates":report.release_pinned_candidates,"uninspected_repositories":report.uninspected_repositories,"closure_observations":report.closure_observations,
+                        "collection_failures":report.collection_failures,"collection_routes":report.collection_routes,"collection_peak_workers":report.collection_peak_workers,"collection_elapsed_ms":report.collection_elapsed_ms,"candidates":report.candidates.len(),"incomplete":report.incomplete});
+                    for c in report.candidates {
+                        if inspect_protocol(cache, &c).is_ok()
+                            && seen.insert(candidate_identity(&c))
+                        {
+                            pool.push(c);
+                        } else {
+                            protocol_rejected += 1;
+                        }
+                    }
+                }
+                Err(_) => {
+                    errors += 1;
+                    incomplete_search = true;
+                }
+            }
+            attempted_queries.push(json!({"query":plan.source_symbol,"staged_acquisition":true,"description_search":false}));
+            query_count += 1;
+        }
         // Reserve one of the existing eight recovery attempts for a different
         // search ordering, rather than repeatedly probing broad exact names.
         let description_query = if matches!(
@@ -945,18 +1032,20 @@ fn discover(
         queries.truncate(
             8 - usize::from(description_query.is_some())
                 - usize::from(readme_predicate.is_some())
-                - usize::from(context_query.is_some()),
+                - usize::from(context_query.is_some())
+                - usize::from(acquisition.is_some()),
         );
         let accepts = |language: &str| {
             slot.required_language
                 .as_deref()
                 .is_none_or(|l| l == language)
         };
-        let attempts = queries
+        let attempts = description_query
             .into_iter()
-            .map(|query| (query, false))
-            .chain(description_query.into_iter().map(|query| (query, true)));
-        for (query, description_search) in attempts {
+            .map(|query| (query, true))
+            .chain(queries.into_iter().map(|query| (query, false)));
+        let mut attempts = attempts.peekable();
+        while let Some((query, description_search)) = attempts.next() {
             if budget_exhausted() {
                 break;
             }
@@ -1045,6 +1134,12 @@ fn discover(
                 } else {
                     "github_javascript_search"
                 };
+                let github_slice = if advisory && pool.is_empty() && attempts.peek().is_some() {
+                    composer_integration::PublicMetadataBudget::remaining()
+                        .map(|left| composer_integration::PublicMetadataBudget::start(left * 2 / 3))
+                } else {
+                    None
+                };
                 let report =
                     crate::construction_timing::discovery_span(stage, i, query_count, || {
                         if description_search && lang == "JavaScript" {
@@ -1070,6 +1165,10 @@ fn discover(
                             )
                         }
                     });
+                let github_slice_exhausted = github_slice.is_some()
+                    && composer_integration::PublicMetadataBudget::exhausted();
+                incomplete_search |= github_slice_exhausted;
+                drop(github_slice);
                 match report {
                     Ok(report) => {
                         incomplete_search |=
@@ -1092,6 +1191,14 @@ fn discover(
             pool.retain(|c| {
                 inspect_protocol(cache, c).is_ok_and(|h| {
                     if advisory_unary {
+                        behavior_findings.insert(
+                            candidate_identity(c),
+                            composer_integration::current_contract_findings(&h),
+                        );
+                        semantic_evidence.insert(
+                            candidate_identity(c),
+                            composer_integration::current_semantic_compatibility(&h),
+                        );
                         callable_evidence.insert(
                             candidate_identity(c),
                             callable_observations(&slot.interface, purpose, &h.unary_apis),
@@ -1168,6 +1275,10 @@ fn discover(
                             purpose,
                             (&c.repository, &c.entrypoint, &c.description),
                         ) > 0
+                            && (!advisory_unary
+                                || behavior_findings
+                                    .get(&candidate_identity(c))
+                                    .is_some_and(Vec::is_empty))
                             && (!advisory_unary
                                 || callable_evidence
                                     .get(&candidate_identity(c))
@@ -1269,6 +1380,14 @@ fn discover(
         pool.retain(|c| {
             inspect_protocol(cache, c).is_ok_and(|h| {
                 if advisory_unary {
+                    behavior_findings.insert(
+                        candidate_identity(c),
+                        composer_integration::current_contract_findings(&h),
+                    );
+                    semantic_evidence.insert(
+                        candidate_identity(c),
+                        composer_integration::current_semantic_compatibility(&h),
+                    );
                     callable_evidence.insert(
                         candidate_identity(c),
                         callable_observations(&slot.interface, purpose, &h.unary_apis),
@@ -1324,6 +1443,14 @@ fn discover(
                 });
             }
         }
+        if advisory && advisory_unary {
+            // Stable demotion only: retain all alternatives and original pins.
+            pool.sort_by_key(|c| {
+                !behavior_findings
+                    .get(&candidate_identity(c))
+                    .is_some_and(Vec::is_empty)
+            });
+        }
         let relevance_evidence = pool
             .iter()
             .map(|c| {
@@ -1332,6 +1459,7 @@ fn discover(
                     "metadata_match_score":discovery_relevance::match_score(purpose,
                         (&c.repository, &c.entrypoint, &c.description)),
                     "callable_observations":callable_evidence.get(&candidate_identity(c)),
+                    "contract_static_findings":behavior_findings.get(&candidate_identity(c)),"semantic_compatibility":semantic_evidence.get(&candidate_identity(c)),
                     "multi_argument_observations":multi_argument_evidence.get(&candidate_identity(c)),
                     "declared_type_shortlist":advisory_unary && callable_evidence.get(&candidate_identity(c))
                         .is_some_and(|rows|callable_rank(rows)>=2),
@@ -1364,7 +1492,7 @@ fn discover(
         }
         gap_evidence.push(gap);
         diagnostics.push(
-            json!({"capability_gap":gap_diagnostic(gap),"slot":i,"metadata_budget_ms":metadata_ms,"metadata_elapsed_ms":metadata_start.elapsed().as_millis(),"metadata_budget_exhausted":exhausted,"inferred_purpose":purpose,"reviewed_description":slot.interface.description,"contract_search_context":contract_search_purpose(&slot.interface,purpose),"attempted_queries":attempted_queries,"approved_candidates":approved_count,"queries_attempted":query_count,"search_failures":errors,"search_incomplete":incomplete_search,"registry_route_budget_exhaustions":registry_route_exhaustions,"registry_recovery_attempts":registry_recovery_attempts,"registry_recovered_candidates":registry_recovered_candidates,
+            json!({"capability_gap":gap_diagnostic(gap),"slot":i,"metadata_budget_ms":metadata_ms,"metadata_elapsed_ms":metadata_start.elapsed().as_millis(),"metadata_budget_exhausted":exhausted,"inferred_purpose":purpose,"reviewed_description":slot.interface.description,"contract_search_context":contract_search_purpose(&slot.interface,purpose),"attempted_queries":attempted_queries,"approved_candidates":approved_count,"queries_attempted":query_count,"search_failures":errors,"search_incomplete":incomplete_search,"registry_route_budget_exhaustions":registry_route_exhaustions,"registry_recovery_attempts":registry_recovery_attempts,"registry_recovered_candidates":registry_recovered_candidates,"source_index_attempts":source_index_attempts,"source_index_candidates":source_index_candidates,"source_index_exhausted":source_index_exhausted,"structured_acquisition":acquisition.is_some(),"staged_acquisition":staged_diagnostics,
             "pypi_rejections":pypi_counts,"github_rejections":github_counts,"npm_rejections":npm_counts,"npm_release_tag_review_hints":tag_hints,"semantic_rejections":0,"ranking_method":if advisory_unary {"ast_unary_type_tiers_then_name_or_metadata_evidence"} else if r.approved_sources.is_empty() {"advisory_multi_argument_declaration_then_metadata_overlap"} else {"bounded_metadata_term_overlap"},"ranking_evidence":relevance_evidence,
             "graph_protocol_rejections":protocol_rejected,"protocol_inspection_cache_hits":cache.hits()-initial_hits,"eligible_candidates":pool.len(),"distinct_repositories":pool.iter().filter_map(|c| normalize_repo(&c.repository).ok()).collect::<BTreeSet<_>>().len()}),
         );
