@@ -1,6 +1,7 @@
 //! Bounded repair of unified construction proposals. No acceptance values or
 //! verifier output enter the repair prompts. Every attempt is built afresh.
 use crate::CompositionModel;
+use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -9,6 +10,76 @@ use std::{
     fs,
     path::Path,
 };
+
+/// Typed classification of a construction failure eligible for bounded
+/// repair. Serialized values preserve the legacy `failure_class` strings
+/// recorded in proof history, so existing evidence stays readable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RepairFailureClass {
+    StageSelectionRejected,
+    StageContractRejected,
+    InterfaceRejected,
+    IntegrationContractRejected,
+    ProposalRejected,
+}
+
+impl RepairFailureClass {
+    pub(crate) fn as_str(&self) -> &'static str {
+        match self {
+            Self::StageSelectionRejected => "stage_selection_rejected",
+            Self::StageContractRejected => "stage_contract_rejected",
+            Self::InterfaceRejected => "interface_rejected",
+            Self::IntegrationContractRejected => "integration_contract_rejected",
+            Self::ProposalRejected => "proposal_rejected",
+        }
+    }
+
+    /// Anything outside this enum (integrity, license, bounds, unknown)
+    /// returns `None` from `from_error` and is never repaired.
+    pub(crate) fn from_error(error: &str) -> Option<Self> {
+        use RepairFailureClass as Class;
+        // Non-repairable signals take precedence over repairable phrases.
+        if error.contains("source changed")
+            || error.contains("license")
+            || error.contains("reparse")
+            || error.contains("invalid independent")
+            || error.contains("exceeds bound")
+            || error.contains("destination")
+        {
+            return None;
+        }
+        if error.contains("independent end-to-end HTTP acceptance mismatch") {
+            Some(Class::IntegrationContractRejected)
+        } else if error.contains("independent scalar application acceptance failed")
+            || error.contains("independent relational runtime acceptance failed")
+        {
+            Some(Class::StageContractRejected)
+        } else if error.contains("no compatible POST endpoint")
+            || error.contains("no complete type-and-unit-compatible mapping")
+            || error.contains("model declined semantic mapping")
+            || error.contains("model declined HTTP route selection")
+            || error.contains("inferred mapping omits")
+            || error.contains("automatic mapping does not cover")
+        {
+            Some(Class::InterfaceRejected)
+        } else if error.contains("model found no suitable reviewed stage")
+            || error.contains("no eligible reviewed stage")
+        {
+            Some(Class::StageSelectionRejected)
+        } else if error.contains("model proposal rejected after three attempts") {
+            Some(Class::ProposalRejected)
+        } else if error.contains("HTTP integration runtime failed")
+            && (error.contains("HTTP object shape mismatch")
+                || error.contains("HTTP scalar type mismatch")
+                || error.contains("HTTP status rejected"))
+        {
+            Some(Class::IntegrationContractRejected)
+        } else {
+            None
+        }
+    }
+}
 
 #[derive(Clone)]
 struct Decision {
@@ -24,7 +95,7 @@ struct State {
     previous: BTreeMap<String, Decision>,
     blocked: BTreeMap<String, BTreeSet<String>>,
     focus: String,
-    reason: &'static str,
+    reason: Option<RepairFailureClass>,
     attempt: usize,
 }
 pub(crate) struct RepairModel<'a> {
@@ -46,45 +117,8 @@ impl<'a> RepairModel<'a> {
             )
         )
     }
-    fn classify(error: &str) -> Option<&'static str> {
-        if error.contains("source changed")
-            || error.contains("license")
-            || error.contains("reparse")
-            || error.contains("invalid independent")
-            || error.contains("exceeds bound")
-            || error.contains("destination")
-        {
-            return None;
-        }
-        if error.contains("independent end-to-end HTTP acceptance mismatch") {
-            Some("integration_contract_rejected")
-        } else if error.contains("independent scalar application acceptance failed")
-            || error.contains("independent relational runtime acceptance failed")
-        {
-            Some("stage_contract_rejected")
-        } else if error.contains("no compatible POST endpoint")
-            || error.contains("no complete type-and-unit-compatible mapping")
-            || error.contains("model declined semantic mapping")
-            || error.contains("model declined HTTP route selection")
-            || error.contains("inferred mapping omits")
-            || error.contains("automatic mapping does not cover")
-        {
-            Some("interface_rejected")
-        } else if error.contains("model found no suitable reviewed stage")
-            || error.contains("no eligible reviewed stage")
-        {
-            Some("stage_selection_rejected")
-        } else if error.contains("model proposal rejected after three attempts") {
-            Some("proposal_rejected")
-        } else if error.contains("HTTP integration runtime failed")
-            && (error.contains("HTTP object shape mismatch")
-                || error.contains("HTTP scalar type mismatch")
-                || error.contains("HTTP status rejected"))
-        {
-            Some("integration_contract_rejected")
-        } else {
-            None
-        }
+    fn classify(error: &str) -> Option<RepairFailureClass> {
+        RepairFailureClass::from_error(error)
     }
     fn prepare_repair(&self, error: &str) -> Option<Value> {
         let reason = Self::classify(error)?;
@@ -99,7 +133,7 @@ impl<'a> RepairModel<'a> {
                 && d.proposal["candidate_id"].is_string()
                 && s.blocked.get(&d.key).map_or(0, BTreeSet::len) + 1 < d.alternatives
         };
-        let pick = if reason == "integration_contract_rejected" {
+        let pick = if reason == RepairFailureClass::IntegrationContractRejected {
             ["mapping:", "route:", "selection:"]
                 .iter()
                 .find_map(|prefix| {
@@ -109,7 +143,7 @@ impl<'a> RepairModel<'a> {
                         .filter(|d| d.scope.starts_with(prefix))
                         .find(can_change)
                 })
-        } else if reason == "interface_rejected" {
+        } else if reason == RepairFailureClass::InterfaceRejected {
             trace
                 .iter()
                 .rev()
@@ -119,7 +153,7 @@ impl<'a> RepairModel<'a> {
                         || d.scope.starts_with("selection:")
                 })
                 .find(can_change)
-        } else if reason == "stage_selection_rejected" {
+        } else if reason == RepairFailureClass::StageSelectionRejected {
             trace
                 .iter()
                 .rev()
@@ -144,10 +178,10 @@ impl<'a> RepairModel<'a> {
         }
         s.previous = trace.into_iter().map(|d| (d.key.clone(), d)).collect();
         s.focus = focus.clone();
-        s.reason = reason;
+        s.reason = Some(reason);
         s.attempt += 1;
         Some(
-            json!({"failed_scope":scope,"failure_class":reason,"repair_scope":focus,
+            json!({"failed_scope":scope,"failure_class":reason.as_str(),"repair_scope":focus,
             "excluded_candidate":excluded,"attempt":s.attempt,"all_stages_rebuilt":true}),
         )
     }
@@ -163,7 +197,7 @@ impl CompositionModel for RepairModel<'_> {
             let mut request = input.clone();
             let alternatives = input["input"]["candidates"].as_array().map_or(0, Vec::len);
             if s.attempt > 0 && s.focus == s.scope {
-                let mut guidance = json!({"failure_class":s.reason,
+                let mut guidance = json!({"failure_class":s.reason.map_or("", |r| r.as_str()),
                     "instruction":"Revise the previous proposal against the original requirement. Do not change tests or permissions. Abstain if unsupported."});
                 if let Some(old) = s.previous.get(&key) {
                     guidance["previous_proposal"] = old.proposal.clone();
@@ -354,5 +388,51 @@ mod tests {
         ] {
             assert!(RepairModel::classify(error).is_none());
         }
+    }
+    #[test]
+    fn typed_failure_class_preserves_legacy_strings_and_precedence() {
+        use RepairFailureClass as Class;
+        let cases = [
+            (
+                "independent end-to-end HTTP acceptance mismatch",
+                Class::IntegrationContractRejected,
+            ),
+            (
+                "independent scalar application acceptance failed",
+                Class::StageContractRejected,
+            ),
+            (
+                "independent relational runtime acceptance failed",
+                Class::StageContractRejected,
+            ),
+            ("no compatible POST endpoint", Class::InterfaceRejected),
+            (
+                "no complete type-and-unit-compatible mapping",
+                Class::InterfaceRejected,
+            ),
+            ("model declined semantic mapping", Class::InterfaceRejected),
+            (
+                "model found no suitable reviewed stage",
+                Class::StageSelectionRejected,
+            ),
+            ("no eligible reviewed stage", Class::StageSelectionRejected),
+            (
+                "model proposal rejected after three attempts",
+                Class::ProposalRejected,
+            ),
+            (
+                "HTTP integration runtime failed: HTTP status rejected",
+                Class::IntegrationContractRejected,
+            ),
+        ];
+        for (error, expected) in cases {
+            let class = RepairFailureClass::from_error(error).unwrap();
+            assert_eq!(class, expected, "{error}");
+            assert_eq!(json!(class).as_str().unwrap(), class.as_str());
+        }
+        // Non-repairable signals win even alongside a repairable phrase;
+        // unknown failures stay unclassified.
+        assert!(RepairFailureClass::from_error("license: no compatible POST endpoint").is_none());
+        assert!(RepairFailureClass::from_error("something unexpected").is_none());
     }
 }
