@@ -121,6 +121,104 @@ pub(crate) fn callable_name_score(purpose: &str, name: &str) -> usize {
     ordinary
 }
 
+// Advisory operation/result alignment. No repository identity or expected
+// output value is consulted. Generic names and unknown types stay reviewable.
+pub(crate) fn semantic_callable_tier(
+    purpose: &str,
+    output: &str,
+    output_kind: &str,
+    name: &str,
+) -> u8 {
+    let lower = name.to_ascii_lowercase();
+    let predicate = ["is", "has", "can", "should", "check", "validate", "verify"]
+        .iter()
+        .any(|verb| {
+            lower == *verb
+                || lower.starts_with(&format!("{verb}_"))
+                || name.strip_prefix(*verb).is_some_and(|tail| {
+                    tail.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                })
+        });
+    if output_kind != "boolean" && predicate {
+        return 0;
+    }
+    let subject: BTreeSet<_> = terms(output)
+        .into_iter()
+        .filter(|t| !matches!(t.as_str(), "raw" | "normalized" | "result" | "value" | "input" | "output" | "text" | "string"))
+        .collect();
+    let names = terms(name);
+    if subject.is_empty() {
+        return 1;
+    }
+    let matches_subject = subject.is_subset(&names);
+    if !matches_subject {
+        return 1;
+    }
+    let verb = purpose.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    let aliases: &[&str] = match verb.as_str() {
+        "extract" => &["extract", "get", "parse", "read"],
+        "normalize" => &["normalize", "canonicalize"],
+        "lookup" => &["lookup", "get", "find", "resolve"],
+        "parse" => &["parse", "decode", "read"],
+        _ => &[],
+    };
+    if names.contains(&verb) || aliases.iter().any(|v| names.contains(*v)) {
+        3
+    } else {
+        2
+    }
+}
+
+// At most one distinct description-route recovery query. Keep the literal
+// technical words from the requirement, not broad field names alone.
+pub(crate) fn semantic_recovery_query(purpose: &str) -> Option<String> {
+    let mut words = Vec::new();
+    for raw in purpose.split(|c: char| !c.is_ascii_alphanumeric()) {
+        let word = raw.to_ascii_lowercase();
+        if !(3..=24).contains(&word.len())
+            || matches!(word.as_str(), "the" | "and" | "from" | "with" | "using" | "without" | "absolute" | "normalized")
+            || words.contains(&word)
+        {
+            continue;
+        }
+        words.push(word);
+        if words.len() == 4 { break; }
+    }
+    let query = words.join(" ");
+    (words.len() >= 2 && query.len() <= 64).then_some(query)
+}
+
+#[cfg(test)]
+mod semantic_recovery_tests {
+    use super::*;
+
+    #[test]
+    fn full_operation_beats_partial_helpers_and_unrelated_tools() {
+        let rank = |name| semantic_callable_tier("Normalize absolute HTTP(S) URL", "normalized_url", "text", name);
+        assert_eq!(rank("normalize_url"), 3);
+        for name in ["normalize_fragment", "normalize_host", "normalize_path", "classify_url", "analyze_url"] {
+            assert!(rank(name) < rank("normalize_url"));
+        }
+    }
+
+    #[test]
+    fn requested_output_beats_predicate_and_wrong_result() {
+        let rank = |name| semantic_callable_tier("Extract hostname", "hostname", "text", name);
+        assert_eq!(rank("getHostname"), 3);
+        assert_eq!(rank("isAbsoluteUrl"), 0);
+        assert!(rank("resolvePathname") < rank("getHostname"));
+        assert_eq!(semantic_callable_tier("Check URL", "valid", "boolean", "isAbsoluteUrl"), 1);
+    }
+
+    #[test]
+    fn recovery_keeps_technical_subject_and_stays_bounded() {
+        assert_eq!(semantic_recovery_query("Lookup MIME media type from pathname extension").as_deref(), Some("lookup mime media type"));
+        assert_eq!(semantic_recovery_query("Extract hostname from normalized absolute URL").as_deref(), Some("extract hostname url"));
+        assert_eq!(semantic_recovery_query("Normalize absolute HTTP(S) URL").as_deref(), Some("normalize http url"));
+        assert_eq!(semantic_recovery_query("x"), None);
+    }
+}
+
 pub(crate) fn ranked_indices(purpose: &str, candidates: &[(&str, &str, &str)]) -> Vec<usize> {
     let mut indices: Vec<_> = (0..candidates.len()).collect();
     indices.sort_by_key(|&i| (Reverse(match_score(purpose, candidates[i])), i));
