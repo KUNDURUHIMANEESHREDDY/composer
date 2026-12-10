@@ -772,9 +772,20 @@ fn semantic_priority(rows: &[Value]) -> u64 {
         .unwrap_or(0)
 }
 
+fn strong_semantic_evidence(rows: &[Value]) -> bool {
+    rows.iter().any(|row| {
+        row["type_evidence"] == "declared_compatible"
+            && row["semantic_callable_tier"].as_u64().unwrap_or(0) >= 3
+    })
+}
+
 fn additional_recovery_ms(primary_ms: u64, weak: bool) -> u64 {
-    if !weak { return 0; }
-    (primary_ms / 4).min(5_000).min(120_000_u64.saturating_sub(primary_ms))
+    if !weak {
+        return 0;
+    }
+    (primary_ms / 4)
+        .min(5_000)
+        .min(120_000_u64.saturating_sub(primary_ms))
 }
 
 // Recovered entries are appended only after their own successful static
@@ -1324,7 +1335,7 @@ fn discover(
         let mut alternate_exhausted = false;
         let weak = !pool.iter().any(|c| {
             callable_evidence.get(&candidate_identity(c))
-                .is_some_and(|rows| semantic_priority(rows) >= 3 && callable_rank(rows) >= 2)
+                .is_some_and(|rows| strong_semantic_evidence(rows))
         });
         let recovery_ms = additional_recovery_ms(
             metadata_ms,
@@ -1469,7 +1480,7 @@ fn discover(
         }
         gap_evidence.push(gap);
         diagnostics.push(
-            json!({"capability_gap":gap_diagnostic(gap),"slot":i,"metadata_budget_ms":metadata_ms,"metadata_elapsed_ms":metadata_start.elapsed().as_millis(),"metadata_budget_exhausted":exhausted,"primary_metadata_exhausted":primary_exhausted,"primary_candidates":primary_candidates,"additional_recovery_budget_ms":recovery_ms,"additional_recovery_attempts":alternate_attempts,"additional_recovery_candidates":alternate_added,"additional_recovery_exhausted":alternate_exhausted,"inferred_purpose":purpose,"reviewed_description":slot.interface.description,"contract_search_context":contract_search_purpose(&slot.interface,purpose),"attempted_queries":attempted_queries,"approved_candidates":approved_count,"queries_attempted":query_count,"search_failures":errors,"search_incomplete":incomplete_search,"registry_route_budget_exhaustions":registry_route_exhaustions,"registry_recovery_attempts":registry_recovery_attempts,"registry_recovered_candidates":registry_recovered_candidates,
+            json!({"capability_gap":gap_diagnostic(gap),"slot":i,"metadata_budget_ms":metadata_ms,"metadata_elapsed_ms":metadata_start.elapsed().as_millis(),"metadata_budget_exhausted":exhausted,"primary_metadata_exhausted":primary_exhausted,"primary_candidates":primary_candidates,"additional_recovery_budget_ms":if alternate_attempts > 0 { recovery_ms } else { 0 },"additional_recovery_attempts":alternate_attempts,"additional_recovery_candidates":alternate_added,"additional_recovery_exhausted":alternate_exhausted,"inferred_purpose":purpose,"reviewed_description":slot.interface.description,"contract_search_context":contract_search_purpose(&slot.interface,purpose),"attempted_queries":attempted_queries,"approved_candidates":approved_count,"queries_attempted":query_count,"search_failures":errors,"search_incomplete":incomplete_search,"registry_route_budget_exhaustions":registry_route_exhaustions,"registry_recovery_attempts":registry_recovery_attempts,"registry_recovered_candidates":registry_recovered_candidates,
             "pypi_rejections":pypi_counts,"github_rejections":github_counts,"npm_rejections":npm_counts,"npm_release_tag_review_hints":tag_hints,"semantic_rejections":0,"ranking_method":if advisory_unary {"ast_unary_semantic_subject_then_type_and_name_metadata"} else if r.approved_sources.is_empty() {"advisory_multi_argument_declaration_then_metadata_overlap"} else {"bounded_metadata_term_overlap"},"ranking_evidence":relevance_evidence,
             "graph_protocol_rejections":protocol_rejected,"protocol_inspection_cache_hits":cache.hits()-initial_hits,"eligible_candidates":pool.len(),"distinct_repositories":pool.iter().filter_map(|c| normalize_repo(&c.repository).ok()).collect::<BTreeSet<_>>().len()}),
         );
@@ -5003,6 +5014,18 @@ mod route_budget_tests {
             json!({"type_evidence":"unknown_type","semantic_callable_tier":1}),
         ];
         assert_eq!(semantic_priority(&rows), 1);
+    }
+
+    #[test]
+    fn strong_match_requires_same_callable_semantics_and_declared_types() {
+        let rows = vec![
+            json!({"type_evidence":"unknown_type","semantic_callable_tier":3}),
+            json!({"type_evidence":"declared_compatible","semantic_callable_tier":1}),
+        ];
+        assert!(!strong_semantic_evidence(&rows));
+        assert!(strong_semantic_evidence(&[
+            json!({"type_evidence":"declared_compatible","semantic_callable_tier":3}),
+        ]));
     }
 
     #[test]
