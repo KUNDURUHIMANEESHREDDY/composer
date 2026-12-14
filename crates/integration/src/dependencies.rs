@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     path::{Path, PathBuf},
 };
@@ -647,6 +647,177 @@ impl SpdxParser {
     }
 }
 
+/// One `[[package]]` entry of a resolved Cargo lockfile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CargoLockPackage {
+    pub name: String,
+    pub version: String,
+    pub source: Option<String>,
+    /// Raw dependency references exactly as written in the lockfile, e.g.
+    /// `serde`, `serde 1.0.0`, or `serde 1.0.0 (registry+https://…)`.
+    pub dependencies: Vec<String>,
+}
+
+impl CargoLockPackage {
+    fn id(&self) -> String {
+        format!("{} {}", self.name, self.version)
+    }
+}
+
+/// Closure analysis of an already-resolved `Cargo.lock`. This reports what
+/// the lockfile says; it never selects versions (Cargo's solver already ran)
+/// and never authorizes any package. Workspace roots are the source-less
+/// package entries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CargoLockClosureReport {
+    pub packages: Vec<CargoLockPackage>,
+    pub roots: Vec<String>,
+    pub direct_dependencies: Vec<String>,
+    pub transitive_dependencies: Vec<String>,
+    pub unreachable_packages: Vec<String>,
+    /// Names locked at more than one distinct version.
+    pub duplicate_names: BTreeMap<String, Vec<String>>,
+    /// `parent -> reference` entries with no matching locked package.
+    pub unresolved_references: Vec<String>,
+}
+
+const MAX_CARGO_LOCK_BYTES: usize = 1_048_576;
+const MAX_CARGO_LOCK_PACKAGES: usize = 10_000;
+
+/// Analyze bounded Cargo.lock text. Errors are plain strings: this is a
+/// reporting helper, matching `compile_json_adapter`'s contract.
+pub fn analyze_cargo_lock(text: &str) -> Result<CargoLockClosureReport, String> {
+    if text.len() > MAX_CARGO_LOCK_BYTES {
+        return Err("Cargo.lock exceeds size bound".into());
+    }
+    let lock: toml::Value = toml::from_str(text).map_err(|e| e.to_string())?;
+    let entries = lock
+        .get("package")
+        .and_then(toml::Value::as_array)
+        .ok_or("Cargo.lock has no packages")?;
+    if entries.is_empty() || entries.len() > MAX_CARGO_LOCK_PACKAGES {
+        return Err("Cargo.lock package count out of bounds".into());
+    }
+    let mut packages = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let name = entry
+            .get("name")
+            .and_then(toml::Value::as_str)
+            .ok_or("Cargo.lock package missing name")?
+            .to_owned();
+        let version = entry
+            .get("version")
+            .and_then(toml::Value::as_str)
+            .ok_or("Cargo.lock package missing version")?
+            .to_owned();
+        let source = entry
+            .get("source")
+            .and_then(toml::Value::as_str)
+            .map(str::to_owned);
+        let dependencies = entry
+            .get("dependencies")
+            .and_then(toml::Value::as_array)
+            .map(|ds| {
+                ds.iter()
+                    .filter_map(toml::Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        packages.push(CargoLockPackage {
+            name,
+            version,
+            source,
+            dependencies,
+        });
+    }
+    let by_name_version: BTreeMap<(&str, &str), usize> = packages
+        .iter()
+        .enumerate()
+        .map(|(i, p)| ((p.name.as_str(), p.version.as_str()), i))
+        .collect();
+    let mut by_name: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, p) in packages.iter().enumerate() {
+        by_name.entry(p.name.as_str()).or_default().push(i);
+    }
+    let resolve = |raw: &str| -> Option<usize> {
+        let mut parts = raw.split(' ');
+        let name = parts.next()?;
+        match parts.next() {
+            Some(version) => by_name_version.get(&(name, version)).copied(),
+            None => by_name
+                .get(name)
+                .and_then(|hits| hits.first().filter(|_| hits.len() == 1).copied()),
+        }
+    };
+    let roots: Vec<usize> = packages
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.source.is_none())
+        .map(|(i, _)| i)
+        .collect();
+    let mut reachable = BTreeSet::from_iter(roots.iter().copied());
+    let mut direct = BTreeSet::new();
+    let mut unresolved = BTreeSet::new();
+    let mut queue: VecDeque<usize> = roots.iter().copied().collect();
+    while let Some(i) = queue.pop_front() {
+        for raw in &packages[i].dependencies {
+            match resolve(raw) {
+                Some(j) => {
+                    if roots.contains(&i) {
+                        direct.insert(j);
+                    }
+                    if reachable.insert(j) {
+                        queue.push_back(j);
+                    }
+                }
+                None => {
+                    unresolved.insert(format!("{} -> {}", packages[i].id(), raw));
+                }
+            }
+        }
+    }
+    let ids = |set: &BTreeSet<usize>| -> Vec<String> {
+        let mut ids: Vec<String> = set.iter().map(|&i| packages[i].id()).collect();
+        ids.sort();
+        ids
+    };
+    let root_set: BTreeSet<usize> = roots.iter().copied().collect();
+    let transitive: BTreeSet<usize> = reachable
+        .iter()
+        .filter(|i| !root_set.contains(*i) && !direct.contains(*i))
+        .copied()
+        .collect();
+    let unreachable: BTreeSet<usize> = (0..packages.len())
+        .filter(|i| !reachable.contains(i))
+        .collect();
+    let mut versions_by_name: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for p in &packages {
+        versions_by_name
+            .entry(p.name.clone())
+            .or_default()
+            .insert(p.version.clone());
+    }
+    let duplicate_names: BTreeMap<String, Vec<String>> = versions_by_name
+        .into_iter()
+        .filter(|(_, versions)| versions.len() > 1)
+        .map(|(name, versions)| (name, versions.into_iter().collect()))
+        .collect();
+    Ok(CargoLockClosureReport {
+        roots: packages
+            .iter()
+            .filter(|p| p.source.is_none())
+            .map(CargoLockPackage::id)
+            .collect(),
+        direct_dependencies: ids(&direct),
+        transitive_dependencies: ids(&transitive),
+        unreachable_packages: ids(&unreachable),
+        duplicate_names,
+        unresolved_references: unresolved.into_iter().collect(),
+        packages,
+    })
+}
+
 fn is_package_manifest(name: &str) -> bool {
     matches!(
         name,
@@ -713,6 +884,60 @@ mod tests {
         assert!(is_package_manifest("requirements.txt"));
         assert!(is_package_manifest("go.mod"));
         assert!(!is_package_manifest("Cargo.lock"));
+    }
+
+    #[test]
+    fn cargo_lock_closure_separates_direct_transitive_and_unreachable() {
+        let lock = "\
+version = 4
+[[package]]
+name = \"root\"
+version = \"0.1.0\"
+dependencies = [\"direct 1.0.0\", \"missing 9.9.9\"]
+[[package]]
+name = \"direct\"
+version = \"1.0.0\"
+source = \"registry+https://github.com/rust-lang/crates.io-index\"
+dependencies = [\"transitive 2.0.0\", \"dup 1.0.0\"]
+[[package]]
+name = \"transitive\"
+version = \"2.0.0\"
+source = \"registry+https://github.com/rust-lang/crates.io-index\"
+[[package]]
+name = \"dup\"
+version = \"1.0.0\"
+source = \"registry+https://github.com/rust-lang/crates.io-index\"
+[[package]]
+name = \"dup\"
+version = \"2.0.0\"
+source = \"registry+https://github.com/rust-lang/crates.io-index\"
+[[package]]
+name = \"stray\"
+version = \"3.0.0\"
+source = \"registry+https://github.com/rust-lang/crates.io-index\"
+dependencies = [\"dup 2.0.0\"]
+";
+        let report = analyze_cargo_lock(lock).unwrap();
+        assert_eq!(report.roots, ["root 0.1.0"]);
+        assert_eq!(report.direct_dependencies, ["direct 1.0.0"]);
+        assert_eq!(
+            report.transitive_dependencies,
+            ["dup 1.0.0", "transitive 2.0.0"]
+        );
+        assert_eq!(report.unreachable_packages, ["dup 2.0.0", "stray 3.0.0"]);
+        assert_eq!(report.duplicate_names["dup"], ["1.0.0", "2.0.0"]);
+        assert_eq!(
+            report.unresolved_references,
+            ["root 0.1.0 -> missing 9.9.9"]
+        );
+        assert_eq!(report.packages.len(), 6);
+    }
+
+    #[test]
+    fn cargo_lock_closure_rejects_malformed_and_oversized_input() {
+        assert!(analyze_cargo_lock("not toml [[[").is_err());
+        assert!(analyze_cargo_lock("version = 4\n").is_err());
+        assert!(analyze_cargo_lock(&"x = 1 #".repeat(300_000)).is_err());
     }
 }
 
