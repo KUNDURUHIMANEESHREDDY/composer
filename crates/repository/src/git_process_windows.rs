@@ -65,10 +65,12 @@ unsafe extern "system" {
     fn WaitForSingleObject(handle: Handle, millis: u32) -> u32;
 }
 
-pub(super) struct Job(OwnedHandle);
+/// Owns a private Windows job for trusted metadata/transport subprocesses.
+/// Post-spawn attachment is not a security sandbox.
+pub struct Job(OwnedHandle);
 
 impl Job {
-    pub(super) fn new() -> io::Result<Self> {
+    pub fn new() -> io::Result<Self> {
         // SAFETY: null attributes create an unnamed, non-inheritable handle.
         let raw = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
         if raw.is_null() {
@@ -98,7 +100,7 @@ impl Job {
         Ok(job)
     }
 
-    pub(super) fn attach(&self, child: &Child) -> io::Result<()> {
+    pub fn attach(&self, child: &Child) -> io::Result<()> {
         // SAFETY: both handles remain valid for the duration of this call.
         if unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), child.as_raw_handle()) } == 0 {
             return Err(io::Error::last_os_error());
@@ -106,7 +108,7 @@ impl Job {
         Ok(())
     }
 
-    fn active(&self) -> io::Result<u32> {
+    pub fn active(&self) -> io::Result<u32> {
         let mut info = Accounting::default();
         // SAFETY: writable repr(C) accounting record and exact byte size.
         if unsafe {
@@ -124,7 +126,7 @@ impl Job {
         Ok(info.active_processes)
     }
 
-    pub(super) fn terminate_and_wait(&self, budget: Duration) -> io::Result<()> {
+    pub fn terminate_and_wait(&self, budget: Duration) -> io::Result<()> {
         if self.active()? == 0 {
             return Ok(());
         }
@@ -138,9 +140,7 @@ impl Job {
                 return Ok(());
             }
             if start.elapsed() >= budget {
-                return Err(io::Error::other(
-                    "Git Windows job cleanup deadline exceeded",
-                ));
+                return Err(io::Error::other("Windows job cleanup deadline exceeded"));
             }
             std::thread::sleep(Duration::from_millis(5));
         }

@@ -15,6 +15,11 @@ mod polyglot_dependencies;
 pub use native_resolution::resolve_native_dependencies;
 pub use polyglot_dependencies::PolyglotDependencyRequest;
 mod external_discovery;
+mod provider_access;
+pub use provider_access::{
+    ProviderFailure, ProviderFailureKind, classify_github_failure, ensure_provider_access,
+    provider_access_block_path,
+};
 mod git_discovery;
 mod glue;
 mod multifile;

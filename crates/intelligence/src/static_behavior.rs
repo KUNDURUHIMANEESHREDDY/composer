@@ -1,7 +1,7 @@
 //! Bounded, non-executing syntax evidence. No claim of reachability,
 //! complete call-graph resolution, or semantic equivalence.
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::{Node, Parser};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -10,6 +10,8 @@ pub struct ReturnObservation {
     pub shape: String,
     // Literal own-property keys only. No guesses about computed/spread keys.
     pub fields: BTreeSet<String>,
+    #[serde(default)]
+    pub field_shapes: BTreeMap<String, String>,
     // Each element records its syntax shape, not its runtime type.
     pub elements: Vec<String>,
     pub element_labels: Vec<String>,
@@ -42,12 +44,18 @@ fn observe_return(node: Node<'_>, source: &str) -> ReturnObservation {
                         if !out.fields.insert(key.into()) {
                             out.complete_literal = false;
                         }
+                        if let Some(value) = item.child_by_field_name("value") {
+                            out.field_shapes.insert(key.into(), shape(value).into());
+                        } else {
+                            out.complete_literal = false;
+                        }
                     } else {
                         out.complete_literal = false;
                     }
                 } else if item.kind() == "shorthand_property_identifier" {
                     if let Some(key) = text(item, source) {
                         out.fields.insert(key.into());
+                        out.field_shapes.insert(key.into(), "identifier".into());
                     } else {
                         out.complete_literal = false;
                     }
@@ -289,12 +297,11 @@ pub fn inspect_static_behavior(language: crate::SourceLanguage, source: &str) ->
             out.truncated = true;
             break;
         }
-        if matches!(node.kind(), "identifier" | "property_identifier") {
-            if let Some(name) = text(node, source) {
-                if out.identifiers.len() < 512 {
-                    out.identifiers.insert(name.to_ascii_lowercase());
-                }
-            }
+        if matches!(node.kind(), "identifier" | "property_identifier")
+            && let Some(name) = text(node, source)
+            && out.identifiers.len() < 512
+        {
+            out.identifiers.insert(name.to_ascii_lowercase());
         }
         let mut scope = scope;
         if matches!(
@@ -345,15 +352,14 @@ pub fn inspect_static_behavior(language: crate::SourceLanguage, source: &str) ->
                 },
                 ..Default::default()
             };
-            if node.kind() == "arrow_function" {
-                if let Some(body) = node
+            if node.kind() == "arrow_function"
+                && let Some(body) = node
                     .child_by_field_name("body")
                     .filter(|n| n.kind() != "statement_block")
-                {
-                    f.return_count = 1;
-                    f.return_shapes.insert(shape(body).into());
-                    f.return_paths.push(observe_return(body, source));
-                }
+            {
+                f.return_count = 1;
+                f.return_shapes.insert(shape(body).into());
+                f.return_paths.push(observe_return(body, source));
             }
             out.functions.push(f);
         }
@@ -364,34 +370,54 @@ pub fn inspect_static_behavior(language: crate::SourceLanguage, source: &str) ->
                 .and_then(|n| text(n, source))
             {
                 let tail = call.rsplit('.').next().unwrap_or(call);
-                if tail == "split" {
-                    if let Some(arg) = node
+                if tail == "split"
+                    && let Some(arg) = node
                         .child_by_field_name("arguments")
                         .and_then(|n| n.named_child(0))
                         .filter(|n| n.kind() == "string")
                         .and_then(|n| text(n, source))
-                    {
-                        match arg.trim_matches(['\'', '"']) {
-                            ":" => {
-                                out.flags.insert("colon_split".into());
-                            }
-                            "/" => {
-                                out.flags.insert("slash_split".into());
-                            }
-                            _ => {}
+                {
+                    match arg.trim_matches(['\'', '"']) {
+                        ":" => {
+                            out.flags.insert("colon_split".into());
                         }
+                        "/" => {
+                            out.flags.insert("slash_split".into());
+                        }
+                        _ => {}
                     }
                 }
-                if tail == "slice" {
-                    if let Some(args) = node.child_by_field_name("arguments") {
-                        if args.named_child_count() == 2
-                            && args.named_child(0).and_then(|n| text(n, source)) == Some("0")
-                            && args.named_child(1).and_then(|n| text(n, source)) == Some("-1")
-                        {
-                            out.flags
-                                .insert("possible_trailing_character_removal".into());
-                        }
-                    }
+                if matches!(tail, "replace" | "replaceAll")
+                    && let Some(args) = node.child_by_field_name("arguments")
+                    && args.named_child_count() == 2
+                    && let Some(regex) = args.named_child(0).filter(|n| n.kind() == "regex")
+                    && let Some(pattern) = regex
+                        .child_by_field_name("pattern")
+                        .and_then(|n| text(n, source))
+                    && pattern.ends_with('$')
+                    && pattern[..pattern.len() - 1]
+                        .chars()
+                        .rev()
+                        .take_while(|c| *c == '\\')
+                        .count()
+                        % 2
+                        == 0
+                    && matches!(
+                        args.named_child(1).and_then(|n| text(n, source)),
+                        Some("''" | "\"\"")
+                    )
+                {
+                    out.flags
+                        .insert("possible_trailing_character_removal".into());
+                }
+                if tail == "slice"
+                    && let Some(args) = node.child_by_field_name("arguments")
+                    && args.named_child_count() == 2
+                    && args.named_child(0).and_then(|n| text(n, source)) == Some("0")
+                    && args.named_child(1).and_then(|n| text(n, source)) == Some("-1")
+                {
+                    out.flags
+                        .insert("possible_trailing_character_removal".into());
                 }
             }
             if let Some(call) = node
@@ -411,29 +437,26 @@ pub fn inspect_static_behavior(language: crate::SourceLanguage, source: &str) ->
                         out.truncated = true;
                     }
                 }
-                if call == "require" {
-                    if let Some(arg) = node
+                if call == "require"
+                    && let Some(arg) = node
                         .child_by_field_name("arguments")
                         .and_then(|n| n.named_child(0))
                         .and_then(|n| text(n, source))
+                {
+                    let arg = arg.trim_matches(['\'', '"']);
+                    if let Some(name) = arg.strip_prefix("./")
+                        && name.ends_with(".json")
+                        && name.len() <= 80
+                        && name
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                        && !name.contains("..")
+                        && out.relative_json.len() < 2
                     {
-                        let arg = arg.trim_matches(['\'', '"']);
-                        if let Some(name) = arg.strip_prefix("./") {
-                            if name.ends_with(".json")
-                                && name.len() <= 80
-                                && name.bytes().all(|b| {
-                                    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')
-                                })
-                                && !name.contains("..")
-                            {
-                                if out.relative_json.len() < 2 {
-                                    out.relative_json.insert(name.into());
-                                }
-                            }
-                        }
-                        if arg.starts_with("./") && !arg.ends_with(".json") {
-                            out.flags.insert("local_module_reference".into());
-                        }
+                        out.relative_json.insert(name.into());
+                    }
+                    if arg.starts_with("./") && !arg.ends_with(".json") {
+                        out.flags.insert("local_module_reference".into());
                     }
                 }
             }
@@ -608,6 +631,26 @@ mod acquisition14_behavior_tests {
         );
         assert!(!safe.flags.contains("network_capability_import"));
     }
+    #[test]
+    fn regex_suffix_removal_is_observed_without_guessing_comments() {
+        for (code, expected) in [
+            (r#"function f(x){return x.replace(/\/$/, '')}"#, true),
+            (r#"function f(x){return x.replace(/\$/, '')}"#, false),
+            (
+                r#"function f(x){/* x.replace(/a$/, '') */ return x}"#,
+                false,
+            ),
+            (r#"function f(x){return x.replace(/a$/, 'b')}"#, false),
+        ] {
+            let b = inspect_static_behavior(crate::SourceLanguage::JavaScript, code);
+            assert_eq!(
+                b.flags.contains("possible_trailing_character_removal"),
+                expected,
+                "{code}"
+            );
+        }
+    }
+
     #[test]
     fn delimiter_operations_are_ast_evidence_not_text_matches() {
         let b = inspect_static_behavior(

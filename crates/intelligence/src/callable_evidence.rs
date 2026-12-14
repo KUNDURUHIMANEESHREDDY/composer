@@ -8,6 +8,10 @@ pub struct JsUnaryCallable {
     pub declared_name: Option<String>,
     pub parameter: String,
     pub output: Option<String>,
+    #[serde(default)]
+    pub implementation_terms: Vec<String>,
+    #[serde(default)]
+    pub documentation: String,
 }
 
 /// Syntactic declaration evidence only. A named declaration is not proof of
@@ -185,6 +189,15 @@ mod multi_argument_tests {
     }
 }
 pub fn inspect_js_unary_callables(source: &str) -> Vec<JsUnaryCallable> {
+    inspect_js_callable_inventory(source, false)
+}
+
+/// Advisory only: a defaulted trailing parameter or explicit local export list
+/// is not permission to materialize or invoke a callable.
+pub fn inspect_js_review_callables(source: &str) -> Vec<JsUnaryCallable> {
+    inspect_js_callable_inventory(source, true)
+}
+fn inspect_js_callable_inventory(source: &str, review: bool) -> Vec<JsUnaryCallable> {
     use tree_sitter::{Node, Parser};
     if source.len() > 128 * 1024 {
         return vec![];
@@ -213,7 +226,12 @@ pub fn inspect_js_unary_callables(source: &str) -> Vec<JsUnaryCallable> {
             && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
             && !matches!(s, "constructor" | "prototype" | "main")
     }
-    fn observe(node: Node<'_>, symbol: &str, source: &str) -> Option<JsUnaryCallable> {
+    fn observe(
+        node: Node<'_>,
+        symbol: &str,
+        source: &str,
+        review: bool,
+    ) -> Option<JsUnaryCallable> {
         if !ident(symbol)
             || !matches!(
                 node.kind(),
@@ -222,13 +240,44 @@ pub fn inspect_js_unary_callables(source: &str) -> Vec<JsUnaryCallable> {
         {
             return None;
         }
+        let body = node.child_by_field_name("body")?;
+        // A plain additional JS argument has unknown requiredness. Permit
+        // such exports in the REVIEW inventory only when a direct object
+        // return exposes an inspectable projection. Never infer omission safety.
+        let has_direct_object_return = if body.kind() == "statement_block" {
+            let mut walk = body.walk();
+            body.named_children(&mut walk).any(|n| {
+                n.kind() == "return_statement"
+                    && n.named_child(0).is_some_and(|r| r.kind() == "object")
+            })
+        } else {
+            body.kind() == "object"
+        };
         let param = if let Some(params) = node.child_by_field_name("parameters") {
             let mut walk = params.walk();
             let children = params
                 .named_children(&mut walk)
                 .filter(|n| n.kind() != "comment")
                 .collect::<Vec<_>>();
-            if children.len() != 1 || children[0].kind() != "identifier" {
+            if children.is_empty() || children[0].kind() != "identifier" {
+                return None;
+            }
+            if children.len() != 1
+                && (!review
+                    || children.len() > 4
+                    || !children[1..].iter().all(|n| {
+                        (has_direct_object_return && n.kind() == "identifier")
+                            || n.kind() == "assignment_pattern"
+                                && n.child_by_field_name("left")
+                                    .is_some_and(|x| x.kind() == "identifier")
+                                && n.child_by_field_name("right").is_some_and(|x| {
+                                    matches!(
+                                        x.kind(),
+                                        "string" | "number" | "true" | "false" | "null"
+                                    )
+                                })
+                    }))
+            {
                 return None;
             }
             children[0]
@@ -243,7 +292,6 @@ pub fn inspect_js_unary_callables(source: &str) -> Vec<JsUnaryCallable> {
         if !ident(parameter) {
             return None;
         }
-        let body = node.child_by_field_name("body")?;
         let result = if body.kind() == "statement_block" {
             let mut walk = body.walk();
             let stmts = body
@@ -316,6 +364,70 @@ pub fn inspect_js_unary_callables(source: &str) -> Vec<JsUnaryCallable> {
             })
             .or(local_array.then_some("array"))
             .map(str::to_owned);
+        // Inspect identifiers inside this exact body only, excluding nested
+        // callable scopes and comments. Never borrow terms from adjacent exports.
+        let mut pending = vec![body];
+        let mut terms = std::collections::BTreeSet::new();
+        let mut count = 0;
+        while let Some(n) = pending.pop() {
+            count += 1;
+            if count > 4096 || terms.len() >= 128 {
+                break;
+            }
+            if n != body
+                && matches!(
+                    n.kind(),
+                    "function_declaration"
+                        | "function_expression"
+                        | "arrow_function"
+                        | "method_definition"
+                        | "class_declaration"
+                        | "class"
+                )
+            {
+                continue;
+            }
+            if matches!(n.kind(), "identifier" | "property_identifier")
+                && let Some(value) = text(n, source).filter(|v| ident(v))
+            {
+                terms.insert(value.to_owned());
+            }
+            let mut walk = n.walk();
+            pending.extend(
+                n.named_children(&mut walk)
+                    .filter(|child| child.kind() != "comment"),
+            );
+        }
+        // Contiguous leading comments attached to a declaration are advisory.
+        // Do not look across another declaration or a blank line.
+        let mut documentation = Vec::new();
+        let mut anchor = if node
+            .parent()
+            .is_some_and(|p| p.kind() == "export_statement")
+        {
+            node.parent().unwrap()
+        } else {
+            node
+        };
+        while let Some(prev) = anchor.prev_named_sibling() {
+            if prev.kind() != "comment"
+                || anchor.start_position().row > prev.end_position().row + 1
+                || documentation.len() >= 4
+            {
+                break;
+            }
+            if let Some(value) = text(prev, source) {
+                documentation.push(
+                    value
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(240)
+                        .collect::<String>(),
+                );
+            }
+            anchor = prev;
+        }
+        documentation.reverse();
         Some(JsUnaryCallable {
             symbol: symbol.into(),
             declared_name: node
@@ -325,6 +437,8 @@ pub fn inspect_js_unary_callables(source: &str) -> Vec<JsUnaryCallable> {
                 .map(str::to_owned),
             parameter: parameter.into(),
             output,
+            implementation_terms: terms.into_iter().collect(),
+            documentation: documentation.join(" ").chars().take(480).collect(),
         })
     }
     let mut cursor = root.walk();
@@ -347,8 +461,42 @@ pub fn inspect_js_unary_callables(source: &str) -> Vec<JsUnaryCallable> {
                 } else {
                     name
                 };
-                if let Some(api) = symbol.and_then(|s| observe(declaration, s, source)) {
+                if let Some(api) = symbol.and_then(|s| observe(declaration, s, source, review)) {
                     result.push(api);
+                }
+            } else if review && node.child_by_field_name("source").is_none() {
+                let mut cursor = node.walk();
+                for clause in node
+                    .named_children(&mut cursor)
+                    .filter(|n| n.kind() == "export_clause")
+                {
+                    let mut c = clause.walk();
+                    for spec in clause
+                        .named_children(&mut c)
+                        .filter(|n| n.kind() == "export_specifier")
+                    {
+                        let Some(name) = spec
+                            .child_by_field_name("name")
+                            .and_then(|n| text(n, source))
+                        else {
+                            continue;
+                        };
+                        let symbol = spec
+                            .child_by_field_name("alias")
+                            .and_then(|n| text(n, source))
+                            .unwrap_or(name);
+                        let mut declarations = top.iter().copied().filter(|n| {
+                            n.kind() == "function_declaration"
+                                && n.child_by_field_name("name").and_then(|n| text(n, source))
+                                    == Some(name)
+                        });
+                        if let Some(d) = declarations.next()
+                            && declarations.next().is_none()
+                            && let Some(api) = observe(d, symbol, source, review)
+                        {
+                            result.push(api);
+                        }
+                    }
                 }
             }
             continue;
@@ -398,7 +546,7 @@ pub fn inspect_js_unary_callables(source: &str) -> Vec<JsUnaryCallable> {
             }
             right = declaration;
         }
-        if let Some(api) = observe(right, symbol, source) {
+        if let Some(api) = observe(right, symbol, source, review) {
             result.push(api);
         }
     }
@@ -536,6 +684,29 @@ pub fn inspect_js_esm_default_binding(source: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+mod scoped_callable_terms_tests {
+    use super::*;
+    #[test]
+    fn identifiers_and_comments_stay_in_their_callable_scope() {
+        let rows = inspect_js_unary_callables(
+            r#"
+// Extract checksum from payload
+function get(payload) { return payload.checksum; }
+// Extract title from payload
+function title(payload) { return payload.title; }
+exports.get = get;
+exports.title = title;
+"#,
+        );
+        let get = rows.iter().find(|r| r.symbol == "get").unwrap();
+        assert!(get.implementation_terms.contains(&"checksum".into()));
+        assert!(!get.implementation_terms.contains(&"title".into()));
+        assert!(get.documentation.contains("checksum"));
+        assert!(!get.documentation.contains("title"));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -610,7 +781,9 @@ mod tests {
                 symbol: "default".into(),
                 declared_name: Some("normalize".into()),
                 parameter: "text".into(),
-                output: Some("text".into())
+                output: Some("text".into()),
+                implementation_terms: vec![],
+                documentation: String::new(),
             }]
         );
         assert!(
@@ -655,4 +828,32 @@ fn array_return_shape_is_only_observed_for_exported_unary_callables() {
         );
     }
     assert!(inspect_js_unary_callables("function split(s) { return [s]; }").is_empty());
+}
+
+#[cfg(test)]
+mod acquisition15_callable_tests {
+    use super::*;
+    #[test]
+    fn object_return_with_unproven_extra_argument_is_review_only() {
+        let src = "export function parse(x, options) {return {value:x,options:options}}";
+        assert!(inspect_js_unary_callables(src).is_empty());
+        assert_eq!(inspect_js_review_callables(src).len(), 1);
+        assert!(inspect_js_review_callables("export function f(x,y){return x}").is_empty());
+    }
+
+    #[test]
+    fn optional_literal_and_local_named_export_are_review_only() {
+        let source = "function inspectUrl(value, mode='default'){return {hostname:value}} export {inspectUrl};";
+        assert!(inspect_js_unary_callables(source).is_empty());
+        let rows = inspect_js_review_callables(source);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].symbol, "inspectUrl");
+        for source in [
+            "export function f(x,y){return x}",
+            "export function f(x,y=other()){return x}",
+            "export {f} from './else.js';",
+        ] {
+            assert!(inspect_js_review_callables(source).is_empty());
+        }
+    }
 }

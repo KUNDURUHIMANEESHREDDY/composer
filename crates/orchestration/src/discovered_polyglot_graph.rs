@@ -742,6 +742,71 @@ fn multi_argument_priority(rows: &[Value]) -> (u64, u64) {
         .max()
         .unwrap_or_default()
 }
+fn explicit_callable_conflicts(
+    rows: &[composer_integration::SemanticCompatibility],
+) -> Vec<composer_integration::SemanticCompatibility> {
+    rows.iter()
+        .filter(|r| matches!(r.status.as_str(), "input_conflict" | "output_conflict"))
+        .cloned()
+        .collect()
+}
+
+fn compatible_callable_observations(
+    interface: &ReviewedProcessInterface,
+    purpose: &str,
+    apis: &[composer_integration::PublicUnaryApi],
+    semantics: &[composer_integration::SemanticCompatibility],
+) -> Vec<Value> {
+    let mut rows = callable_observations(interface, purpose, apis);
+    for row in &mut rows {
+        if semantics.iter().any(|r| {
+            row["symbol"] == r.callable
+                && matches!(r.status.as_str(), "input_conflict" | "output_conflict")
+        }) {
+            row["type_evidence"] = json!("contradictory_type");
+            row["callable_name_match_score"] = json!(0);
+        }
+    }
+    rows
+}
+
+fn explicit_semantic_conflict(
+    hint: &ProcessProtocolHint,
+    rows: &[composer_integration::SemanticCompatibility],
+) -> bool {
+    let expected = hint
+        .unary_apis
+        .iter()
+        .chain(&hint.projection_apis)
+        .map(|api| api.symbol.as_str())
+        .collect::<BTreeSet<_>>();
+    let observed = rows
+        .iter()
+        .map(|row| row.callable.as_str())
+        .collect::<BTreeSet<_>>();
+    hint.static_behavior.parsed
+        && !hint.static_behavior.truncated
+        && !expected.is_empty()
+        && expected == observed
+        && rows
+            .iter()
+            .all(|row| matches!(row.status.as_str(), "input_conflict" | "output_conflict"))
+}
+
+fn advisory_semantic_rank(rows: &[composer_integration::SemanticCompatibility]) -> u8 {
+    rows.iter()
+        .map(|row| match row.status.as_str() {
+            "scalar_signature" => 4,
+            "projection_review" if !row.nullable_projection => 3,
+            "projection_review" => 2,
+            "mixed_output_review" => 1,
+            "input_conflict" | "output_conflict" => 0,
+            _ => 1,
+        })
+        .max()
+        .unwrap_or(1)
+}
+
 fn callable_rank(rows: &[Value]) -> u8 {
     if rows.iter().any(|r| {
         r["type_evidence"] == "declared_compatible"
@@ -775,7 +840,14 @@ fn inspect_protocol(
 ) -> Result<ProcessProtocolHint, VerifiedRustError> {
     cache.inspect(
         (&c.repository, &c.commit, &c.language, &c.entrypoint),
-        || crate::construction_timing::measure("pinned_source_inspection", || c.inspect_protocol()),
+        || {
+            if composer_integration::PublicMetadataBudget::exhausted() {
+                return Err(VerifiedRustError::Dependency(
+                    "protocol inspection budget exhausted".into(),
+                ));
+            }
+            crate::construction_timing::measure("pinned_source_inspection", || c.inspect_protocol())
+        },
     )
 }
 
@@ -794,13 +866,93 @@ struct DiscoveryResult {
     gap_evidence: Vec<GapEvidence>,
 }
 
-// Keep at least half the currently remaining advisory allowance for the
-// subsequent GitHub route. Construction runs without a nested deadline.
-// Partial results are retained, but exhaustion is explicitly reported.
-fn registry_route_budget<T>(advisory: bool, search: impl FnOnce() -> T) -> (T, bool) {
+// Route estimates are session-local, provider-specific, and use only
+// elapsed observations. Expired observations are lower bounds, not fast successes.
+#[derive(Clone, Copy)]
+struct RouteLatency {
+    estimate_ms: u64,
+}
+
+impl Default for RouteLatency {
+    fn default() -> Self {
+        Self { estimate_ms: 5000 }
+    }
+}
+
+impl RouteLatency {
+    fn observe(&mut self, elapsed: std::time::Duration, expired: bool) {
+        let ms = elapsed.as_millis().min(120_000) as u64;
+        self.estimate_ms = if expired {
+            self.estimate_ms.max(ms.saturating_mul(3) / 2)
+        } else {
+            (self.estimate_ms * 2 + ms * 3) / 5
+        }
+        .clamp(500, 30_000);
+    }
+
+    fn observe_retrieval(&mut self, elapsed: std::time::Duration, expired: bool, found: bool) {
+        if found && !expired {
+            self.observe(elapsed, false);
+        } else if expired {
+            // The observation is only a lower bound. Bound escalation for
+            // empty/failed routes; reserve actual work for other providers.
+            self.observe(elapsed, true);
+            self.estimate_ms = self.estimate_ms.min(8000);
+        }
+    }
+
+    fn allowance(
+        self,
+        left: std::time::Duration,
+        peer: Self,
+        pending: usize,
+    ) -> std::time::Duration {
+        use std::time::Duration;
+        if pending <= 1 {
+            return left;
+        }
+        // Prioritize the current concrete route while reserving a useful
+        // alternative, not tiny slices for every speculative future query.
+        let reserve = Duration::from_millis(peer.estimate_ms)
+            .min(left / 2)
+            .max(left / 3);
+        let target = Duration::from_millis(self.estimate_ms.saturating_mul(5) / 4)
+            .max(Duration::from_millis(2000));
+        target.min(left.saturating_sub(reserve))
+    }
+}
+
+// Legacy nonadaptive advisory behavior stays unchanged.
+fn adaptive_route_allowance(left: std::time::Duration, pending: usize) -> std::time::Duration {
+    // Preserve a share for each distinct pending route. No minimum floor
+    // may extend the current parent deadline.
+    left / u32::try_from(pending.max(1)).unwrap_or(u32::MAX)
+}
+
+// No call is launched with a sub-second token allocation. This is an
+// admission threshold, never a floor that can extend the parent deadline.
+fn useful_route_grant(grant: std::time::Duration) -> bool {
+    grant >= std::time::Duration::from_millis(1500)
+}
+
+fn route_can_start(current: RouteLatency, peer: RouteLatency, pending: usize) -> bool {
+    composer_integration::PublicMetadataBudget::remaining()
+        .is_some_and(|left| useful_route_grant(current.allowance(left, peer, pending)))
+}
+
+fn registry_route_budget<T>(
+    advisory: bool,
+    pending: usize,
+    estimates: Option<(RouteLatency, RouteLatency)>,
+    search: impl FnOnce() -> T,
+) -> (T, bool) {
     let nested = if advisory {
-        composer_integration::PublicMetadataBudget::remaining()
-            .map(|remaining| composer_integration::PublicMetadataBudget::start(remaining / 2))
+        composer_integration::PublicMetadataBudget::remaining().map(|remaining| {
+            composer_integration::PublicMetadataBudget::start(estimates.map_or_else(
+                || adaptive_route_allowance(remaining, pending.max(2)),
+                |(current, peer)| current.allowance(remaining, peer, pending.max(2)),
+            ))
+        })
     } else {
         None
     };
@@ -820,17 +972,86 @@ fn advisory_report_partial(diagnostics: &[Value], empty_pool: bool) -> bool {
         })
 }
 
+// Opt-in rolling deadline for advisory discovery. A hard external process
+// watchdog is still required: model inference and subprocess teardown cannot
+// be interrupted by the thread-local metadata guard.
+struct AdaptiveDiscoveryBudget {
+    started: std::time::Instant,
+    total_ms: u64,
+    reserve_ms: u64,
+}
+
+fn adaptive_slot_allowance_ms(
+    total_ms: u64,
+    elapsed_ms: u64,
+    reserve_ms: u64,
+    slots_left: usize,
+    nominal_ms: u64,
+) -> u64 {
+    if slots_left == 0 {
+        return 0;
+    }
+    let available = total_ms
+        .saturating_sub(elapsed_ms)
+        .saturating_sub(reserve_ms);
+    // Equal shares of the *remaining* allowance return unused time to later
+    // slots. The burst cap prevents an unusually fast prefix from granting
+    // a single slot an unbounded transport timeout.
+    (available / slots_left as u64)
+        .min(nominal_ms.saturating_mul(2))
+        .min(120_000)
+}
+
+impl AdaptiveDiscoveryBudget {
+    fn from_environment() -> Result<Option<Self>, String> {
+        let total_ms = match std::env::var("COMPOSER_DISCOVERY_TOTAL_MS") {
+            Ok(value) => value
+                .parse::<u64>()
+                .ok()
+                .filter(|n| (1..=600_000).contains(n))
+                .ok_or("invalid total advisory discovery budget")?,
+            Err(std::env::VarError::NotPresent) => return Ok(None),
+            Err(_) => return Err("invalid total advisory discovery budget".into()),
+        };
+        Ok(Some(Self {
+            started: std::time::Instant::now(),
+            total_ms,
+            reserve_ms: (total_ms / 20).max(1_000).min(total_ms / 2),
+        }))
+    }
+
+    fn elapsed_ms(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    fn remaining_ms(&self) -> u64 {
+        self.total_ms.saturating_sub(self.elapsed_ms())
+    }
+
+    fn slot_allowance_ms(&self, slots_left: usize, nominal_ms: u64) -> u64 {
+        adaptive_slot_allowance_ms(
+            self.total_ms,
+            self.elapsed_ms(),
+            self.reserve_ms,
+            slots_left,
+            nominal_ms,
+        )
+    }
+}
+
 fn discover(
     provider: &dyn CompositionModel,
     r: &DiscoveredGraphRequest,
     purposes: Option<&[String]>,
     cache: &mut ProtocolCache,
+    adaptive: Option<&AdaptiveDiscoveryBudget>,
 ) -> Result<DiscoveryResult, String> {
     validate_request(r)?;
+    composer_integration::ensure_provider_access().map_err(|e| e.to_string())?;
     let advisory = purposes.is_none();
-    // Separate metadata allotment per slot; model inference has its own
-    // provider timeout and is deliberately not included in this budget.
-    let metadata_ms = if advisory {
+    // Legacy mode retains its independent metadata allowance. Adaptive mode
+    // charges inference and metadata to one slot allowance.
+    let nominal_metadata_ms = if advisory {
         match std::env::var("COMPOSER_DISCOVERY_SLOT_METADATA_MS") {
             Ok(value) => value
                 .parse::<u64>()
@@ -846,7 +1067,31 @@ fn discover(
     let mut pools = vec![];
     let mut diagnostics = vec![];
     let mut gap_evidence = vec![];
+    let (mut pypi_latency, mut npm_latency, mut github_py_latency, mut github_js_latency) = (
+        RouteLatency::default(),
+        RouteLatency::default(),
+        RouteLatency::default(),
+        RouteLatency::default(),
+    );
     for (i, slot) in r.slots.iter().enumerate() {
+        composer_integration::ensure_provider_access().map_err(|e| e.to_string())?;
+        let slots_left = r.slots.len() - i;
+        let slot_grant_ms = adaptive.map(|b| b.slot_allowance_ms(slots_left, nominal_metadata_ms));
+        if slot_grant_ms == Some(0) {
+            let gap = GapEvidence {
+                search_uncertain: true,
+                ..GapEvidence::default()
+            };
+            diagnostics.push(json!({"slot":i,"metadata_budget_ms":0,"metadata_elapsed_ms":0,
+                "metadata_budget_exhausted":true,"search_incomplete":true,"eligible_candidates":0,
+                "adaptive_deadline_reached_before_inference":true,"capability_gap":gap_diagnostic(gap)}));
+            pools.push(vec![]);
+            gap_evidence.push(gap);
+            continue;
+        }
+        let slot_guard = slot_grant_ms.map(|ms| {
+            composer_integration::PublicMetadataBudget::start(std::time::Duration::from_millis(ms))
+        });
         let initial_hits = cache.hits();
         let purpose = purposes
             .and_then(|p| p.get(i))
@@ -859,11 +1104,14 @@ fn discover(
         let mut errors = 0;
         let mut incomplete_search = false;
         let mut registry_route_exhaustions = 0usize;
+        let mut deferred_routes = Vec::new();
         let mut pypi_counts = DiscoveryRejections::new();
         let mut github_counts = DiscoveryRejections::new();
         let mut npm_counts = DiscoveryRejections::new();
         let mut tag_hints = Vec::new();
         let mut protocol_rejected = 0usize;
+        let mut rejected_semantics = std::collections::BTreeMap::new();
+        let mut rejected_callables = std::collections::BTreeMap::new();
         let mut registry_budget = RegistryRecoveryBudget::default();
         let mut registry_recovered_candidates = 0usize;
         let mut callable_evidence = std::collections::BTreeMap::new();
@@ -920,9 +1168,21 @@ fn discover(
             // No generic name inference should consume the grounded route.
             Ok(vec![])
         } else {
-            crate::construction_timing::discovery_span("infer_slot_queries", i, 0, || {
-                infer_slot_queries(provider, slot, purpose)
-            })
+            let inference_guard = adaptive.and_then(|_| {
+                composer_integration::PublicMetadataBudget::remaining()
+                    .map(|left| composer_integration::PublicMetadataBudget::start(left / 2))
+            });
+            let result =
+                crate::construction_timing::discovery_span("infer_slot_queries", i, 0, || {
+                    infer_slot_queries(provider, slot, purpose)
+                });
+            let inference_expired = inference_guard.is_some()
+                && composer_integration::PublicMetadataBudget::exhausted();
+            drop(inference_guard);
+            if inference_expired {
+                incomplete_search = true;
+            }
+            result
         };
         let mut queries = match inferred {
             Ok(queries) => queries,
@@ -948,6 +1208,25 @@ fn discover(
             }
         };
         let metadata_start = std::time::Instant::now();
+        // The pre-inference slot guard cannot be extended by a late model reply.
+        let metadata_ms = slot_guard.as_ref().map_or(nominal_metadata_ms, |_| {
+            composer_integration::PublicMetadataBudget::remaining().map_or(0, |left| {
+                u64::try_from(left.as_millis()).unwrap_or(u64::MAX)
+            })
+        });
+        if adaptive.is_some() && metadata_ms == 0 {
+            let gap = GapEvidence {
+                search_uncertain: true,
+                ..GapEvidence::default()
+            };
+            diagnostics.push(json!({"slot":i,"metadata_budget_ms":0,"metadata_elapsed_ms":0,
+                "metadata_budget_exhausted":true,"search_incomplete":true,"eligible_candidates":0,
+                "adaptive_deadline_reached_after_inference":true,"capability_gap":gap_diagnostic(gap)}));
+            pools.push(vec![]);
+            gap_evidence.push(gap);
+            continue;
+        }
+        let remaining_global_ms = adaptive.map(AdaptiveDiscoveryBudget::remaining_ms);
         let _metadata_budget = advisory.then(|| {
             composer_integration::PublicMetadataBudget::start(std::time::Duration::from_millis(
                 metadata_ms,
@@ -955,6 +1234,14 @@ fn discover(
         });
         let budget_exhausted =
             || advisory && composer_integration::PublicMetadataBudget::exhausted();
+        // Protect evidence time before *any* staged or fallback collection.
+        let recovery_guard = adaptive.and_then(|_| {
+            composer_integration::PublicMetadataBudget::remaining().map(|left| {
+                let reserve = (left / 5).min(std::time::Duration::from_secs(2));
+                composer_integration::PublicMetadataBudget::start(left.saturating_sub(reserve))
+            })
+        });
+        let mut deferred_protocol = std::collections::BTreeMap::new();
         let source_index_candidates = 0usize;
         let mut source_index_attempts = 0usize;
         let source_index_exhausted = false;
@@ -978,14 +1265,21 @@ fn discover(
                     staged_diagnostics = json!({"references":report.references,"distinct_repositories":report.distinct_repositories,
                         "registry_references":report.registry_references,"source_references":report.source_references,"source_queries":report.source_queries,"registry_queries":report.registry_queries,"repository_queries":report.repository_queries,
                         "inspected_repositories":report.inspected_repositories,"inspection_failures":report.inspection_failures,"inspection_waves":report.inspection_waves,"peak_workers":report.peak_workers,"exact_callable_candidates":report.exact_callable_candidates,"release_pinned_candidates":report.release_pinned_candidates,"uninspected_repositories":report.uninspected_repositories,"closure_observations":report.closure_observations,
-                        "collection_failures":report.collection_failures,"collection_routes":report.collection_routes,"collection_peak_workers":report.collection_peak_workers,"collection_elapsed_ms":report.collection_elapsed_ms,"candidates":report.candidates.len(),"incomplete":report.incomplete});
+                        "collection_failures":report.collection_failures,"collection_routes":report.collection_routes,"collection_peak_workers":report.collection_peak_workers,"collection_elapsed_ms":report.collection_elapsed_ms,"phase_budget_ms":report.phase_budget_ms,"candidates":report.candidates.len(),"incomplete":report.incomplete});
                     for c in report.candidates {
-                        if inspect_protocol(cache, &c).is_ok()
-                            && seen.insert(candidate_identity(&c))
-                        {
-                            pool.push(c);
-                        } else {
-                            protocol_rejected += 1;
+                        match inspect_protocol(cache, &c) {
+                            Ok(_) => {
+                                if seen.insert(candidate_identity(&c)) {
+                                    pool.push(c);
+                                }
+                            }
+                            Err(VerifiedRustError::Dependency(_) | VerifiedRustError::Json(_))
+                                if adaptive.is_some() =>
+                            {
+                                incomplete_search = true;
+                                deferred_protocol.insert(candidate_identity(&c), c);
+                            }
+                            Err(_) => protocol_rejected += 1,
                         }
                     }
                 }
@@ -997,6 +1291,7 @@ fn discover(
             attempted_queries.push(json!({"query":plan.source_symbol,"staged_acquisition":true,"description_search":false}));
             query_count += 1;
         }
+        composer_integration::ensure_provider_access().map_err(|e| e.to_string())?;
         // Reserve one of the existing eight recovery attempts for a different
         // search ordering, rather than repeatedly probing broad exact names.
         let description_query = if matches!(
@@ -1044,30 +1339,58 @@ fn discover(
             .into_iter()
             .map(|query| (query, true))
             .chain(queries.into_iter().map(|query| (query, false)));
-        let mut attempts = attempts.peekable();
+        let mut attempts = attempts.collect::<Vec<_>>().into_iter().peekable();
         while let Some((query, description_search)) = attempts.next() {
+            composer_integration::ensure_provider_access().map_err(|e| e.to_string())?;
+            let languages = usize::from(accepts("Python")) + usize::from(accepts("JavaScript"));
+            let pending_routes = if adaptive.is_some() {
+                (attempts.len() + 1)
+                    .saturating_mul(languages.max(1))
+                    .saturating_mul(2)
+            } else {
+                2
+            };
             if budget_exhausted() {
                 break;
             }
             query_count += 1;
             let query = query.replace('-', " ");
             attempted_queries.push(json!({"query":query,"description_search":description_search}));
-            if !budget_exhausted() && accepts("Python") && !description_search {
-                let (report, route_exhausted) = registry_route_budget(advisory, || {
-                    crate::construction_timing::discovery_span(
-                        "pypi_search",
-                        i,
-                        query_count,
-                        || {
-                            discover_pypi_process_git_with_rejections(
-                                &query,
-                                3,
-                                &r.excluded_owners,
-                                &mut pypi_counts,
-                            )
-                        },
-                    )
-                });
+            if !budget_exhausted()
+                && accepts("Python")
+                && !description_search
+                && adaptive.is_some()
+                && !route_can_start(pypi_latency, github_py_latency, pending_routes.max(2))
+            {
+                incomplete_search = true;
+                deferred_routes.push(json!({"provider":"pypi","query_index":query_count,"reason":"insufficient_useful_allowance"}));
+            } else if !budget_exhausted() && accepts("Python") && !description_search {
+                let route_start = std::time::Instant::now();
+                let (report, route_exhausted) = registry_route_budget(
+                    advisory,
+                    pending_routes,
+                    adaptive.map(|_| (pypi_latency, github_py_latency)),
+                    || {
+                        crate::construction_timing::discovery_span(
+                            "pypi_search",
+                            i,
+                            query_count,
+                            || {
+                                discover_pypi_process_git_with_rejections(
+                                    &query,
+                                    3,
+                                    &r.excluded_owners,
+                                    &mut pypi_counts,
+                                )
+                            },
+                        )
+                    },
+                );
+                pypi_latency.observe_retrieval(
+                    route_start.elapsed(),
+                    route_exhausted,
+                    report.as_ref().is_ok_and(|rows| !rows.is_empty()),
+                );
                 registry_route_exhaustions += usize::from(route_exhausted);
                 incomplete_search |= route_exhausted;
                 match report {
@@ -1085,29 +1408,53 @@ fn discover(
                     Err(_) => errors += 1,
                 }
             }
-            if !budget_exhausted() && accepts("JavaScript") && !description_search {
-                let (report, route_exhausted) = registry_route_budget(advisory, || {
-                    crate::construction_timing::discovery_span("npm_search", i, query_count, || {
-                        discover_npm_process_git_with_reviewed_tags(
-                            &query,
-                            3,
-                            &r.excluded_owners,
-                            &mut npm_counts,
-                            &|repo, pin| {
-                                r.approved_sources.iter().any(|a| {
-                                    a.license_reviewed
-                                        && valid_pin(&a.commit)
-                                        && a.commit.eq_ignore_ascii_case(pin)
-                                        && normalize_repo(&a.repository)
-                                            .ok()
-                                            .zip(normalize_repo(repo).ok())
-                                            .is_some_and(|(a, b)| a == b)
-                                })
+            if !budget_exhausted()
+                && accepts("JavaScript")
+                && !description_search
+                && adaptive.is_some()
+                && !route_can_start(npm_latency, github_js_latency, pending_routes.max(2))
+            {
+                incomplete_search = true;
+                deferred_routes.push(json!({"provider":"npm","query_index":query_count,"reason":"insufficient_useful_allowance"}));
+            } else if !budget_exhausted() && accepts("JavaScript") && !description_search {
+                let route_start = std::time::Instant::now();
+                let (report, route_exhausted) = registry_route_budget(
+                    advisory,
+                    pending_routes,
+                    adaptive.map(|_| (npm_latency, github_js_latency)),
+                    || {
+                        crate::construction_timing::discovery_span(
+                            "npm_search",
+                            i,
+                            query_count,
+                            || {
+                                discover_npm_process_git_with_reviewed_tags(
+                                    &query,
+                                    3,
+                                    &r.excluded_owners,
+                                    &mut npm_counts,
+                                    &|repo, pin| {
+                                        r.approved_sources.iter().any(|a| {
+                                            a.license_reviewed
+                                                && valid_pin(&a.commit)
+                                                && a.commit.eq_ignore_ascii_case(pin)
+                                                && normalize_repo(&a.repository)
+                                                    .ok()
+                                                    .zip(normalize_repo(repo).ok())
+                                                    .is_some_and(|(a, b)| a == b)
+                                        })
+                                    },
+                                    &mut tag_hints,
+                                )
                             },
-                            &mut tag_hints,
                         )
-                    })
-                });
+                    },
+                );
+                npm_latency.observe_retrieval(
+                    route_start.elapsed(),
+                    route_exhausted,
+                    report.as_ref().is_ok_and(|rows| !rows.is_empty()),
+                );
                 registry_route_exhaustions += usize::from(route_exhausted);
                 incomplete_search |= route_exhausted;
                 match report {
@@ -1134,7 +1481,34 @@ fn discover(
                 } else {
                     "github_javascript_search"
                 };
-                let github_slice = if advisory && pool.is_empty() && attempts.peek().is_some() {
+                // Generic-output description recovery has no staged alternative.
+                // Preserve the full initial description budget in that case.
+                let (github_latency, registry_latency) = if lang == "Python" {
+                    (&mut github_py_latency, pypi_latency)
+                } else {
+                    (&mut github_js_latency, npm_latency)
+                };
+                if adaptive.is_some()
+                    && !route_can_start(*github_latency, registry_latency, attempts.len() + 1)
+                {
+                    incomplete_search = true;
+                    deferred_routes.push(json!({"provider":stage,"query_index":query_count,"reason":"insufficient_useful_allowance"}));
+                    continue;
+                }
+                let route_start = std::time::Instant::now();
+                let github_slice = if adaptive.is_some() && attempts.peek().is_some() {
+                    composer_integration::PublicMetadataBudget::remaining().map(|left| {
+                        composer_integration::PublicMetadataBudget::start(github_latency.allowance(
+                            left,
+                            registry_latency,
+                            attempts.len() + 1,
+                        ))
+                    })
+                } else if advisory
+                    && acquisition.is_some()
+                    && pool.is_empty()
+                    && attempts.peek().is_some()
+                {
                     composer_integration::PublicMetadataBudget::remaining()
                         .map(|left| composer_integration::PublicMetadataBudget::start(left * 2 / 3))
                 } else {
@@ -1167,6 +1541,11 @@ fn discover(
                     });
                 let github_slice_exhausted = github_slice.is_some()
                     && composer_integration::PublicMetadataBudget::exhausted();
+                github_latency.observe_retrieval(
+                    route_start.elapsed(),
+                    github_slice_exhausted,
+                    report.as_ref().is_ok_and(|r| !r.candidates.is_empty()),
+                );
                 incomplete_search |= github_slice_exhausted;
                 drop(github_slice);
                 match report {
@@ -1183,30 +1562,84 @@ fn discover(
                             }
                         }
                     }
-                    Err(_) => errors += 1,
+                    Err(error) => {
+                        errors += 1;
+                        incomplete_search = true;
+                        let category = match error {
+                            VerifiedRustError::Provider(f) => {
+                                if f.stops_acquisition() {
+                                    return Err(f.to_string());
+                                }
+                                "provider_transport"
+                            }
+                            VerifiedRustError::Dependency(_) => "provider_or_budget",
+                            VerifiedRustError::Json(_) => "invalid_provider_response",
+                            VerifiedRustError::Unsafe(_) => "policy_rejected",
+                            _ => "other",
+                        };
+                        *github_counts.entry(category).or_insert(0) += 1;
+                        crate::construction_timing::discovery_event(
+                            json!({"phase":"checkpoint","stage":"github_route_failure","slot":i,"query_index":query_count,"category":category}),
+                        );
+                    }
                 }
             }
             // Filter before deciding whether search has enough candidates.
             let before = pool.len();
             pool.retain(|c| {
-                inspect_protocol(cache, c).is_ok_and(|h| {
+                let hint = match inspect_protocol(cache, c) {
+                    Ok(hint) => hint,
+                    Err(VerifiedRustError::Dependency(_) | VerifiedRustError::Json(_)) => {
+                        // A failed transport is not an admission decision. A later
+                        // independent route may observe the same exact identity.
+                        seen.remove(&candidate_identity(c));
+                        if adaptive.is_some() {
+                            deferred_protocol.insert(candidate_identity(c), c.clone());
+                        }
+                        *github_counts
+                            .entry("transient_protocol_inspection")
+                            .or_insert(0) += 1;
+                        incomplete_search = true;
+                        return false;
+                    }
+                    Err(_) => return false,
+                };
+                {
+                    let h = hint;
                     if advisory_unary {
-                        behavior_findings.insert(
-                            candidate_identity(c),
-                            composer_integration::current_contract_findings(&h),
-                        );
-                        semantic_evidence.insert(
-                            candidate_identity(c),
-                            composer_integration::current_semantic_compatibility(&h),
-                        );
+                        let findings = composer_integration::current_contract_findings(&h);
+                        let network_conflict =
+                            findings.iter().any(|f| f == "network_capability_import");
+                        behavior_findings.insert(candidate_identity(c), findings);
+                        if network_conflict {
+                            return false;
+                        }
+                        let semantics = composer_integration::current_semantic_compatibility(&h);
+                        let conflicts = explicit_callable_conflicts(&semantics);
+                        if !conflicts.is_empty() {
+                            rejected_callables.insert(candidate_identity(c), conflicts);
+                        }
+                        if adaptive.is_some()
+                            && !h.direct_json_process_hint
+                            && explicit_semantic_conflict(&h, &semantics)
+                        {
+                            rejected_semantics.insert(candidate_identity(c), semantics);
+                            return false;
+                        }
                         callable_evidence.insert(
                             candidate_identity(c),
-                            callable_observations(&slot.interface, purpose, &h.unary_apis),
+                            compatible_callable_observations(
+                                &slot.interface,
+                                purpose,
+                                &h.unary_apis,
+                                &semantics,
+                            ),
                         );
+                        semantic_evidence.insert(candidate_identity(c), semantics);
                     }
                     h.direct_json_process_hint
                         || (h.library_export_marker && !h.stdin_marker && !h.stdout_marker)
-                })
+                }
             });
             protocol_rejected += before - pool.len();
             if crate::construction_timing::discovery_trace_enabled() {
@@ -1283,6 +1716,11 @@ fn discover(
                                 || callable_evidence
                                     .get(&candidate_identity(c))
                                     .is_some_and(|rows| callable_rank(rows) >= 2))
+                            && (adaptive.is_none()
+                                || !advisory_unary
+                                || semantic_evidence
+                                    .get(&candidate_identity(c))
+                                    .is_some_and(|rows| advisory_semantic_rank(rows) == 4))
                     })
                     .filter_map(|c| normalize_repo(&c.repository).ok())
                     .collect::<Vec<_>>();
@@ -1374,30 +1812,74 @@ fn discover(
         let registry_recovery_attempts = registry_budget.visited.len();
         registry_recovered_candidates += recovered.len();
         pool.extend(recovered);
+        let recovery_budget_exhausted =
+            recovery_guard.is_some() && composer_integration::PublicMetadataBudget::exhausted();
+        // Do not conceal an incomplete recovery merely because the reserved
+        // outer allowance has not expired yet.
+        incomplete_search |= recovery_budget_exhausted;
+        drop(recovery_guard);
+        // Retain exact discovered identities for one evidence-phase inspection.
+        // No candidate with unknown protocol is admitted to the eligible pool.
+        let mut final_ids = pool.iter().map(candidate_identity).collect::<BTreeSet<_>>();
+        for (id, candidate) in std::mem::take(&mut deferred_protocol) {
+            if final_ids.insert(id) {
+                pool.push(candidate);
+            }
+        }
+        let mut uninspected_protocol = BTreeSet::new();
         // Reject obvious script/plugin-shaped candidates unless direct JSON
         // protocol or plausible callable evidence exists. Metadata is advisory.
         let before = pool.len();
         pool.retain(|c| {
-            inspect_protocol(cache, c).is_ok_and(|h| {
+            let hint = match inspect_protocol(cache, c) {
+                Ok(hint) => hint,
+                Err(VerifiedRustError::Dependency(_) | VerifiedRustError::Json(_))
+                    if adaptive.is_some() =>
+                {
+                    incomplete_search = true;
+                    uninspected_protocol.insert(candidate_identity(c));
+                    return false;
+                }
+                Err(_) => return false,
+            };
+            {
+                let h = hint;
                 if advisory_unary {
-                    behavior_findings.insert(
-                        candidate_identity(c),
-                        composer_integration::current_contract_findings(&h),
-                    );
-                    semantic_evidence.insert(
-                        candidate_identity(c),
-                        composer_integration::current_semantic_compatibility(&h),
-                    );
+                    let findings = composer_integration::current_contract_findings(&h);
+                    let network_conflict =
+                        findings.iter().any(|f| f == "network_capability_import");
+                    behavior_findings.insert(candidate_identity(c), findings);
+                    if adaptive.is_some() && network_conflict {
+                        return false;
+                    }
+                    let semantics = composer_integration::current_semantic_compatibility(&h);
+                    let conflicts = explicit_callable_conflicts(&semantics);
+                    if !conflicts.is_empty() {
+                        rejected_callables.insert(candidate_identity(c), conflicts);
+                    }
+                    if adaptive.is_some()
+                        && !h.direct_json_process_hint
+                        && explicit_semantic_conflict(&h, &semantics)
+                    {
+                        rejected_semantics.insert(candidate_identity(c), semantics);
+                        return false;
+                    }
                     callable_evidence.insert(
                         candidate_identity(c),
-                        callable_observations(&slot.interface, purpose, &h.unary_apis),
+                        compatible_callable_observations(
+                            &slot.interface,
+                            purpose,
+                            &h.unary_apis,
+                            &semantics,
+                        ),
                     );
+                    semantic_evidence.insert(candidate_identity(c), semantics);
                 }
                 h.direct_json_process_hint
                     || (h.library_export_marker && !h.stdin_marker && !h.stdout_marker)
-            })
+            }
         });
-        protocol_rejected += before - pool.len();
+        protocol_rejected += (before - pool.len()).saturating_sub(uninspected_protocol.len());
         if r.approved_sources.is_empty() && !advisory_unary {
             for c in &pool {
                 if let Ok(hint) = inspect_protocol(cache, c) {
@@ -1442,6 +1924,17 @@ fn discover(
                     )
                 });
             }
+        }
+        if adaptive.is_some() && advisory_unary {
+            // Review proposals may outrank vague metadata hits, but neither
+            // nullable projections nor unknown signatures become eligible APIs.
+            pool.sort_by_key(|c| {
+                std::cmp::Reverse(
+                    semantic_evidence
+                        .get(&candidate_identity(c))
+                        .map_or(0, |rows| advisory_semantic_rank(rows)),
+                )
+            });
         }
         if advisory && advisory_unary {
             // Stable demotion only: retain all alternatives and original pins.
@@ -1492,8 +1985,8 @@ fn discover(
         }
         gap_evidence.push(gap);
         diagnostics.push(
-            json!({"capability_gap":gap_diagnostic(gap),"slot":i,"metadata_budget_ms":metadata_ms,"metadata_elapsed_ms":metadata_start.elapsed().as_millis(),"metadata_budget_exhausted":exhausted,"inferred_purpose":purpose,"reviewed_description":slot.interface.description,"contract_search_context":contract_search_purpose(&slot.interface,purpose),"attempted_queries":attempted_queries,"approved_candidates":approved_count,"queries_attempted":query_count,"search_failures":errors,"search_incomplete":incomplete_search,"registry_route_budget_exhaustions":registry_route_exhaustions,"registry_recovery_attempts":registry_recovery_attempts,"registry_recovered_candidates":registry_recovered_candidates,"source_index_attempts":source_index_attempts,"source_index_candidates":source_index_candidates,"source_index_exhausted":source_index_exhausted,"structured_acquisition":acquisition.is_some(),"staged_acquisition":staged_diagnostics,
-            "pypi_rejections":pypi_counts,"github_rejections":github_counts,"npm_rejections":npm_counts,"npm_release_tag_review_hints":tag_hints,"semantic_rejections":0,"ranking_method":if advisory_unary {"ast_unary_type_tiers_then_name_or_metadata_evidence"} else if r.approved_sources.is_empty() {"advisory_multi_argument_declaration_then_metadata_overlap"} else {"bounded_metadata_term_overlap"},"ranking_evidence":relevance_evidence,
+            json!({"capability_gap":gap_diagnostic(gap),"slot":i,"metadata_budget_ms":metadata_ms,"metadata_elapsed_ms":metadata_start.elapsed().as_millis(),"metadata_budget_exhausted":exhausted,"adaptive_remaining_global_ms":remaining_global_ms,"adaptive_slot_grant_ms":slot_grant_ms,"recovery_budget_exhausted":recovery_budget_exhausted,"uninspected_protocol_candidates":uninspected_protocol.iter().map(|(repository,commit,entrypoint)|json!({"repository":repository,"commit":commit,"entrypoint":entrypoint,"eligible":false})).collect::<Vec<_>>(),"inferred_purpose":purpose,"reviewed_description":slot.interface.description,"contract_search_context":contract_search_purpose(&slot.interface,purpose),"attempted_queries":attempted_queries,"approved_candidates":approved_count,"queries_attempted":query_count,"search_failures":errors,"search_incomplete":incomplete_search,"registry_route_budget_exhaustions":registry_route_exhaustions,"registry_recovery_attempts":registry_recovery_attempts,"registry_recovered_candidates":registry_recovered_candidates,"source_index_attempts":source_index_attempts,"source_index_candidates":source_index_candidates,"source_index_exhausted":source_index_exhausted,"structured_acquisition":acquisition.is_some(),"staged_acquisition":staged_diagnostics,
+            "pypi_rejections":pypi_counts,"github_rejections":github_counts,"npm_rejections":npm_counts,"npm_release_tag_review_hints":tag_hints,"semantic_rejections":rejected_semantics.len(),"rejected_callable_count":rejected_callables.values().map(Vec::len).sum::<usize>(),"rejected_callable_evidence":rejected_callables.iter().map(|((repo,pin,path),rows)|json!({"repository":repo,"commit":pin,"entrypoint":path,"rows":rows})).collect::<Vec<_>>(),"deferred_routes":deferred_routes,"rejected_semantic_evidence":rejected_semantics.iter().map(|((repo,pin,path),rows)|json!({"repository":repo,"commit":pin,"entrypoint":path,"rows":rows})).collect::<Vec<_>>(),"route_latency_estimates_ms":{"pypi":pypi_latency.estimate_ms,"npm":npm_latency.estimate_ms,"github_python":github_py_latency.estimate_ms,"github_javascript":github_js_latency.estimate_ms},"ranking_method":if advisory_unary {"ast_unary_type_tiers_then_name_or_metadata_evidence"} else if r.approved_sources.is_empty() {"advisory_multi_argument_declaration_then_metadata_overlap"} else {"bounded_metadata_term_overlap"},"ranking_evidence":relevance_evidence,
             "graph_protocol_rejections":protocol_rejected,"protocol_inspection_cache_hits":cache.hits()-initial_hits,"eligible_candidates":pool.len(),"distinct_repositories":pool.iter().filter_map(|c| normalize_repo(&c.repository).ok()).collect::<BTreeSet<_>>().len()}),
         );
         if pool.is_empty() && !advisory {
@@ -1502,6 +1995,7 @@ fn discover(
                 json!(diagnostics)
             ));
         }
+        composer_integration::ensure_provider_access().map_err(|e| e.to_string())?;
         pools.push(pool);
     }
     Ok(DiscoveryResult {
@@ -1514,25 +2008,57 @@ pub fn discover_graph_component_candidates(
     provider: &dyn CompositionModel,
     r: &DiscoveredGraphRequest,
 ) -> Result<Value, String> {
+    let adaptive = AdaptiveDiscoveryBudget::from_environment()?;
     let mut cache = ProtocolCache::default();
     let (discovery, metadata_cache) = composer_integration::with_public_discovery_cache(|| {
-        crate::construction_timing::measure("discovery", || discover(provider, r, None, &mut cache))
+        crate::construction_timing::measure("discovery", || {
+            discover(provider, r, None, &mut cache, adaptive.as_ref())
+        })
     });
     let DiscoveryResult {
         pools, diagnostics, ..
     } = discovery?;
-    let partial = advisory_report_partial(&diagnostics, pools.iter().any(Vec::is_empty));
+    let final_guard = adaptive.as_ref().map(|b| {
+        composer_integration::PublicMetadataBudget::start(std::time::Duration::from_millis(
+            b.remaining_ms(),
+        ))
+    });
+    let mut missing_final_evidence = 0usize;
+    let slots = pools
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            json!({
+                "slot":i,"description":r.slots[i].interface.description,"candidates":p,
+                "protocol_preflight":p.iter().map(|c|json!({
+                    "repository":c.repository,"commit":c.commit,"entrypoint":c.entrypoint,
+                    "hint":({
+                        let hint = if adaptive.is_some() {
+                            cache.cached((&c.repository,&c.commit,&c.language,&c.entrypoint))
+                        } else {
+                            inspect_protocol(&mut cache,c).ok()
+                        };
+                        if hint.is_none() { missing_final_evidence += 1; }
+                        hint
+                    }),
+                    "adapter_assessment":discovery_adapter_assessment(c,&r.approved_sources),
+                    "behavior_verified":false
+                })).collect::<Vec<_>>()
+            })
+        })
+        .collect::<Vec<_>>();
+    let final_budget_exhausted =
+        final_guard.is_some() && composer_integration::PublicMetadataBudget::exhausted();
+    drop(final_guard);
+    let partial = final_budget_exhausted
+        || (adaptive.is_some() && missing_final_evidence > 0)
+        || advisory_report_partial(&diagnostics, pools.iter().any(Vec::is_empty));
     Ok(
         json!({"discovery_only":true,"partial":partial,"execution_authorized":false,"behavior_verified":false,
-        "source_license_review_required":true,"metadata_cache":metadata_cache,"discovery_diagnostics":diagnostics,"slots":pools.iter().enumerate().map(|(i,p)|json!({
-            "slot":i,"description":r.slots[i].interface.description,"candidates":p,
-            "protocol_preflight":p.iter().map(|c|json!({
-                "repository":c.repository,"commit":c.commit,"entrypoint":c.entrypoint,
-                "hint":inspect_protocol(&mut cache, c).ok(),
-                "adapter_assessment":discovery_adapter_assessment(c,&r.approved_sources),
-                "behavior_verified":false
-            })).collect::<Vec<_>>()
-        })).collect::<Vec<_>>(),
+        "source_license_review_required":true,"metadata_cache":metadata_cache,"discovery_diagnostics":diagnostics,
+        "slots":slots,"adaptive_final_budget_exhausted":final_budget_exhausted,"missing_final_protocol_evidence":missing_final_evidence,
+        "adaptive_total_ms":adaptive.as_ref().map(|b|b.total_ms),
+        "adaptive_elapsed_ms":adaptive.as_ref().map(AdaptiveDiscoveryBudget::elapsed_ms),
         "scope":"bounded public metadata and pinned source marker inspection; no source execution"}),
     )
 }
@@ -2209,7 +2735,7 @@ pub fn construct_discovered_polyglot_graph(
                 diagnostics,
                 gap_evidence,
             } = crate::construction_timing::measure("discovery", || {
-                discover(provider, r, Some(&purposes), &mut cache)
+                discover(provider, r, Some(&purposes), &mut cache, None)
             })?;
             let root = stage.join("discovery-work");
             fs::create_dir(&root).map_err(|e| e.to_string())?;
@@ -2369,6 +2895,37 @@ mod tests {
 
     #[test]
     fn advisory_inference_failure_preserves_later_slots() {
+        // This is a local inference-failure test, not a provider-access test.
+        // Run the body in a child with an empty policy directory so a real
+        // account-suspension marker on the developer machine remains intact
+        // and the fixture never inherits GitHub credentials.
+        if std::env::var("COMPOSER_TEST_ISOLATED_PROVIDER_ACCESS").as_deref() != Ok("1") {
+            let root = std::env::temp_dir().join(format!(
+                "composer-orchestration-provider-test-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir(&root).unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "discovered_polyglot_graph::tests::advisory_inference_failure_preserves_later_slots",
+                    "--nocapture",
+                ])
+                .env("COMPOSER_TEST_ISOLATED_PROVIDER_ACCESS", "1")
+                .env("LOCALAPPDATA", &root)
+                .env("XDG_CONFIG_HOME", &root)
+                .env_remove("GH_TOKEN")
+                .env_remove("GITHUB_TOKEN")
+                .status()
+                .unwrap();
+            let _ = std::fs::remove_dir_all(&root);
+            assert!(status.success());
+            return;
+        }
         struct FailedModel(std::cell::RefCell<Vec<String>>);
         impl CompositionModel for FailedModel {
             fn construction_scope(&self, scope: &str) {
@@ -2406,7 +2963,7 @@ mod tests {
         }
         let mut cache = ProtocolCache::default();
         let purposes = vec!["first".into(), "second".into()];
-        assert!(discover(&model, &r, Some(&purposes), &mut cache).is_err());
+        assert!(discover(&model, &r, Some(&purposes), &mut cache, None).is_err());
     }
 
     #[test]
@@ -4984,12 +5541,195 @@ mod offline_bundle_tests {
 #[cfg(test)]
 mod route_budget_tests {
     use super::*;
+
+    #[test]
+    fn latency_estimates_handle_censored_routes_and_reserve_alternative() {
+        let mut fast = RouteLatency::default();
+        let mut slow = RouteLatency::default();
+        for _ in 0..4 {
+            fast.observe(Duration::from_millis(500), false);
+            slow.observe(Duration::from_millis(6000), true);
+        }
+        assert!(slow.estimate_ms > fast.estimate_ms);
+        let left = Duration::from_secs(12);
+        assert!(slow.allowance(left, fast, 8) > fast.allowance(left, slow, 8));
+        assert!(slow.allowance(left, fast, 8) <= left * 2 / 3);
+        assert_eq!(slow.allowance(Duration::ZERO, fast, 8), Duration::ZERO);
+        assert_eq!(slow.allowance(left, fast, 1), left);
+    }
+
+    #[test]
+    fn unsuccessful_routes_do_not_monopolize_remaining_budget() {
+        let mut route = RouteLatency::default();
+        let initial = route.estimate_ms;
+        route.observe_retrieval(Duration::from_millis(200), false, false);
+        assert_eq!(route.estimate_ms, initial);
+        for _ in 0..10 {
+            route.observe_retrieval(Duration::from_secs(7), true, false);
+        }
+        assert!(route.estimate_ms <= 8000);
+        assert!(!useful_route_grant(route.allowance(
+            Duration::from_millis(1000),
+            RouteLatency::default(),
+            4
+        )));
+        assert!(useful_route_grant(route.allowance(
+            Duration::from_secs(6),
+            RouteLatency::default(),
+            4
+        )));
+    }
+
+    #[test]
+    fn mixed_inventory_retains_unknowns_but_reports_explicit_callable_conflicts() {
+        let rows = vec![
+            composer_integration::SemanticCompatibility {
+                callable: "target".into(),
+                status: "input_conflict".into(),
+                input_evidence: "explicit".into(),
+                projection: None,
+                return_lines: vec![3],
+                requires_review: true,
+                nullable_projection: false,
+            },
+            composer_integration::SemanticCompatibility {
+                callable: "helper".into(),
+                status: "unknown".into(),
+                input_evidence: "unknown".into(),
+                projection: None,
+                return_lines: vec![8],
+                requires_review: true,
+                nullable_projection: false,
+            },
+        ];
+        let conflicts = explicit_callable_conflicts(&rows);
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].callable, "target");
+        assert_eq!(advisory_semantic_rank(&rows), 1);
+    }
+
+    #[test]
+    fn adaptive_nested_routes_keep_future_alternatives() {
+        use std::time::Duration;
+        let mut left = Duration::from_secs(12);
+        for pending in (1..=6).rev() {
+            let grant = adaptive_route_allowance(left, pending);
+            assert_eq!(grant, Duration::from_secs(2));
+            left -= grant;
+        }
+        assert_eq!(left, Duration::ZERO);
+        assert_eq!(adaptive_route_allowance(Duration::ZERO, 4), Duration::ZERO);
+    }
+
+    #[test]
+    fn projection_remains_review_only_and_conflicts_never_rank_as_scalar() {
+        let make = |status: &str, nullable| composer_integration::SemanticCompatibility {
+            callable: "get".into(),
+            status: status.into(),
+            input_evidence: "unknown".into(),
+            projection: Some("index:1".into()),
+            return_lines: vec![3],
+            requires_review: true,
+            nullable_projection: nullable,
+        };
+        assert_eq!(advisory_semantic_rank(&[make("input_conflict", false)]), 0);
+        assert_eq!(
+            advisory_semantic_rank(&[make("projection_review", true)]),
+            2
+        );
+        assert_eq!(
+            advisory_semantic_rank(&[make("projection_review", false)]),
+            3
+        );
+        assert_eq!(
+            advisory_semantic_rank(&[make("scalar_signature", false)]),
+            4
+        );
+    }
+
+    #[test]
+    fn adaptive_unused_time_is_reclaimed_without_starving_later_slots() {
+        let first = adaptive_slot_allowance_ms(100_000, 0, 5_000, 5, 20_000);
+        assert_eq!(first, 19_000);
+        let second = adaptive_slot_allowance_ms(100_000, 4_000, 5_000, 4, 20_000);
+        assert_eq!(second, 22_750);
+        let third = adaptive_slot_allowance_ms(100_000, 26_750, 5_000, 3, 20_000);
+        assert_eq!(third, 22_750);
+    }
+
+    #[test]
+    fn adaptive_charges_inference_and_overhead_to_shared_allowance() {
+        assert_eq!(
+            adaptive_slot_allowance_ms(90_000, 10_000, 6_000, 3, 30_000),
+            24_666
+        );
+        assert_eq!(
+            adaptive_slot_allowance_ms(90_000, 31_000, 6_000, 2, 30_000),
+            26_500
+        );
+    }
+
+    #[test]
+    fn adaptive_preserves_final_reserve_and_refuses_expired_work() {
+        for elapsed in [90_000, 95_000, 100_000, u64::MAX] {
+            assert_eq!(
+                adaptive_slot_allowance_ms(100_000, elapsed, 10_000, 2, 20_000),
+                0
+            );
+        }
+        assert_eq!(adaptive_slot_allowance_ms(100_000, 0, 10_000, 0, 20_000), 0);
+        assert_eq!(
+            adaptive_slot_allowance_ms(100_000, 0, 100_001, 1, 20_000),
+            0
+        );
+    }
+
+    #[test]
+    fn adaptive_burst_caps_apply_for_fast_prefix_and_large_allowance() {
+        assert_eq!(
+            adaptive_slot_allowance_ms(200_000, 10_000, 5_000, 1, 20_000),
+            40_000
+        );
+        assert_eq!(
+            adaptive_slot_allowance_ms(600_000, 0, 5_000, 1, u64::MAX),
+            120_000
+        );
+    }
+
+    #[test]
+    fn adaptive_equal_shares_keep_reserve_for_varied_slot_counts() {
+        for count in [1, 2, 5, 11, 100] {
+            let mut elapsed = 0;
+            let total = 150_000;
+            let reserve = 7_500;
+            for left in (1..=count).rev() {
+                let grant = adaptive_slot_allowance_ms(total, elapsed, reserve, left, 26_000);
+                assert!(grant <= (total - elapsed - reserve) / left as u64);
+                elapsed += grant;
+            }
+            assert!(elapsed <= total - reserve);
+        }
+    }
+
     use std::time::Duration;
+
+    #[test]
+    fn adaptive_inference_cannot_extend_slot_or_evidence_guard() {
+        let _slot = composer_integration::PublicMetadataBudget::start(Duration::from_millis(200));
+        let before = composer_integration::PublicMetadataBudget::remaining().unwrap();
+        {
+            let _inference = composer_integration::PublicMetadataBudget::start(before / 2);
+            let _nested = composer_integration::PublicMetadataBudget::start(Duration::from_secs(5));
+            assert!(composer_integration::PublicMetadataBudget::remaining().unwrap() <= before / 2);
+        }
+        let left = composer_integration::PublicMetadataBudget::remaining().unwrap();
+        assert!(left <= before && left > Duration::ZERO);
+    }
 
     #[test]
     fn slow_registry_leaves_time_for_the_next_route_and_retains_result() {
         let _slot = composer_integration::PublicMetadataBudget::start(Duration::from_secs(2));
-        let (value, expired) = registry_route_budget(true, || {
+        let (value, expired) = registry_route_budget(true, 2, None, || {
             let allocated = composer_integration::PublicMetadataBudget::remaining().unwrap();
             assert!(allocated <= Duration::from_secs(1));
             std::thread::sleep(allocated + Duration::from_millis(10));
@@ -5002,7 +5742,7 @@ mod route_budget_tests {
 
     #[test]
     fn construction_does_not_install_advisory_subdeadline() {
-        let (value, expired) = registry_route_budget(false, || {
+        let (value, expired) = registry_route_budget(false, 2, None, || {
             assert!(composer_integration::PublicMetadataBudget::remaining().is_none());
             42
         });

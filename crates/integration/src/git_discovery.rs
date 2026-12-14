@@ -233,10 +233,21 @@ fn export_priority(intent: &EntrypointIntent, api: &PublicUnaryApi) -> (u8, usiz
         })
         .collect::<BTreeSet<_>>();
     let hit = subject.intersection(&words).count();
-    let direct = !subject.is_empty() && hit == subject.len() && action;
-    let documented = subject
-        .intersection(&semantic_subject_terms(&api.documentation))
-        .count();
+    let documentation_terms = semantic_subject_terms(&api.documentation);
+    let implementation_terms = semantic_subject_terms(&api.implementation_terms.join(" "));
+    let documented = subject.intersection(&documentation_terms).count();
+    let implemented = subject.intersection(&implementation_terms).count();
+    // A generic verb-only export can be a plausible retrieval target when
+    // the SAME callable's documentation and implementation corroborate
+    // the complete requested subject. Neither repository prose nor a
+    // neighboring function can supply this evidence.
+    let documented_action = documentation_terms.contains(&verb)
+        || synonyms.iter().any(|w| documentation_terms.contains(*w));
+    let direct = !subject.is_empty()
+        && ((action && hit == subject.len())
+            || ((action || documented_action)
+                && documented == subject.len()
+                && implemented == subject.len()));
     let typed = api.input == intent.input && api.output == intent.output;
     let predicate = ["is", "has", "can", "check", "validate", "verify"]
         .iter()
@@ -255,12 +266,12 @@ fn export_priority(intent: &EntrypointIntent, api: &PublicUnaryApi) -> (u8, usiz
             4
         } else if direct {
             3
-        } else if !subject.is_empty()
+        } else if (!subject.is_empty()
             && hit == subject.len()
-            && (typed || documented == subject.len())
+            && (typed || documented == subject.len()))
+            || (typed && hit > 0)
+            || (!subject.is_empty() && documented_action && documented == subject.len())
         {
-            2
-        } else if typed && hit > 0 {
             2
         } else {
             1
@@ -437,8 +448,34 @@ fn semantic_compatibility(
                     })
                     .collect::<Vec<_>>();
                 if fields.len() == 1 {
-                    projection = Some(format!("field:{}", fields[0]));
-                    status = "projection_review";
+                    let key = fields[0];
+                    let shapes = non_null_returns
+                        .iter()
+                        .map(|p| {
+                            p.field_shapes
+                                .get(key)
+                                .map(String::as_str)
+                                .unwrap_or("unknown")
+                        })
+                        .collect::<Vec<_>>();
+                    // Literal known non-text fields are not scalar-text projections.
+                    // Mixed/unknown field evidence remains advisory.
+                    if shapes.iter().all(|s| {
+                        matches!(*s, "boolean" | "number" | "object" | "sequence" | "nullish")
+                    }) {
+                        status = "output_conflict";
+                    } else {
+                        projection = Some(format!("field:{key}"));
+                        nullable_projection |= shapes.contains(&"nullish");
+                        status = if shapes
+                            .iter()
+                            .any(|s| matches!(*s, "boolean" | "number" | "object" | "sequence"))
+                        {
+                            "mixed_output_review"
+                        } else {
+                            "projection_review"
+                        };
+                    }
                 } else {
                     status = "output_conflict";
                 }
@@ -456,9 +493,11 @@ fn semantic_compatibility(
                     .filter(|&i| {
                         non_null_returns.iter().all(|p| p.elements.len() == width)
                             && ((docs.len() == width && matches_field(docs[i]))
-                                || non_null_returns
-                                    .iter()
-                                    .all(|p| matches_field(&p.element_labels[i])))
+                                || non_null_returns.iter().all(|p| {
+                                    p.element_labels
+                                        .get(i)
+                                        .is_some_and(|label| matches_field(label))
+                                }))
                             && non_null_returns.iter().any(|p| {
                                 !matches!(
                                     p.elements[i].as_str(),
@@ -482,16 +521,30 @@ fn semantic_compatibility(
                 } else {
                     status = "output_conflict";
                 }
+            } else if !non_null_returns.is_empty()
+                && non_null_returns.iter().all(|p| {
+                    matches!(
+                        p.shape.as_str(),
+                        "object" | "sequence" | "boolean" | "number"
+                    )
+                })
+            {
+                status = "output_conflict";
             } else if f.return_paths.iter().any(|p| {
                 matches!(
                     p.shape.as_str(),
-                    "object" | "sequence" | "boolean" | "number"
+                    "object" | "sequence" | "boolean" | "number" | "nullish"
                 )
             }) {
+                // A mixed success/error path is not proof of impossibility.
+                // Do not promote it to a scalar signature or infer sentinel safety.
+                status = "mixed_output_review";
+            } else if api.output != "unknown"
+                && api.output != "composite_review"
+                && api.output != intent.output
+            {
                 status = "output_conflict";
-            } else if api.output != "unknown" && api.output != intent.output {
-                status = "output_conflict";
-            } else if export_priority(intent, api).0 >= 3 {
+            } else if export_priority(intent, api).0 >= 3 && api.output != "composite_review" {
                 status = "scalar_signature";
             }
         }
@@ -511,6 +564,8 @@ fn semantic_compatibility(
 pub fn current_semantic_compatibility(hint: &ProcessProtocolHint) -> Vec<SemanticCompatibility> {
     entrypoint_intent().map_or_else(Vec::new, |intent| semantic_compatibility(&intent, hint))
 }
+type RankedProcessCandidate = (ProcessGitCandidate, (u8, usize, usize));
+
 fn source_priority(intent: &EntrypointIntent, hint: &ProcessProtocolHint) -> (u8, usize, usize) {
     if !behavior_conflicts(intent, &hint.static_behavior, &hint.local_mime_data).is_empty() {
         return (0, 0, 0);
@@ -524,7 +579,7 @@ fn source_priority(intent: &EntrypointIntent, hint: &ProcessProtocolHint) -> (u8
             match row.map(|r| r.status.as_str()) {
                 Some("input_conflict" | "output_conflict") => (0, 0, 0),
                 // A projection is a reviewable proposal, not a qualified API.
-                Some("projection_review") => (2, 1, 1),
+                Some("projection_review") => (3, 1, 1),
                 _ => export_priority(intent, api),
             }
         })
@@ -573,6 +628,7 @@ pub struct PublicDiscoveryCacheStats {
 #[derive(Default)]
 struct PublicDiscoveryCache {
     values: std::collections::BTreeMap<Vec<String>, CachedMetadata>,
+    in_flight: std::collections::BTreeMap<Vec<String>, std::sync::Arc<std::sync::Condvar>>,
     stats: PublicDiscoveryCacheStats,
 }
 thread_local! {
@@ -606,44 +662,85 @@ pub fn with_public_discovery_cache<T>(
     });
     (result, stats)
 }
+// A per-key reservation releases waiters on success, error or unwind.
+// Never hold the shared cache mutex across transport calls.
+struct MetadataFlight {
+    cache: SharedDiscoveryCache,
+    key: Vec<String>,
+}
+impl Drop for MetadataFlight {
+    fn drop(&mut self) {
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(waiters) = cache.in_flight.remove(&self.key) {
+            waiters.notify_all();
+        }
+    }
+}
+
 fn cached_metadata(
     key: Vec<String>,
     fetch: impl FnOnce() -> Result<CachedMetadata, VerifiedRustError>,
 ) -> Result<CachedMetadata, VerifiedRustError> {
-    let hit = PUBLIC_DISCOVERY_CACHE.with(|cell| {
-        let scope = cell.borrow();
-        let mut cache = scope.as_ref()?.lock().ok()?;
+    use crate::external_discovery::PublicMetadataBudget;
+    use std::time::{Duration, Instant};
+
+    let Some(shared) = PUBLIC_DISCOVERY_CACHE.with(|cell| cell.borrow().clone()) else {
+        return fetch();
+    };
+    let wait_deadline =
+        Instant::now() + PublicMetadataBudget::remaining().unwrap_or(Duration::from_secs(12));
+    let deadline_error =
+        || VerifiedRustError::Dependency("metadata single-flight deadline exhausted".into());
+    let mut cache = shared.lock().expect("metadata cache lock");
+    let _flight = loop {
+        if PublicMetadataBudget::exhausted() {
+            return Err(deadline_error());
+        }
         if let Some(value) = cache.values.get(&key).cloned() {
             cache.stats.hits += 1;
             cache.stats.not_found_hits += usize::from(matches!(value, CachedMetadata::NotFound));
-            Some(value)
-        } else {
-            cache.stats.misses += 1;
-            None
+            return Ok(value);
         }
-    });
-    if let Some(value) = hit {
-        return Ok(value);
-    }
-    let result = fetch()?;
-    PUBLIC_DISCOVERY_CACHE.with(|cell| {
-        if let Some(cache) = cell.borrow().as_ref() {
-            let mut cache = cache.lock().expect("metadata cache lock");
-            let bytes = key.iter().map(String::len).sum::<usize>()
-                + match &result {
-                    CachedMetadata::Present(s) => s.len(),
-                    CachedMetadata::NotFound => 0,
-                };
-            if cache.values.len() < METADATA_CACHE_ENTRIES
-                && bytes <= METADATA_CACHE_BYTES.saturating_sub(cache.stats.bytes)
-                && !cache.values.contains_key(&key)
-            {
-                cache.values.insert(key, result.clone());
-                cache.stats.stored += 1;
-                cache.stats.bytes += bytes;
+        if let Some(waiters) = cache.in_flight.get(&key).cloned() {
+            let remaining = wait_deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(deadline_error());
             }
+            let (next, _) = waiters
+                .wait_timeout(cache, remaining)
+                .expect("metadata cache lock");
+            cache = next;
+            if Instant::now() >= wait_deadline {
+                return Err(deadline_error());
+            }
+        } else {
+            cache
+                .in_flight
+                .insert(key.clone(), std::sync::Arc::new(std::sync::Condvar::new()));
+            cache.stats.misses += 1;
+            break MetadataFlight {
+                cache: shared.clone(),
+                key: key.clone(),
+            };
         }
-    });
+    };
+    drop(cache);
+    let result = fetch()?;
+    let mut cache = shared.lock().expect("metadata cache lock");
+    let bytes = key.iter().map(String::len).sum::<usize>()
+        + match &result {
+            CachedMetadata::Present(s) => s.len(),
+            CachedMetadata::NotFound => 0,
+        };
+    if cache.values.len() < METADATA_CACHE_ENTRIES
+        && bytes <= METADATA_CACHE_BYTES.saturating_sub(cache.stats.bytes)
+        && !cache.values.contains_key(&key)
+    {
+        cache.values.insert(key, result.clone());
+        cache.stats.stored += 1;
+        cache.stats.bytes += bytes;
+    }
+    drop(cache);
     Ok(result)
 }
 // Restrict memoization to exact repo GET requests in the forms generated
@@ -666,6 +763,7 @@ fn repository_get(args: &[&str]) -> bool {
 }
 
 fn pypi_metadata(name: &str) -> Result<CachedMetadata, VerifiedRustError> {
+    crate::ensure_provider_access()?;
     cached_metadata(vec!["pypi".into(), name.into()], || {
         let exe = if cfg!(windows) { "curl.exe" } else { "curl" };
         let mut cmd = Command::new(exe);
@@ -767,6 +865,7 @@ fn staged_search(args: &[&str]) -> Result<String, VerifiedRustError> {
             "invalid staged metadata GET".into(),
         ));
     }
+    crate::ensure_provider_access()?;
     let key = std::iter::once("github-search".to_owned())
         .chain(args.iter().map(|s| s.to_string()))
         .collect();
@@ -796,6 +895,8 @@ fn staged_search(args: &[&str]) -> Result<String, VerifiedRustError> {
     }
 }
 fn gh(args: &[&str]) -> Result<String, VerifiedRustError> {
+    // Even a cached observation is not permission to continue acquisition.
+    crate::ensure_provider_access()?;
     let mut cmd = Command::new("gh");
     cmd.args(args)
         .env("GH_PROMPT_DISABLED", "1")
@@ -1053,6 +1154,119 @@ fn ensure_conclusive_empty(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_metadata_single_flight_concurrent_benchmark() {
+        use std::sync::{
+            Barrier,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use std::time::{Duration, Instant};
+        const ROUNDS: usize = 10;
+        const WORKERS: usize = 3;
+        let calls = AtomicUsize::new(0);
+        let started = Instant::now();
+        let (_, stats) = with_public_discovery_cache(|| {
+            let shared = PUBLIC_DISCOVERY_CACHE.with(|c| c.borrow().clone());
+            for round in 0..ROUNDS {
+                let barrier = Barrier::new(WORKERS);
+                std::thread::scope(|scope| {
+                    for _ in 0..WORKERS {
+                        let shared = shared.clone();
+                        let calls = &calls;
+                        let barrier = &barrier;
+                        scope.spawn(move || {
+                            let _scope =
+                                CacheScope(PUBLIC_DISCOVERY_CACHE.with(|c| c.replace(shared)));
+                            let _budget = crate::external_discovery::PublicMetadataBudget::start(
+                                Duration::from_secs(5),
+                            );
+                            barrier.wait();
+                            let value = cached_metadata(
+                                vec!["benchmark".into(), round.to_string()],
+                                || {
+                                    calls.fetch_add(1, Ordering::SeqCst);
+                                    std::thread::sleep(Duration::from_millis(40));
+                                    Ok(CachedMetadata::Present("fixture".into()))
+                                },
+                            )
+                            .unwrap();
+                            assert!(matches!(value, CachedMetadata::Present(s) if s == "fixture"));
+                        });
+                    }
+                });
+            }
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), ROUNDS);
+        assert_eq!(stats.misses, ROUNDS);
+        assert_eq!(stats.hits, ROUNDS * (WORKERS - 1));
+        println!(
+            "single-flight requests={} lookups={} elapsed_ms={}",
+            calls.load(Ordering::SeqCst),
+            ROUNDS * WORKERS,
+            started.elapsed().as_millis()
+        );
+    }
+
+    #[test]
+    fn discovery_metadata_single_flight_waiter_deadline_and_recovery() {
+        use crate::external_discovery::PublicMetadataBudget;
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let (_, stats) = with_public_discovery_cache(|| {
+            let shared = PUBLIC_DISCOVERY_CACHE.with(|c| c.borrow().clone());
+            let (entered, ready) = mpsc::channel();
+            let (release, hold) = mpsc::channel();
+            std::thread::scope(|scope| {
+                let worker_cache = shared.clone();
+                let leader = scope.spawn(move || {
+                    let _scope =
+                        CacheScope(PUBLIC_DISCOVERY_CACHE.with(|c| c.replace(worker_cache)));
+                    cached_metadata(vec!["shared".into()], || {
+                        entered.send(()).unwrap();
+                        hold.recv_timeout(Duration::from_secs(5)).unwrap();
+                        Err(VerifiedRustError::Dependency("fixture failure".into()))
+                    })
+                });
+                ready.recv_timeout(Duration::from_secs(5)).unwrap();
+                {
+                    let _budget = PublicMetadataBudget::start(Duration::from_millis(50));
+                    assert!(
+                        cached_metadata(vec!["shared".into()], || panic!("duplicate request"))
+                            .is_err()
+                    );
+                }
+                // A different key must remain available while the first fetch is blocked.
+                assert!(
+                    cached_metadata(vec!["other".into()], || Ok(CachedMetadata::NotFound)).is_ok()
+                );
+                release.send(()).unwrap();
+                assert!(leader.join().unwrap().is_err());
+            });
+            assert!(
+                cached_metadata(vec!["shared".into()], || Ok(CachedMetadata::NotFound)).is_ok()
+            );
+            assert!(matches!(
+                cached_metadata(vec!["shared".into()], || panic!("unexpected fetch")).unwrap(),
+                CachedMetadata::NotFound
+            ));
+        });
+        assert_eq!(stats.misses, 3);
+        assert_eq!(stats.hits, 1);
+    }
+
+    #[test]
+    fn discovery_metadata_single_flight_releases_after_unwind() {
+        let (_, stats) = with_public_discovery_cache(|| {
+            let result = std::panic::catch_unwind(|| {
+                let _ = cached_metadata(vec!["panic".into()], || panic!("fixture panic"));
+            });
+            assert!(result.is_err());
+            assert!(cached_metadata(vec!["panic".into()], || Ok(CachedMetadata::NotFound)).is_ok());
+        });
+        assert_eq!(stats.misses, 2);
+        assert_eq!(stats.stored, 1);
+    }
 
     #[test]
     fn discovery_metadata_cache_is_scoped_and_does_not_retain_failures() {
@@ -1322,6 +1536,26 @@ impl ProcessGitCandidate {
                         .collect();
             }
 
+            if self.language == "JavaScript" && entrypoint_intent().is_some() {
+                hint.projection_apis = composer_intelligence::inspect_js_review_callables(&source)
+                    .into_iter()
+                    .filter(|api| {
+                        !hint
+                            .unary_apis
+                            .iter()
+                            .any(|strict| strict.symbol == api.symbol)
+                    })
+                    .map(|api| PublicUnaryApi {
+                        path: self.entrypoint.clone(),
+                        symbol: api.symbol,
+                        declared_name: api.declared_name,
+                        input: "unknown".into(),
+                        output: "composite_review".into(),
+                        implementation_terms: api.implementation_terms,
+                        documentation: api.documentation,
+                    })
+                    .collect();
+            }
             let language = if self.language == "Python" {
                 composer_intelligence::SourceLanguage::Python
             } else {
@@ -1357,10 +1591,9 @@ impl ProcessGitCandidate {
                             "repos/{}/{}/contents/{}?ref={}",
                             repo.owner, repo.name, path, self.commit
                         ),
-                    ]) {
-                        if let Some(profile) = composer_intelligence::inspect_mime_data(&raw) {
-                            hint.local_mime_data.push(profile);
-                        }
+                    ]) && let Some(profile) = composer_intelligence::inspect_mime_data(&raw)
+                    {
+                        hint.local_mime_data.push(profile);
                     }
                 }
             }
@@ -1697,14 +1930,75 @@ pub fn discover_compact_javascript_description_git(
     excluded: &[String],
     counts: &mut DiscoveryRejections,
 ) -> Result<ProcessGitDiscovery, VerifiedRustError> {
-    discover_public_process_git_ordered(
-        query,
-        "JavaScript",
-        8,
-        excluded,
-        counts,
-        ProcessSearchMode::CompactDescription,
-    )
+    if !valid_query(query) {
+        return Err(VerifiedRustError::Unsafe(
+            "invalid description recovery query".into(),
+        ));
+    }
+    recover_description_route(counts, |mode, counts| {
+        discover_public_process_git_ordered(
+            query,
+            "JavaScript",
+            if mode == ProcessSearchMode::CompactDescription {
+                8
+            } else {
+                5
+            },
+            excluded,
+            counts,
+            mode,
+        )
+    })
+}
+
+// A different bounded search ordering may recover an empty or inconclusive
+// description page. Never repeat the same query shape or weaken local
+// repository, pinned-tree, license or protocol admission rules.
+fn recover_description_route(
+    counts: &mut DiscoveryRejections,
+    mut route: impl FnMut(
+        ProcessSearchMode,
+        &mut DiscoveryRejections,
+    ) -> Result<ProcessGitDiscovery, VerifiedRustError>,
+) -> Result<ProcessGitDiscovery, VerifiedRustError> {
+    let initial = route(ProcessSearchMode::CompactDescription, counts);
+    match &initial {
+        Ok(report) if !report.candidates.is_empty() => return initial,
+        Ok(_) => reject(counts, "compact_description_empty"),
+        Err(VerifiedRustError::Dependency(_) | VerifiedRustError::Json(_)) => {
+            reject(counts, "compact_description_inconclusive");
+        }
+        Err(_) => return initial,
+    }
+    use crate::external_discovery::PublicMetadataBudget as Budget;
+    let Some(left) = Budget::remaining().filter(|d| *d >= std::time::Duration::from_millis(1400))
+    else {
+        return initial;
+    };
+    // Keep the remainder available for registry/other requirement-grounded routes.
+    let _alternate = Budget::start(left / 2);
+    reject(counts, "description_alternate_attempted");
+    match route(ProcessSearchMode::RecentDescription, counts) {
+        Ok(mut report) => {
+            // Recover candidates, but do not conceal the first route's uncertainty.
+            report.search_incomplete |= initial
+                .as_ref()
+                .map_or(true, |p| p.search_incomplete || p.inspection_failures > 0);
+            if !report.candidates.is_empty() {
+                reject(counts, "description_alternate_recovered");
+            }
+            Ok(report)
+        }
+        Err(error) => {
+            reject(counts, "description_alternate_failed");
+            if let Ok(mut report) = initial {
+                report.search_incomplete = true;
+                Ok(report)
+            } else {
+                Err(error)
+            }
+        }
+    }
 }
 
 fn predicate_search_terms(query: &str) -> Option<(String, String)> {
@@ -1894,139 +2188,138 @@ pub fn discover_capability_source_git(
             break;
         }
         report.examined += 1;
-        let result =
-            (|| -> Result<Option<(ProcessGitCandidate, (u8, usize, usize))>, VerifiedRustError> {
-                let base = format!("repos/{}/{}", repo.owner, repo.name);
-                let info: serde_json::Value =
-                    serde_json::from_str(&gh(&["api", "--hostname", "github.com", &base])?)?;
-                if info["private"] != false
-                    || info["archived"] != false
-                    || info["language"] != language
-                    || info["size"].as_u64().is_none_or(|n| n > 32768)
-                    || info["html_url"]
-                        .as_str()
-                        .and_then(registry_repo)
-                        .is_none_or(|r| !r.clone_url.eq_ignore_ascii_case(&repo.clone_url))
+        let result = (|| -> Result<Option<RankedProcessCandidate>, VerifiedRustError> {
+            let base = format!("repos/{}/{}", repo.owner, repo.name);
+            let info: serde_json::Value =
+                serde_json::from_str(&gh(&["api", "--hostname", "github.com", &base])?)?;
+            if info["private"] != false
+                || info["archived"] != false
+                || info["language"] != language
+                || info["size"].as_u64().is_none_or(|n| n > 32768)
+                || info["html_url"]
+                    .as_str()
+                    .and_then(registry_repo)
+                    .is_none_or(|r| !r.clone_url.eq_ignore_ascii_case(&repo.clone_url))
+            {
+                reject(counts, "source_index_repository_policy");
+                return Ok(None);
+            }
+            let Some(license) = info["license"]["spdx_id"].as_str().filter(|s| {
+                matches!(
+                    *s,
+                    "MIT" | "Apache-2.0" | "BSD-2-Clause" | "BSD-3-Clause" | "ISC"
+                )
+            }) else {
+                reject(counts, "license_not_allowed_or_missing");
+                return Ok(None);
+            };
+            let pin = gh(&[
+                "api",
+                "--hostname",
+                "github.com",
+                &format!("{base}/commits/HEAD"),
+                "--jq",
+                ".sha",
+            ])?;
+            let pin = pin.trim();
+            if !valid_source_blob(pin) {
+                return Ok(None);
+            }
+            let inventory: serde_json::Value = serde_json::from_str(&gh(&[
+                "api",
+                "--hostname",
+                "github.com",
+                &format!("{base}/git/trees/{pin}?recursive=1"),
+                "--jq",
+                "{truncated:.truncated,entries:(.tree[:257]|map([.path,.type,.mode,(.size//0),.sha]))}",
+            ])?)?;
+            let Some(entries) = inventory["entries"].as_array() else {
+                return Ok(None);
+            };
+            if inventory["truncated"] != false || entries.len() > 256 {
+                reject(counts, "source_index_tree_bound");
+                return Ok(None);
+            }
+            let mut tree: Vec<TreeEntry> = vec![];
+            let mut exact = false;
+            let mut names = BTreeSet::new();
+            for entry in entries {
+                let Some(name) = entry[0].as_str() else {
+                    return Ok(None);
+                };
+                let (Some(kind), Some(mode), Some(size)) =
+                    (entry[1].as_str(), entry[2].as_str(), entry[3].as_u64())
+                else {
+                    return Ok(None);
+                };
+                if !names.insert(name.to_ascii_lowercase()) {
+                    return Ok(None);
+                }
+                if name == path
+                    && kind == "blob"
+                    && mode == "100644"
+                    && (1..=131072).contains(&size)
+                    && entry[4].as_str() == Some(blob)
                 {
-                    reject(counts, "source_index_repository_policy");
+                    exact = true;
+                }
+                tree.push((name.into(), kind.into(), mode.into(), size));
+            }
+            if !exact || !tree_root_license_present(false, &tree) {
+                reject(counts, "source_index_stale_or_license_missing");
+                return Ok(None);
+            }
+            if language == "Python" {
+                // Apply the existing runtime path and initializer gates to
+                // this exact indexed path, not an unrelated top-eight list.
+                let filtered = tree
+                    .iter()
+                    .filter(|(name, _, _, _)| name == path || name.ends_with("/__init__.py"))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let (paths, rejections) =
+                    candidate_paths_with_rejections(false, &filtered, symbol, None);
+                for (reason, n) in rejections {
+                    *counts.entry(reason).or_insert(0) += n;
+                }
+                if !paths.iter().any(|p| p == path) {
                     return Ok(None);
                 }
-                let Some(license) = info["license"]["spdx_id"].as_str().filter(|s| {
-                    matches!(
-                        *s,
-                        "MIT" | "Apache-2.0" | "BSD-2-Clause" | "BSD-3-Clause" | "ISC"
-                    )
-                }) else {
-                    reject(counts, "license_not_allowed_or_missing");
-                    return Ok(None);
-                };
-                let pin = gh(&[
-                    "api",
-                    "--hostname",
-                    "github.com",
-                    &format!("{base}/commits/HEAD"),
-                    "--jq",
-                    ".sha",
-                ])?;
-                let pin = pin.trim();
-                if !valid_source_blob(pin) {
-                    return Ok(None);
-                }
-                let inventory: serde_json::Value = serde_json::from_str(&gh(&[
-                    "api",
-                    "--hostname",
-                    "github.com",
-                    &format!("{base}/git/trees/{pin}?recursive=1"),
-                    "--jq",
-                    "{truncated:.truncated,entries:(.tree[:257]|map([.path,.type,.mode,(.size//0),.sha]))}",
-                ])?)?;
-                let Some(entries) = inventory["entries"].as_array() else {
-                    return Ok(None);
-                };
-                if inventory["truncated"] != false || entries.len() > 256 {
-                    reject(counts, "source_index_tree_bound");
-                    return Ok(None);
-                }
-                let mut tree: Vec<TreeEntry> = vec![];
-                let mut exact = false;
-                let mut names = BTreeSet::new();
-                for entry in entries {
-                    let Some(name) = entry[0].as_str() else {
-                        return Ok(None);
-                    };
-                    let (Some(kind), Some(mode), Some(size)) =
-                        (entry[1].as_str(), entry[2].as_str(), entry[3].as_u64())
-                    else {
-                        return Ok(None);
-                    };
-                    if !names.insert(name.to_ascii_lowercase()) {
-                        return Ok(None);
-                    }
-                    if name == path
-                        && kind == "blob"
-                        && mode == "100644"
-                        && (1..=131072).contains(&size)
-                        && entry[4].as_str() == Some(blob)
-                    {
-                        exact = true;
-                    }
-                    tree.push((name.into(), kind.into(), mode.into(), size));
-                }
-                if !exact || !tree_root_license_present(false, &tree) {
-                    reject(counts, "source_index_stale_or_license_missing");
-                    return Ok(None);
-                }
-                if language == "Python" {
-                    // Apply the existing runtime path and initializer gates to
-                    // this exact indexed path, not an unrelated top-eight list.
-                    let filtered = tree
-                        .iter()
-                        .filter(|(name, _, _, _)| name == path || name.ends_with("/__init__.py"))
-                        .cloned()
-                        .collect::<Vec<_>>();
-                    let (paths, rejections) =
-                        candidate_paths_with_rejections(false, &filtered, symbol, None);
-                    for (reason, n) in rejections {
-                        *counts.entry(reason).or_insert(0) += n;
-                    }
-                    if !paths.iter().any(|p| p == path) {
-                        return Ok(None);
-                    }
-                }
-                let c = ProcessGitCandidate {
-                    repository: repo.clone_url.clone(),
-                    commit: pin.into(),
-                    language: language.into(),
-                    entrypoint: path.into(),
-                    description: info["description"]
-                        .as_str()
-                        .unwrap_or("")
-                        .chars()
-                        .filter(|c| !c.is_control())
-                        .take(240)
-                        .collect(),
-                    declared_license: license.into(),
-                };
-                let h = c.inspect_protocol()?;
-                // An indexed reference/comment alone is not a callable hit.
-                if h.stdin_marker
-                    || h.stdout_marker
-                    || !h.library_export_marker
-                    || !h.unary_apis.iter().any(|a| {
-                        a.symbol.eq_ignore_ascii_case(symbol)
-                            || a.declared_name
-                                .as_deref()
-                                .is_some_and(|n| n.eq_ignore_ascii_case(symbol))
-                    })
-                {
-                    reject(counts, "source_index_export_not_observed");
-                    return Ok(None);
-                }
-                let rank = intent
-                    .as_ref()
-                    .map_or((1, 0, 0), |i| source_priority(i, &h));
-                Ok(Some((c, rank)))
-            })();
+            }
+            let c = ProcessGitCandidate {
+                repository: repo.clone_url.clone(),
+                commit: pin.into(),
+                language: language.into(),
+                entrypoint: path.into(),
+                description: info["description"]
+                    .as_str()
+                    .unwrap_or("")
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(240)
+                    .collect(),
+                declared_license: license.into(),
+            };
+            let h = c.inspect_protocol()?;
+            // An indexed reference/comment alone is not a callable hit.
+            if h.stdin_marker
+                || h.stdout_marker
+                || !h.library_export_marker
+                || !h.unary_apis.iter().any(|a| {
+                    a.symbol.eq_ignore_ascii_case(symbol)
+                        || a.declared_name
+                            .as_deref()
+                            .is_some_and(|n| n.eq_ignore_ascii_case(symbol))
+                })
+            {
+                reject(counts, "source_index_export_not_observed");
+                return Ok(None);
+            }
+            let rank = intent
+                .as_ref()
+                .map_or((1, 0, 0), |i| source_priority(i, &h));
+            Ok(Some((c, rank)))
+        })();
         match result {
             Ok(Some(row)) => ranked.push(row),
             Ok(None) => {}
@@ -2379,6 +2672,7 @@ fn discover_public_process_git_ordered(
 /// npm search is a source-discovery hint only. Registry metadata is untrusted;
 /// the claimed Git commit, source and license must exist on public GitHub.
 fn npm_metadata(path: &str) -> Result<serde_json::Value, VerifiedRustError> {
+    crate::ensure_provider_access()?;
     let exe = if cfg!(windows) { "curl.exe" } else { "curl" };
     let mut cmd = Command::new(exe);
     cmd.args([
@@ -3920,8 +4214,8 @@ pub fn inspect_unary_source(language: &str, path: &str, source: &str) -> Vec<Pub
                 declared_name: api.declared_name,
                 input: "unknown".into(),
                 output: api.output.unwrap_or_else(|| "unknown".into()),
-                implementation_terms: vec![api.parameter],
-                documentation: String::new(),
+                implementation_terms: api.implementation_terms,
+                documentation: api.documentation,
             })
             .collect(),
         "Rust" if path == "src/lib.rs" => rust_unary_apis(source),
@@ -4876,6 +5170,21 @@ mod semantic_projection_tests {
                 .filter(|a| a.output == "composite_review")
                 .collect();
         }
+        if lang == "JavaScript" {
+            h.projection_apis = composer_intelligence::inspect_js_review_callables(source)
+                .into_iter()
+                .filter(|a| !h.unary_apis.iter().any(|strict| strict.symbol == a.symbol))
+                .map(|a| PublicUnaryApi {
+                    path: "index.js".into(),
+                    symbol: a.symbol,
+                    declared_name: a.declared_name,
+                    input: "unknown".into(),
+                    output: "composite_review".into(),
+                    documentation: a.documentation,
+                    implementation_terms: a.implementation_terms,
+                })
+                .collect();
+        }
         h.static_behavior = composer_intelligence::inspect_static_behavior(
             if lang == "Python" {
                 composer_intelligence::SourceLanguage::Python
@@ -4886,6 +5195,259 @@ mod semantic_projection_tests {
         );
         current_semantic_compatibility(&h)
     }
+    #[test]
+    #[ignore = "requires immutable retained Acquisition 15 source fixtures; static parsing only"]
+    fn retained_acquisition15_callable_semantics() {
+        use sha2::{Digest, Sha256};
+        let manifest = std::env::var("COMPOSER_ACQ16_RETAINED_FIXTURES").expect("fixture manifest");
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
+        assert_eq!(rows.len(), 4);
+        for row in rows {
+            let bytes = std::fs::read(row["source_path"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&bytes)),
+                row["sha256"].as_str().unwrap()
+            );
+            let source = std::str::from_utf8(&bytes).unwrap();
+            let slot = row["slot"].as_u64().unwrap();
+            let (purpose, result, lang) = match slot {
+                1 => ("Extract hostname from URL", "hostname", "JavaScript"),
+                3 => (
+                    "Extract registrable domain from hostname",
+                    "registrable_domain",
+                    "Python",
+                ),
+                4 => ("Lookup MIME type from pathname", "mime_type", "JavaScript"),
+                _ => panic!("unexpected fixture slot"),
+            };
+            let semantic = review(purpose, result, lang, source);
+            assert!(
+                !semantic.iter().any(|x| x.status == "scalar_signature"),
+                "{semantic:?}"
+            );
+            if row["repository"].as_str().unwrap().contains("/courlan.") {
+                assert!(
+                    semantic
+                        .iter()
+                        .any(|x| x.projection.as_deref() == Some("index:1")
+                            && x.nullable_projection
+                            && x.requires_review),
+                    "{semantic:?}"
+                );
+            }
+            if row["repository"]
+                .as_str()
+                .unwrap()
+                .contains("/RAG-Project.")
+            {
+                assert!(
+                    semantic
+                        .iter()
+                        .any(|x| x.callable == "get_registrable_domain"
+                            && x.status == "input_conflict"),
+                    "{semantic:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires immutable retained Acquisition 16 source fixtures; static parsing only"]
+    fn retained_acquisition16_callable_semantics() {
+        use sha2::{Digest, Sha256};
+        let manifest = std::env::var("COMPOSER_ACQ17_RETAINED_FIXTURES").expect("fixture manifest");
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
+        assert_eq!(rows.len(), 5);
+        for row in rows {
+            let bytes = std::fs::read(row["source_path"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&bytes)),
+                row["sha256"].as_str().unwrap()
+            );
+            let source = std::str::from_utf8(&bytes).unwrap();
+            let (purpose, result, lang) = match row["slot"].as_u64().unwrap() {
+                2 => (
+                    "Extract pathname from normalized absolute URL",
+                    "pathname",
+                    "JavaScript",
+                ),
+                3 => (
+                    "Extract registrable domain from hostname",
+                    "registrable_domain",
+                    "Python",
+                ),
+                4 => (
+                    "Lookup MIME media type from pathname extension",
+                    "media_type",
+                    "JavaScript",
+                ),
+                _ => panic!("unexpected fixture slot"),
+            };
+            let semantics = review(purpose, result, lang, source);
+            assert!(
+                !semantics.iter().any(|x| x.status == "scalar_signature"),
+                "{semantics:?}"
+            );
+            if row["entrypoint"] == "courlan/hosts.py" {
+                assert!(
+                    semantics
+                        .iter()
+                        .any(|x| x.projection.as_deref() == Some("index:1")
+                            && x.nullable_projection
+                            && x.requires_review)
+                );
+            }
+            if row["repository"]
+                .as_str()
+                .unwrap()
+                .contains("/pathname-match.")
+            {
+                let apis = inspect_unary_source("JavaScript", "index.js", source);
+                assert!(apis.iter().any(|a| a.documentation.contains("strip")
+                    && a.implementation_terms.contains(&"replace".into())));
+                let behavior = composer_intelligence::inspect_static_behavior(
+                    composer_intelligence::SourceLanguage::JavaScript,
+                    source,
+                );
+                assert!(
+                    behavior
+                        .flags
+                        .contains("possible_trailing_character_removal")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn callable_documentation_requires_same_callable_implementation_corroboration() {
+        let _scope = scoped_entrypoint_contract(
+            "Extract checksum from payload",
+            "text",
+            "text",
+            "checksum",
+            "offline",
+        );
+        let intent = entrypoint_intent().unwrap();
+        let mut api = PublicUnaryApi {
+            path: "api.py".into(),
+            symbol: "get".into(),
+            declared_name: None,
+            input: "text".into(),
+            output: "text".into(),
+            documentation: "Extract checksum from payload".into(),
+            implementation_terms: vec!["checksum".into()],
+        };
+        assert_eq!(export_priority(&intent, &api).0, 4);
+        api.implementation_terms = vec!["title".into()];
+        assert!(export_priority(&intent, &api).0 < 3);
+        api.implementation_terms = vec!["checksum".into()];
+        api.output = "boolean".into();
+        assert_eq!(export_priority(&intent, &api).0, 0);
+    }
+
+    #[test]
+    #[ignore = "requires immutable retained source fixtures; static parsing only"]
+    fn retained_acquisition18_projection_and_mixed_returns() {
+        use sha2::{Digest, Sha256};
+        let path = std::env::var("COMPOSER_ACQ19_RETAINED_FIXTURES").unwrap();
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(rows.len(), 3);
+        for row in rows {
+            let bytes = std::fs::read(row["source_path"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                format!("{:x}", Sha256::digest(&bytes)),
+                row["sha256"].as_str().unwrap()
+            );
+            let src = std::str::from_utf8(&bytes).unwrap();
+            let repo = row["repository"].as_str().unwrap();
+            if repo.contains("/mime-types.") {
+                let r = review(
+                    "Lookup MIME media type from pathname extension",
+                    "media_type",
+                    "JavaScript",
+                    src,
+                );
+                assert!(
+                    r.iter().any(|x| x.callable == "lookup"
+                        && x.status == "mixed_output_review"
+                        && x.requires_review),
+                    "{r:?}"
+                );
+            } else if repo.contains("/url-parse-lax.") {
+                let r = review(
+                    "Extract pathname from normalized absolute URL",
+                    "pathname",
+                    "JavaScript",
+                    src,
+                );
+                assert!(
+                    r.iter()
+                        .any(|x| x.projection.as_deref() == Some("field:pathname")
+                            && x.requires_review
+                            && x.status == "projection_review"),
+                    "{r:?}"
+                );
+                assert!(inspect_unary_source("JavaScript", "index.js", src).is_empty());
+            } else {
+                assert!(repo.contains("/splitted-url."));
+                let r = review("Extract hostname from URL", "hostname", "JavaScript", src);
+                assert!(r.iter().all(|x| x.status != "scalar_signature"), "{r:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_return_paths_do_not_create_false_definitive_rejection() {
+        let r = review(
+            "Lookup label from text",
+            "label",
+            "JavaScript",
+            "export function lookup(x){if(!x)return false;return 'label'}",
+        );
+        assert!(
+            r.iter()
+                .any(|x| x.status == "mixed_output_review" && x.requires_review),
+            "{r:?}"
+        );
+        let r = review(
+            "Lookup label from text",
+            "label",
+            "JavaScript",
+            "export function lookup(x){if(!x)return false;return true}",
+        );
+        assert!(r.iter().any(|x| x.status == "output_conflict"), "{r:?}");
+    }
+
+    #[test]
+    fn named_object_field_must_not_be_known_non_text() {
+        let r = review(
+            "Extract label from text",
+            "label",
+            "JavaScript",
+            "export function getLabel(x){return {label:42}}",
+        );
+        assert!(
+            r.iter()
+                .any(|x| x.status == "output_conflict" && x.projection.is_none()),
+            "{r:?}"
+        );
+        let r = review(
+            "Extract label from text",
+            "label",
+            "JavaScript",
+            "export function getLabel(x, options){return {label:x, other:options}}",
+        );
+        assert!(
+            r.iter().any(|x| x.status == "projection_review"
+                && x.requires_review
+                && x.projection.as_deref() == Some("field:label")),
+            "{r:?}"
+        );
+    }
+
     #[test]
     fn object_projection_has_source_line_evidence() {
         let r = review(
@@ -5063,5 +5625,90 @@ mod acquisition14_semantic_tests {
             );
             assert!(behavior_conflicts(&intent, &b, &[]).contains(&flag.to_owned()));
         }
+    }
+}
+
+#[cfg(test)]
+mod acquisition15_description_recovery_tests {
+    use super::*;
+    fn empty() -> ProcessGitDiscovery {
+        ProcessGitDiscovery {
+            query: "format label".into(),
+            language: "JavaScript".into(),
+            candidates: vec![],
+            examined: 0,
+            inspection_failures: 0,
+            search_incomplete: false,
+        }
+    }
+    fn candidate() -> ProcessGitCandidate {
+        ProcessGitCandidate {
+            repository: "https://github.com/example/fixture.git".into(),
+            commit: "a".repeat(40),
+            language: "JavaScript".into(),
+            entrypoint: "index.js".into(),
+            description: "fixture".into(),
+            declared_license: "MIT".into(),
+        }
+    }
+    #[test]
+    fn inconclusive_route_can_recover_without_erasing_failure() {
+        use crate::external_discovery::PublicMetadataBudget as Budget;
+        let _guard = Budget::start(std::time::Duration::from_secs(4));
+        let mut calls = 0;
+        let mut counts = DiscoveryRejections::new();
+        let report = recover_description_route(&mut counts, |mode, _| {
+            calls += 1;
+            if mode == ProcessSearchMode::CompactDescription {
+                Err(VerifiedRustError::Dependency("fixture outage".into()))
+            } else {
+                assert!(Budget::remaining().unwrap() <= std::time::Duration::from_secs(2));
+                let mut r = empty();
+                r.candidates.push(candidate());
+                Ok(r)
+            }
+        })
+        .unwrap();
+        assert_eq!(calls, 2);
+        assert_eq!(report.candidates.len(), 1);
+        assert!(report.search_incomplete);
+        assert_eq!(counts["compact_description_inconclusive"], 1);
+        assert_eq!(counts["description_alternate_recovered"], 1);
+    }
+    #[test]
+    fn nonempty_or_unsafe_route_is_not_repeated() {
+        let _guard = crate::external_discovery::PublicMetadataBudget::start(
+            std::time::Duration::from_secs(4),
+        );
+        for unsafe_input in [false, true] {
+            let mut calls = 0;
+            let mut counts = DiscoveryRejections::new();
+            let result = recover_description_route(&mut counts, |_, _| {
+                calls += 1;
+                if unsafe_input {
+                    Err(VerifiedRustError::Unsafe("fixture".into()))
+                } else {
+                    let mut r = empty();
+                    r.candidates.push(candidate());
+                    Ok(r)
+                }
+            });
+            assert_eq!(calls, 1);
+            assert_eq!(result.is_err(), unsafe_input);
+        }
+    }
+    #[test]
+    fn exhausted_budget_never_launches_alternate() {
+        let _guard =
+            crate::external_discovery::PublicMetadataBudget::start(std::time::Duration::ZERO);
+        let mut calls = 0;
+        let mut counts = DiscoveryRejections::new();
+        let result = recover_description_route(&mut counts, |_, _| {
+            calls += 1;
+            Ok(empty())
+        })
+        .unwrap();
+        assert!(result.candidates.is_empty());
+        assert_eq!(calls, 1);
     }
 }
