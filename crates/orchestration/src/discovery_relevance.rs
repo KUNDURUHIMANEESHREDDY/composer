@@ -182,7 +182,9 @@ pub(crate) fn semantic_recovery_query(purpose: &str) -> Option<String> {
             continue;
         }
         words.push(word);
-        if words.len() == 4 { break; }
+        if words.len() == 4 {
+            break;
+        }
     }
     let query = words.join(" ");
     (words.len() >= 2 && query.len() <= 64).then_some(query)
@@ -194,9 +196,22 @@ mod semantic_recovery_tests {
 
     #[test]
     fn full_operation_beats_partial_helpers_and_unrelated_tools() {
-        let rank = |name| semantic_callable_tier("Normalize absolute HTTP(S) URL", "normalized_url", "text", name);
+        let rank = |name| {
+            semantic_callable_tier(
+                "Normalize absolute HTTP(S) URL",
+                "normalized_url",
+                "text",
+                name,
+            )
+        };
         assert_eq!(rank("normalize_url"), 3);
-        for name in ["normalize_fragment", "normalize_host", "normalize_path", "classify_url", "analyze_url"] {
+        for name in [
+            "normalize_fragment",
+            "normalize_host",
+            "normalize_path",
+            "classify_url",
+            "analyze_url",
+        ] {
             assert!(rank(name) < rank("normalize_url"));
         }
     }
@@ -207,14 +222,26 @@ mod semantic_recovery_tests {
         assert_eq!(rank("getHostname"), 3);
         assert_eq!(rank("isAbsoluteUrl"), 0);
         assert!(rank("resolvePathname") < rank("getHostname"));
-        assert_eq!(semantic_callable_tier("Check URL", "valid", "boolean", "isAbsoluteUrl"), 1);
+        assert_eq!(
+            semantic_callable_tier("Check URL", "valid", "boolean", "isAbsoluteUrl"),
+            1
+        );
     }
 
     #[test]
     fn recovery_keeps_technical_subject_and_stays_bounded() {
-        assert_eq!(semantic_recovery_query("Lookup MIME media type from pathname extension").as_deref(), Some("lookup mime media type"));
-        assert_eq!(semantic_recovery_query("Extract hostname from normalized absolute URL").as_deref(), Some("extract hostname url"));
-        assert_eq!(semantic_recovery_query("Normalize absolute HTTP(S) URL").as_deref(), Some("normalize http url"));
+        assert_eq!(
+            semantic_recovery_query("Lookup MIME media type from pathname extension").as_deref(),
+            Some("lookup mime media type")
+        );
+        assert_eq!(
+            semantic_recovery_query("Extract hostname from normalized absolute URL").as_deref(),
+            Some("extract hostname url")
+        );
+        assert_eq!(
+            semantic_recovery_query("Normalize absolute HTTP(S) URL").as_deref(),
+            Some("normalize http url")
+        );
         assert_eq!(semantic_recovery_query("x"), None);
     }
 }
