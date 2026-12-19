@@ -1,0 +1,68 @@
+{
+  "number-to-words": {
+    "python_image_id": "sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7",
+    "node_image_id": "sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694",
+    "approved_sources": [
+      {
+        "repository": "https://github.com/bendrucker/parse-int.git",
+        "commit": "65aa75418551570a249817ab1b6fe103441ad6da",
+        "entrypoint": "index.js",
+        "license_reviewed": true
+      },
+      {
+        "repository": "https://github.com/RealAoss/spelledout.git",
+        "commit": "f3353e0eb89c4ff48dca89fda8641050c93ce88c",
+        "entrypoint": "src/spelledout/api.py",
+        "license_reviewed": true
+      }
+    ],
+    "manifest_provisioning": {
+      "python_cache": "C:/composer-caches/empty-python-cache",
+      "npm_cache": "C:/composer-caches/number-to-words-npm-cache"
+    }
+  },
+  "roman-parity": {
+    "python_image_id": "sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7",
+    "node_image_id": "sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694",
+    "approved_sources": [
+      {
+        "repository": "https://github.com/jcarbaugh/python-serpente.git",
+        "commit": "33f19c7a26a1a71698238278b7d2e3e22f6bb782",
+        "entrypoint": "serpente.py",
+        "license_reviewed": true
+      },
+      {
+        "repository": "https://github.com/i-voted-for-trump/is-even.git",
+        "commit": "a94a9be2783fdd77fa37195e4fabb22fc51e573e",
+        "entrypoint": "index.js",
+        "license_reviewed": true
+      }
+    ],
+    "manifest_provisioning": {
+      "python_cache": "C:/composer-caches/empty-python-cache",
+      "npm_cache": "C:/composer-caches/roman-parity-npm-cache"
+    }
+  },
+  "entity-escape": {
+    "python_image_id": "sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7",
+    "node_image_id": "sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694",
+    "approved_sources": [
+      {
+        "repository": "https://github.com/PtechAmanja/codecrafter.git",
+        "commit": "57b1c094aa77749e8daeaad918c88b6335e96dde",
+        "entrypoint": "codecrafter/modules/html_module.py",
+        "license_reviewed": true
+      },
+      {
+        "repository": "https://github.com/jstransformers/jstransformer-escape-html.git",
+        "commit": "0f03a5e07c889b5543442b22e214e0fb50174ae6",
+        "entrypoint": "index.js",
+        "license_reviewed": true
+      }
+    ],
+    "manifest_provisioning": {
+      "python_cache": "C:/composer-caches/empty-python-cache",
+      "npm_cache": "C:/composer-caches/entity-escape-npm-cache"
+    }
+  }
+}

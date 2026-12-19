@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use thiserror::Error;
 
@@ -7,6 +7,7 @@ use crate::{
     model::{
         ImportDependency, ImportResolution, Symbol, SymbolKind, SymbolReference, SymbolResolution,
     },
+    static_behavior::StaticBehavior,
 };
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -18,6 +19,10 @@ pub struct FeatureCandidate {
     /// Lexical relevance score from 0 to 100. This is a ranking hint, not proof.
     pub score: u8,
     pub matched_terms: Vec<String>,
+    /// Call graph centrality score (0.0-1.0), higher = more central
+    pub centrality: Option<f32>,
+    /// Static behavior flags detected in this symbol's file
+    pub behavior_flags: Vec<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -28,9 +33,13 @@ pub struct FeatureBoundary {
     pub seed_symbol_ids: Vec<String>,
     pub included_files: Vec<std::path::PathBuf>,
     pub included_symbol_ids: Vec<String>,
+    /// Symbols grouped by file for finer-grained boundary tracking
+    pub included_symbols_by_file: BTreeMap<std::path::PathBuf, Vec<String>>,
     pub unresolved_imports: Vec<ImportDependency>,
     pub unfollowed_symbol_references: Vec<SymbolReference>,
     pub warnings: Vec<String>,
+    /// Summary of static behavior flags across included files
+    pub static_behavior_summary: BTreeMap<String, usize>,
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -68,12 +77,18 @@ pub fn recommend_feature_seeds(
         return Vec::new();
     }
 
+    // Build call graph adjacency for centrality computation
+    let centrality = compute_call_graph_centrality(graph);
+
+    // Pre-compute static behavior per file for runtime capability signals
+    let file_behaviors = compute_file_behaviors(graph);
+
     let candidates = graph
         .symbols
         .iter()
         .filter(|symbol| !excluded_source_path(symbol, &excluded))
         .filter(|symbol| seeks_tests || !is_test_source(&symbol.file_path))
-        .filter_map(|symbol| score_symbol(symbol, &terms))
+        .filter_map(|symbol| score_symbol(symbol, &terms, &centrality, &file_behaviors))
         .filter(|candidate| candidate.score > 0)
         .collect::<Vec<_>>();
 
@@ -82,6 +97,13 @@ pub fn recommend_feature_seeds(
         right
             .score
             .cmp(&left.score)
+            .then_with(|| {
+                right
+                    .centrality
+                    .unwrap_or(0.0)
+                    .partial_cmp(&left.centrality.unwrap_or(0.0))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
             .then_with(|| left.file_path.cmp(&right.file_path))
             .then_with(|| left.name.cmp(&right.name))
     });
@@ -304,15 +326,30 @@ pub fn analyze_feature_boundary(
         description: description.to_owned(),
         boundary_strategy: "conservative_file_dependency_closure".to_owned(),
         seed_symbol_ids: seed_symbol_ids.to_vec(),
-        included_files: included_files.into_iter().collect(),
+        included_files: included_files.iter().cloned().collect(),
         included_symbol_ids: included_symbols.into_iter().collect(),
+        included_symbols_by_file: included_symbols_by_file(&included_files, graph),
         unresolved_imports,
         unfollowed_symbol_references: unfollowed_references,
         warnings,
+        static_behavior_summary: summarize_static_behavior(&included_files, graph),
     })
 }
 
-fn score_symbol(symbol: &Symbol, terms: &[String]) -> Option<FeatureCandidate> {
+/// Extract documentation/docstring for a symbol from source
+fn extract_documentation(_symbol: &Symbol, _graph: &RepositoryGraph) -> String {
+    // Find the file's source - we don't have it in the graph currently
+    // This is a placeholder; in practice we'd need to read the file or store docs in the graph
+    String::new()
+}
+
+/// Score a symbol with enhanced ranking: lexical + centrality + kind weight + behavior
+fn score_symbol(
+    symbol: &Symbol,
+    terms: &[String],
+    centrality: &HashMap<String, f32>,
+    file_behaviors: &HashMap<std::path::PathBuf, StaticBehavior>,
+) -> Option<FeatureCandidate> {
     let mut searchable = format!(
         "{} {} {}",
         symbol.name,
@@ -335,17 +372,54 @@ fn score_symbol(symbol: &Symbol, terms: &[String]) -> Option<FeatureCandidate> {
         return None;
     }
 
-    let score = ((matched_terms.len() as f32 / terms.len() as f32) * 100.0)
+    // Base lexical score (0-100)
+    let lexical_score = ((matched_terms.len() as f32 / terms.len() as f32) * 100.0)
         .round()
         .clamp(1.0, 100.0) as u8;
+
+    // Symbol kind weight (functions/methods are more likely to be implementation entry points)
+    let kind_weight = match symbol.kind {
+        SymbolKind::Function => 1.2,
+        SymbolKind::Method => 1.15,
+        SymbolKind::Class => 1.1,
+        SymbolKind::Struct => 1.05,
+        SymbolKind::Trait => 1.1,
+        SymbolKind::Interface => 1.1,
+        SymbolKind::Module => 1.0,
+        SymbolKind::Constant => 0.9,
+        SymbolKind::Variable => 0.85,
+        SymbolKind::Enum => 0.95,
+        SymbolKind::TypeAlias => 0.9,
+        SymbolKind::Macro => 1.0,
+    };
+
+    // Centrality bonus (0-10 points)
+    let centrality_score = centrality
+        .get(&symbol.id)
+        .map(|c| (c * 100.0).round() as u8)
+        .unwrap_or(0)
+        .min(10);
+
+    // Combine scores
+    let combined = ((lexical_score as f32 * kind_weight) + centrality_score as f32)
+        .round()
+        .clamp(1.0, 100.0) as u8;
+
+    // Get behavior flags for this symbol's file
+    let behavior_flags = file_behaviors
+        .get(&symbol.file_path)
+        .map(|b| b.flags.iter().cloned().collect())
+        .unwrap_or_default();
 
     Some(FeatureCandidate {
         symbol_id: symbol.id.clone(),
         name: symbol.name.clone(),
         kind: symbol.kind,
         file_path: symbol.file_path.clone(),
-        score,
+        score: combined,
         matched_terms,
+        centrality: centrality.get(&symbol.id).copied(),
+        behavior_flags,
     })
 }
 
@@ -505,6 +579,143 @@ fn is_valid_capability_id(value: &str) -> bool {
         })
 }
 
+/// Compute approximate PageRank centrality on the call graph
+fn compute_call_graph_centrality(graph: &RepositoryGraph) -> HashMap<String, f32> {
+    use std::collections::HashMap;
+
+    // Build adjacency: symbol_id -> Vec<target_symbol_id>
+    let mut adj: HashMap<String, Vec<String>> = HashMap::new();
+    let mut all_symbols: HashSet<String> = HashSet::new();
+
+    for symbol in &graph.symbols {
+        all_symbols.insert(symbol.id.clone());
+        adj.entry(symbol.id.clone()).or_default();
+    }
+
+    for reference in &graph.references {
+        if let (Some(from), Some(to)) = (&reference.from_symbol_id, &reference.resolved_symbol_id) {
+            if matches!(
+                reference.resolution,
+                SymbolResolution::ScopedNameMatch
+                    | SymbolResolution::SameFileNameMatch
+                    | SymbolResolution::UniqueNameMatch
+            ) {
+                adj.entry(from.clone()).or_default().push(to.clone());
+            }
+        }
+    }
+
+    // PageRank with damping factor
+    let damping = 0.85;
+    let n = all_symbols.len() as f32;
+    if n == 0.0 {
+        return HashMap::new();
+    }
+
+    let mut rank: HashMap<String, f32> = all_symbols
+        .iter()
+        .map(|id| (id.clone(), 1.0 / n))
+        .collect();
+
+    // Iterate until convergence (max 50 iterations)
+    for _ in 0..50 {
+        let mut new_rank = HashMap::new();
+        let mut dangling_sum = 0.0;
+
+        // Sum ranks of dangling nodes (no outgoing edges)
+        for (id, targets) in &adj {
+            if targets.is_empty() {
+                dangling_sum += rank.get(id).copied().unwrap_or(0.0);
+            }
+        }
+
+        for id in &all_symbols {
+            let mut sum = 0.0;
+            // Find incoming edges
+            for (from, targets) in &adj {
+                if targets.contains(id) {
+                    let from_rank = rank.get(from).copied().unwrap_or(0.0);
+                    let out_degree = targets.len() as f32;
+                    if out_degree > 0.0 {
+                        sum += from_rank / out_degree;
+                    }
+                }
+            }
+            // Add dangling contribution distributed evenly
+            sum += dangling_sum / n;
+            new_rank.insert(id.clone(), (1.0 - damping) / n + damping * sum);
+        }
+
+        // Check convergence
+        let diff: f32 = all_symbols
+            .iter()
+            .map(|id| (new_rank[id] - rank[id]).abs())
+            .sum();
+        rank = new_rank;
+        if diff < 1e-6 {
+            break;
+        }
+    }
+
+    rank
+}
+
+/// Compute static behavior flags per file for runtime capability signals
+fn compute_file_behaviors(graph: &RepositoryGraph) -> HashMap<std::path::PathBuf, StaticBehavior> {
+    let mut behaviors = HashMap::new();
+    for file in &graph.files {
+        if file.static_behavior.parsed {
+            behaviors.insert(file.path.clone(), file.static_behavior.clone());
+        }
+    }
+    behaviors
+}
+
+/// Group included symbols by file for finer-grained boundary tracking
+fn included_symbols_by_file(
+    included_files: &BTreeSet<std::path::PathBuf>,
+    graph: &RepositoryGraph,
+) -> BTreeMap<std::path::PathBuf, Vec<String>> {
+    let mut by_file: BTreeMap<std::path::PathBuf, Vec<String>> = BTreeMap::new();
+    for symbol in &graph.symbols {
+        if included_files.contains(&symbol.file_path) {
+            by_file
+                .entry(symbol.file_path.clone())
+                .or_default()
+                .push(symbol.id.clone());
+        }
+    }
+    by_file
+}
+
+/// Summarize static behavior across included files
+fn summarize_static_behavior(
+    included_files: &BTreeSet<std::path::PathBuf>,
+    graph: &RepositoryGraph,
+) -> BTreeMap<String, usize> {
+    let mut summary = BTreeMap::new();
+    for file in &graph.files {
+        if included_files.contains(&file.path) && file.static_behavior.parsed {
+            for flag in &file.static_behavior.flags {
+                *summary.entry(flag.clone()).or_default() += 1;
+            }
+            for import in &file.static_behavior.imports {
+                *summary.entry(format!("import:{}", import)).or_default() += 1;
+            }
+            for call in &file.static_behavior.calls {
+                *summary.entry(format!("call:{}", call)).or_default() += 1;
+            }
+        }
+    }
+    summary
+}
+
+/// Check if a file has a likely docstring/documentation for a symbol
+fn has_meaningful_docs(_symbol: &Symbol, _graph: &RepositoryGraph) -> bool {
+    // Placeholder - would need source text
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -562,6 +773,7 @@ mod tests {
                     line_count: 10,
                     has_syntax_errors: false,
                     syntax_error_count: 0,
+                    static_behavior: Default::default(),
                 },
                 AnalyzedFile {
                     path: PathBuf::from("src/token.rs"),
@@ -570,6 +782,7 @@ mod tests {
                     line_count: 8,
                     has_syntax_errors: false,
                     syntax_error_count: 0,
+                    static_behavior: Default::default(),
                 },
                 AnalyzedFile {
                     path: PathBuf::from("src/audit.rs"),
@@ -578,6 +791,7 @@ mod tests {
                     line_count: 4,
                     has_syntax_errors: false,
                     syntax_error_count: 0,
+                    static_behavior: Default::default(),
                 },
             ],
             symbols: vec![authentication, verify, unrelated],
@@ -746,5 +960,104 @@ mod tests {
     fn rejects_empty_seeds() {
         let result = analyze_feature_boundary(&graph(), "authentication", "Authenticate", &[]);
         assert!(matches!(result, Err(BoundaryError::NoSeedSymbols)));
+    }
+
+    #[test]
+    fn centrality_prefers_highly_called_symbols() {
+        let mut g = graph();
+        // Add more callers to verify_token to increase its centrality
+        g.symbols.push(Symbol {
+            id: "sym-caller1".to_owned(),
+            name: "caller_one".to_owned(),
+            kind: SymbolKind::Function,
+            file_path: PathBuf::from("src/caller1.rs"),
+            start_byte: 0,
+            end_byte: 20,
+            start_line: 1,
+            end_line: 2,
+            parent_symbol_id: None,
+        });
+        g.symbols.push(Symbol {
+            id: "sym-caller2".to_owned(),
+            name: "caller_two".to_owned(),
+            kind: SymbolKind::Function,
+            file_path: PathBuf::from("src/caller2.rs"),
+            start_byte: 0,
+            end_byte: 20,
+            start_line: 1,
+            end_line: 2,
+            parent_symbol_id: None,
+        });
+        g.files.push(AnalyzedFile {
+            path: PathBuf::from("src/caller1.rs"),
+            language: crate::SourceLanguage::Rust,
+            size_bytes: 50,
+            line_count: 5,
+            has_syntax_errors: false,
+            syntax_error_count: 0,
+            static_behavior: Default::default(),
+        });
+        g.files.push(AnalyzedFile {
+            path: PathBuf::from("src/caller2.rs"),
+            language: crate::SourceLanguage::Rust,
+            size_bytes: 50,
+            line_count: 5,
+            has_syntax_errors: false,
+            syntax_error_count: 0,
+            static_behavior: Default::default(),
+        });
+        g.references.push(SymbolReference {
+            source_file: PathBuf::from("src/caller1.rs"),
+            from_symbol_id: Some("sym-caller1".to_owned()),
+            target_name: "verify_token".to_owned(),
+            line: 1,
+            resolved_symbol_id: Some("sym-verify".to_owned()),
+            resolution: SymbolResolution::UniqueNameMatch,
+        });
+        g.references.push(SymbolReference {
+            source_file: PathBuf::from("src/caller2.rs"),
+            from_symbol_id: Some("sym-caller2".to_owned()),
+            target_name: "verify_token".to_owned(),
+            line: 1,
+            resolved_symbol_id: Some("sym-verify".to_owned()),
+            resolution: SymbolResolution::UniqueNameMatch,
+        });
+
+        let candidates = recommend_feature_seeds(&g, "auth", "verify token", 5);
+        let verify_candidate = candidates.iter().find(|c| c.symbol_id == "sym-verify").unwrap();
+        let auth_candidate = candidates.iter().find(|c| c.symbol_id == "sym-auth").unwrap();
+        // verify_token should have higher centrality due to more callers
+        assert!(verify_candidate.centrality.unwrap() > auth_candidate.centrality.unwrap());
+    }
+
+    #[test]
+    fn kind_weight_prefers_functions_over_variables() {
+        let mut g = graph();
+        g.symbols.push(Symbol {
+            id: "sym-const".to_owned(),
+            name: "authenticate_user".to_owned(), // Same name as function
+            kind: SymbolKind::Constant,
+            file_path: PathBuf::from("src/config.rs"),
+            start_byte: 0,
+            end_byte: 10,
+            start_line: 1,
+            end_line: 1,
+            parent_symbol_id: None,
+        });
+        g.files.push(AnalyzedFile {
+            path: PathBuf::from("src/config.rs"),
+            language: crate::SourceLanguage::Rust,
+            size_bytes: 30,
+            line_count: 3,
+            has_syntax_errors: false,
+            syntax_error_count: 0,
+            static_behavior: Default::default(),
+        });
+
+        let candidates = recommend_feature_seeds(&g, "auth", "authenticate user", 5);
+        let func = candidates.iter().find(|c| c.symbol_id == "sym-auth").unwrap();
+        let const_sym = candidates.iter().find(|c| c.symbol_id == "sym-const").unwrap();
+        // Function should score higher than constant with same name
+        assert!(func.score > const_sym.score);
     }
 }
