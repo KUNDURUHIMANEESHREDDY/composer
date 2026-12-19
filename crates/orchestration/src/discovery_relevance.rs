@@ -135,16 +135,21 @@ pub(crate) fn semantic_callable_tier(
         .any(|verb| {
             lower == *verb
                 || lower.starts_with(&format!("{verb}_"))
-                || name.strip_prefix(*verb).is_some_and(|tail| {
-                    tail.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-                })
+                || name
+                    .strip_prefix(*verb)
+                    .is_some_and(|tail| tail.chars().next().is_some_and(|c| c.is_ascii_uppercase()))
         });
     if output_kind != "boolean" && predicate {
         return 0;
     }
     let subject: BTreeSet<_> = terms(output)
         .into_iter()
-        .filter(|t| !matches!(t.as_str(), "raw" | "normalized" | "result" | "value" | "input" | "output" | "text" | "string"))
+        .filter(|t| {
+            !matches!(
+                t.as_str(),
+                "raw" | "normalized" | "result" | "value" | "input" | "output" | "text" | "string"
+            )
+        })
         .collect();
     let names = terms(name);
     if subject.is_empty() {
@@ -154,7 +159,11 @@ pub(crate) fn semantic_callable_tier(
     if !matches_subject {
         return 1;
     }
-    let verb = purpose.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    let verb = purpose
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
     let aliases: &[&str] = match verb.as_str() {
         "extract" => &["extract", "get", "parse", "read"],
         "normalize" => &["normalize", "canonicalize"],
@@ -176,7 +185,10 @@ pub(crate) fn semantic_recovery_query(purpose: &str) -> Option<String> {
     for raw in purpose.split(|c: char| !c.is_ascii_alphanumeric()) {
         let word = raw.to_ascii_lowercase();
         if !(3..=24).contains(&word.len())
-            || matches!(word.as_str(), "the" | "and" | "from" | "with" | "using" | "without" | "absolute" | "normalized")
+            || matches!(
+                word.as_str(),
+                "the" | "and" | "from" | "with" | "using" | "without" | "absolute" | "normalized"
+            )
             || words.contains(&word)
         {
             continue;

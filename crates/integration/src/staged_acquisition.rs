@@ -1079,30 +1079,32 @@ fn run_inspection_schedule<T: Send, R: Send>(
         let (send, receive) = std::sync::mpsc::channel();
         loop {
             let mut dispatched = false;
-            while !stopped {
-                let left = deadline.saturating_duration_since(Instant::now());
-                let cap = if left < Duration::from_secs(2) {
-                    1
-                } else {
-                    MAX_INSPECTION_WORKERS
-                };
-                if left < Duration::from_millis(700) || active >= cap {
-                    break;
+            if !stopped {
+                loop {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    let cap = if left < Duration::from_secs(2) {
+                        1
+                    } else {
+                        MAX_INSPECTION_WORKERS
+                    };
+                    if left < Duration::from_millis(700) || active >= cap {
+                        break;
+                    }
+                    let Some((index, row)) = pending.next() else {
+                        break;
+                    };
+                    let sender = send.clone();
+                    let work = &work;
+                    scope.spawn(move || {
+                        let result =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(row)))
+                                .map_err(|_| ());
+                        let _ = sender.send((index, result));
+                    });
+                    active += 1;
+                    dispatched = true;
+                    stats.peak_workers = stats.peak_workers.max(active);
                 }
-                let Some((index, row)) = pending.next() else {
-                    break;
-                };
-                let sender = send.clone();
-                let work = &work;
-                scope.spawn(move || {
-                    let result =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(row)))
-                            .map_err(|_| ());
-                    let _ = sender.send((index, result));
-                });
-                active += 1;
-                dispatched = true;
-                stats.peak_workers = stats.peak_workers.max(active);
             }
             stats.dispatch_cycles += usize::from(dispatched);
             if active == 0 {

@@ -612,10 +612,8 @@ fn compute_call_graph_centrality(graph: &RepositoryGraph) -> HashMap<String, f32
         return HashMap::new();
     }
 
-    let mut rank: HashMap<String, f32> = all_symbols
-        .iter()
-        .map(|id| (id.clone(), 1.0 / n))
-        .collect();
+    let mut rank: HashMap<String, f32> =
+        all_symbols.iter().map(|id| (id.clone(), 1.0 / n)).collect();
 
     // Iterate until convergence (max 50 iterations)
     for _ in 0..50 {
@@ -1024,8 +1022,14 @@ mod tests {
         });
 
         let candidates = recommend_feature_seeds(&g, "auth", "verify token", 5);
-        let verify_candidate = candidates.iter().find(|c| c.symbol_id == "sym-verify").unwrap();
-        let auth_candidate = candidates.iter().find(|c| c.symbol_id == "sym-auth").unwrap();
+        let verify_candidate = candidates
+            .iter()
+            .find(|c| c.symbol_id == "sym-verify")
+            .unwrap();
+        let auth_candidate = candidates
+            .iter()
+            .find(|c| c.symbol_id == "sym-auth")
+            .unwrap();
         // verify_token should have higher centrality due to more callers
         assert!(verify_candidate.centrality.unwrap() > auth_candidate.centrality.unwrap());
     }
@@ -1055,8 +1059,14 @@ mod tests {
         });
 
         let candidates = recommend_feature_seeds(&g, "auth", "authenticate user", 5);
-        let func = candidates.iter().find(|c| c.symbol_id == "sym-auth").unwrap();
-        let const_sym = candidates.iter().find(|c| c.symbol_id == "sym-const").unwrap();
+        let func = candidates
+            .iter()
+            .find(|c| c.symbol_id == "sym-auth")
+            .unwrap();
+        let const_sym = candidates
+            .iter()
+            .find(|c| c.symbol_id == "sym-const")
+            .unwrap();
         // Function should score higher than constant with same name
         assert!(func.score > const_sym.score);
     }

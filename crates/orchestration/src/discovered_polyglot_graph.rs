@@ -1935,19 +1935,25 @@ fn discover(
         let mut alternate_added = 0;
         let mut alternate_exhausted = false;
         let weak = !pool.iter().any(|c| {
-            callable_evidence.get(&candidate_identity(c))
+            callable_evidence
+                .get(&candidate_identity(c))
                 .is_some_and(|rows| strong_semantic_evidence(rows))
         });
         let recovery_ms = additional_recovery_ms(
             metadata_ms,
-            advisory && advisory_unary && r.approved_sources.is_empty()
-                && slot.required_language.is_some() && weak,
+            advisory
+                && advisory_unary
+                && r.approved_sources.is_empty()
+                && slot.required_language.is_some()
+                && weak,
         );
         if recovery_ms > 0
             && let Some(query) = discovery_relevance::semantic_recovery_query(purpose)
             && !attempted_queries.iter().any(|row| {
                 row["description_search"] == true
-                    && row["query"].as_str().is_some_and(|q| q.eq_ignore_ascii_case(&query))
+                    && row["query"]
+                        .as_str()
+                        .is_some_and(|q| q.eq_ignore_ascii_case(&query))
             })
         {
             drop(_metadata_budget);
@@ -1961,16 +1967,26 @@ fn discover(
             }));
             let result = if accepts("JavaScript") {
                 composer_integration::discover_compact_javascript_description_git(
-                    &query, &r.excluded_owners, &mut github_counts)
+                    &query,
+                    &r.excluded_owners,
+                    &mut github_counts,
+                )
             } else {
                 composer_integration::discover_recent_python_description_git(
-                    &query, 3, &r.excluded_owners, &mut github_counts)
+                    &query,
+                    3,
+                    &r.excluded_owners,
+                    &mut github_counts,
+                )
             };
             match result {
                 Ok(report) => {
                     incomplete_search |= report.search_incomplete || report.inspection_failures > 0;
                     for candidate in report.candidates {
-                        if pool.iter().any(|c| candidate_identity(c) == candidate_identity(&candidate)) {
+                        if pool
+                            .iter()
+                            .any(|c| candidate_identity(c) == candidate_identity(&candidate))
+                        {
                             continue;
                         }
                         if budget_exhausted() {
@@ -1978,18 +1994,33 @@ fn discover(
                             break;
                         }
                         match inspect_protocol(cache, &candidate) {
-                            Ok(h) if h.direct_json_process_hint
-                                || (h.library_export_marker && !h.stdin_marker && !h.stdout_marker) => {
-                                callable_evidence.insert(candidate_identity(&candidate),
-                                    callable_observations(&slot.interface, purpose, &h.unary_apis));
+                            Ok(h)
+                                if h.direct_json_process_hint
+                                    || (h.library_export_marker
+                                        && !h.stdin_marker
+                                        && !h.stdout_marker) =>
+                            {
+                                callable_evidence.insert(
+                                    candidate_identity(&candidate),
+                                    callable_observations(&slot.interface, purpose, &h.unary_apis),
+                                );
                                 alternate_added += usize::from(append_recovered(
-                                    &mut pool, candidate, candidate_identity));
+                                    &mut pool,
+                                    candidate,
+                                    candidate_identity,
+                                ));
                             }
-                            _ => { protocol_rejected += 1; incomplete_search = true; }
+                            _ => {
+                                protocol_rejected += 1;
+                                incomplete_search = true;
+                            }
                         }
                     }
                 }
-                Err(_) => { errors += 1; incomplete_search = true; }
+                Err(_) => {
+                    errors += 1;
+                    incomplete_search = true;
+                }
             }
             alternate_exhausted = budget_exhausted();
         }
@@ -2014,22 +2045,25 @@ fn discover(
                     let semantic = callable_evidence
                         .get(&candidate_identity(c))
                         .map_or(0, |rows| semantic_priority(rows));
-                    std::cmp::Reverse((semantic, discovery_relevance::candidate_review_priority(
-                        discovery_relevance::match_score(
-                            purpose,
-                            (&c.repository, &c.entrypoint, &c.description),
+                    std::cmp::Reverse((
+                        semantic,
+                        discovery_relevance::candidate_review_priority(
+                            discovery_relevance::match_score(
+                                purpose,
+                                (&c.repository, &c.entrypoint, &c.description),
+                            ),
+                            callable_evidence
+                                .get(&candidate_identity(c))
+                                .into_iter()
+                                .flatten()
+                                .map(|r| {
+                                    (
+                                        r["type_evidence"].as_str().unwrap_or(""),
+                                        r["callable_name_match_score"].as_u64().unwrap_or(0),
+                                    )
+                                }),
                         ),
-                        callable_evidence
-                            .get(&candidate_identity(c))
-                            .into_iter()
-                            .flatten()
-                            .map(|r| {
-                                (
-                                    r["type_evidence"].as_str().unwrap_or(""),
-                                    r["callable_name_match_score"].as_u64().unwrap_or(0),
-                                )
-                            }),
-                    )))
+                    ))
                 });
             } else {
                 pool.sort_by_key(|c| {

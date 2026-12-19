@@ -21,8 +21,9 @@ use composer_intelligence::{
     CapsuleOptions, analyze_repository, create_feature_capsule, recommend_feature_seeds,
 };
 use composer_orchestration::{
-    BindingManifest, ExecutionOutcome, SchedulerOptions, binding_requests,
-    execute_architecture_with_repair,
+    BindingManifest, DiscoveredGraphRequest, ExecutionOutcome, HttpCompositionModel, ModelProvider,
+    SchedulerOptions, binding_requests, construct_discovered_polyglot_graph,
+    discover_graph_component_candidates, execute_architecture_with_repair,
 };
 
 #[derive(Debug, Parser)]
@@ -764,6 +765,20 @@ enum Command {
         /// Address on which the API listens.
         #[arg(long, default_value = "127.0.0.1:3000")]
         bind: SocketAddr,
+    },
+    /// Discover reviewed polyglot graph component candidates without executing them.
+    Discover {
+        /// Ollama model name.
+        model: String,
+        /// Discovered graph request JSON (max 2 MiB).
+        request: PathBuf,
+    },
+    /// Construct and publish a reviewed polyglot graph from a discovery request.
+    Construct {
+        /// Ollama model name.
+        model: String,
+        /// Discovered graph request JSON (max 2 MiB).
+        request: PathBuf,
     },
 }
 
@@ -2101,6 +2116,28 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
         Command::Serve { bind } => {
             println!("Starting Software Composer API on {bind}");
             composer_api::serve(bind).await?;
+        }
+        Command::Discover { model, request } => {
+            let bytes = read_bounded_regular(&request, 2 * 1024 * 1024)?;
+            let request: DiscoveredGraphRequest = serde_json::from_slice(&bytes)?;
+            let composition_model = HttpCompositionModel {
+                provider: ModelProvider::Ollama,
+                model,
+            };
+            let report = discover_graph_component_candidates(&composition_model, &request)
+                .map_err(|e| e.to_string())?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        Command::Construct { model, request } => {
+            let bytes = read_bounded_regular(&request, 2 * 1024 * 1024)?;
+            let request: DiscoveredGraphRequest = serde_json::from_slice(&bytes)?;
+            let composition_model = HttpCompositionModel {
+                provider: ModelProvider::Ollama,
+                model,
+            };
+            let report = construct_discovered_polyglot_graph(&composition_model, &request)
+                .map_err(|e| e.to_string())?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
         }
     }
 
