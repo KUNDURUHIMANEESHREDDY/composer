@@ -1,0 +1,212 @@
+name: Held-out functional verification - workspace-root
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/heldout30-functional-workspace-root.yml
+      - tests/test_heldout30_functional_workspace_root.py
+
+permissions:
+  contents: read
+
+jobs:
+  heldout30-functional-workspace-root:
+    name: ${{ matrix.label }}
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.timeout_minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+
+          - label: regex / all_targets
+            case: regex
+            repository: rust-lang/regex
+            scope: all_targets
+            memory_mb: 4096
+            timeout: 240
+            features: default
+            toolchain: stable
+            test_script: tests/test_heldout30_functional_workspace_root.py
+            test_args: '--target-case regex'
+            log_file: heldout-workspace-root.log
+            artifact_name: composer-heldout-workspace-root-regex
+            timeout_minutes: 60
+          - label: rayon / all_targets
+            case: rayon
+            repository: rayon-rs/rayon
+            scope: all_targets
+            memory_mb: 4096
+            timeout: 240
+            features: default
+            toolchain: stable
+            test_script: tests/test_heldout30_functional_workspace_root.py
+            test_args: '--target-case rayon'
+            log_file: heldout-workspace-root.log
+            artifact_name: composer-heldout-workspace-root-rayon
+            timeout_minutes: 60
+          - label: http / all_targets
+            case: http
+            repository: hyperium/http
+            scope: all_targets
+            memory_mb: 4096
+            timeout: 240
+            features: default
+            toolchain: stable
+            test_script: tests/test_heldout30_functional_workspace_root.py
+            test_args: '--target-case http'
+            log_file: heldout-workspace-root.log
+            artifact_name: composer-heldout-workspace-root-http
+            timeout_minutes: 60
+          - label: clap / all_targets
+            case: clap
+            repository: clap-rs/clap
+            scope: all_targets
+            memory_mb: 4096
+            timeout: 240
+            features: default
+            toolchain: stable
+            test_script: tests/test_heldout30_functional_workspace_root.py
+            test_args: '--target-case clap'
+            log_file: heldout-workspace-root.log
+            artifact_name: composer-heldout-workspace-root-clap
+            timeout_minutes: 60
+          - label: indexmap / all_targets
+            case: indexmap
+            repository: bluss/indexmap
+            scope: all_targets
+            memory_mb: 4096
+            timeout: 240
+            features: default
+            toolchain: nightly-2026-11-25
+            test_script: tests/test_heldout30_functional_workspace_root.py
+            test_args: '--target-case indexmap'
+            log_file: heldout-workspace-root.log
+            artifact_name: composer-heldout-workspace-root-indexmap
+            timeout_minutes: 60
+          - label: walkdir / all_targets
+            case: walkdir
+            repository: BurntSushi/walkdir
+            scope: all_targets
+            memory_mb: 4096
+            timeout: 240
+            features: default
+            toolchain: stable
+            test_script: tests/test_heldout30_functional_workspace_root.py
+            test_args: '--target-case walkdir'
+            log_file: heldout-workspace-root.log
+            artifact_name: composer-heldout-workspace-root-walkdir
+            timeout_minutes: 60
+
+          - label: syn / all_targets
+            case: syn
+            repository: dtolnay/syn
+            scope: all_targets
+            memory_mb: 4096
+            timeout: 900
+            features: all
+            toolchain: nightly-rustc-dev-2026-11-25
+            test_script: tests/test_heldout30_functional_workspace_root.py
+            test_args: '--target-case syn'
+            log_file: heldout-workspace-root.log
+            artifact_name: composer-heldout-workspace-root-syn
+            timeout_minutes: 60
+          - label: uuid / all_targets
+            case: uuid
+            repository: uuid-rs/uuid
+            scope: all_targets
+            memory_mb: 4096
+            timeout: 240
+            features: default
+            toolchain: nightly-gungraun-0.20.1
+            test_script: tests/test_heldout30_functional_workspace_root.py
+            test_args: '--target-case uuid'
+            log_file: heldout-workspace-root.log
+            artifact_name: composer-heldout-workspace-root-uuid
+            timeout_minutes: 60
+          - label: crossbeam / all_targets
+            case: crossbeam
+            repository: crossbeam-rs/crossbeam
+            scope: all_targets
+            memory_mb: 4096
+            timeout: 240
+            features: default
+            toolchain: stable
+            test_script: tests/test_heldout30_functional_workspace_root.py
+            test_args: '--target-case crossbeam'
+            log_file: heldout-workspace-root.log
+            artifact_name: composer-heldout-workspace-root-crossbeam
+            timeout_minutes: 60
+          - label: thiserror / all_targets
+            case: thiserror
+            repository: dtolnay/thiserror
+            scope: all_targets
+            memory_mb: 4096
+            timeout: 240
+            features: default
+            toolchain: stable
+            test_script: tests/test_heldout30_functional_workspace_root.py
+            test_args: '--target-case thiserror'
+            log_file: heldout-workspace-root.log
+            artifact_name: composer-heldout-workspace-root-thiserror
+            timeout_minutes: 60
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # pinned upstream
+
+      - name: Audit all 30 frozen targets have assigned functional acceptance jobs
+        if: matrix.case == 'anyhow'
+        run: python3 tests/test_heldout30_functional_coverage.py
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # pinned upstream
+
+      - name: Preload existing offline Docker verifier
+        shell: bash
+        run: |
+          set -euo pipefail
+          case '${{ matrix.toolchain }}' in
+            stable|'')
+              bash scripts/prefetch-pinned-rust-verifier.sh ;;
+            nightly-2026-11-25)
+              docker pull --platform=linux/amd64 docker.io/rustlang/rust@sha256:eb59a92b7f3abf22b62141998ad2f2b477425ccd2f796a1dd87e79bc78beccab ;;
+            stable-system-libs)
+              docker pull --platform=linux/amd64 docker.io/library/rust@sha256:8a4e90c7946b74626488b1446f712c0fe0ed1a596cbd3d871684bc9c5433ae07 ;;
+            nightly-gungraun-0.20.1|nightly-rustc-dev-2026-11-25)
+              bash scripts/prefetch-extended-rust-verifier.sh '${{ matrix.toolchain }}' ;;
+            *) exit 1 ;;
+          esac
+
+      - name: Run held-out functional verification
+        shell: bash
+        env:
+          COMPOSER_VERIFIER_MEMORY_MB: ${{ matrix.memory_mb }}
+          COMPOSER_VERIFIER_TOOLCHAIN: ${{ matrix.toolchain }}
+          COMPOSER_VERIFIER_FEATURES: ${{ matrix.features }}
+          COMPOSER_VERIFIER_CPUS: ${{ matrix.cpus }}
+          COMPOSER_VERIFIER_RUSTFLAGS_PROFILE: ${{ matrix.rustflags_profile }}
+          COMPOSER_VERIFIER_PIDS: ${{ matrix.pids }}
+          COMPOSER_VERIFIER_TIMEOUT_SECS: ${{ matrix.timeout }}
+        run: |
+          set -euo pipefail
+          python3 -u ${{ matrix.test_script }} ${{ matrix.test_args }} 2>&1 | tee ${{ matrix.log_file }}
+          grep -q 'PASS held-out target ${{ matrix.repository }} functional trial 3/3' ${{ matrix.log_file }}
+          if [[ '${{ matrix.check_scope }}' == 'true' ]]; then
+            grep -q '"verification_scope": "${{ matrix.scope }}' ${{ matrix.log_file }}
+          fi
+          grep -q 'PASS wrong-function control rejected, no publication' ${{ matrix.log_file }}
+          grep -q 'EVIDENCE_JSON ' ${{ matrix.log_file }}
+
+      - name: Retain per-repository evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # pinned upstream
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.log_file }}
+          if-no-files-found: warn
+          retention-days: 14
