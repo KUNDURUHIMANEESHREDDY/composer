@@ -13,6 +13,7 @@ use crate::{
         RepositoryGraph, Symbol, SymbolReference, SymbolResolution,
     },
     parser::{RawReference, parse_source},
+    static_behavior::inspect_static_behavior,
 };
 
 const MAX_SOURCE_FILES: usize = 50_000;
@@ -92,6 +93,9 @@ pub fn analyze_repository(repository_root: &Path) -> Result<RepositoryGraph, Ana
             summary.syntax_files_with_errors += 1;
         }
 
+        // Compute static behavior for runtime capability signals
+        let static_behavior = inspect_static_behavior(language, &source);
+
         files.push(AnalyzedFile {
             path: relative_path.clone(),
             language,
@@ -99,6 +103,7 @@ pub fn analyze_repository(repository_root: &Path) -> Result<RepositoryGraph, Ana
             line_count,
             has_syntax_errors: parsed.syntax_error_count > 0,
             syntax_error_count: parsed.syntax_error_count,
+            static_behavior,
         });
 
         symbols.extend(parsed.symbols);

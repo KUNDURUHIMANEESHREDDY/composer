@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::SourceLanguage;
+use crate::{SourceLanguage, static_behavior::StaticBehavior};
 
 pub const GRAPH_SCHEMA_VERSION: u32 = 2;
 
@@ -25,6 +25,9 @@ pub struct AnalyzedFile {
     pub line_count: usize,
     pub has_syntax_errors: bool,
     pub syntax_error_count: usize,
+    /// Static behavior analysis for runtime capability signals
+    #[serde(default)]
+    pub static_behavior: StaticBehavior,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -538,6 +538,7 @@ mod tests {
                     line_count: 2,
                     has_syntax_errors: false,
                     syntax_error_count: 0,
+                    static_behavior: Default::default(),
                 },
                 AnalyzedFile {
                     path: PathBuf::from("src/token.rs"),
@@ -546,6 +547,7 @@ mod tests {
                     line_count: 2,
                     has_syntax_errors: false,
                     syntax_error_count: 0,
+                    static_behavior: Default::default(),
                 },
             ],
             symbols,
