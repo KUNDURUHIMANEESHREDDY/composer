@@ -53,8 +53,9 @@ pub use contract_driven::{
     compose_contract_driven, compose_contract_from_discovery, reviewed_scalar_discovery_hints,
 };
 pub use dependencies::{
-    DependencyEcosystem, DependencyInventory, DependencyKind, DependencyRequirement,
-    LicenseDeclaration, RequirementStatus,
+    CargoLockClosureReport, CargoLockPackage, DependencyEcosystem, DependencyInventory,
+    DependencyKind, DependencyRequirement, LicenseDeclaration, RequirementStatus,
+    analyze_cargo_lock,
 };
 pub use external_discovery::{
     ExternalDiscoveryOptions, ExternalDiscoveryResult, PublicMetadataBudget, discover_external_rust,
