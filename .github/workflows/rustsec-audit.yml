@@ -11,6 +11,7 @@ on:
 # Only reads lockfile/advisory data. No repository write or secrets needed.
 permissions:
   contents: read
+  checks: write
 
 jobs:
   rustsec-lockfile:
@@ -30,3 +31,8 @@ jobs:
         run: |
           cd "$RUNNER_TEMP"
           cargo audit --file "$GITHUB_WORKSPACE/Cargo.lock"
+      - name: Scan Cargo.lock with externally maintained RustSec cargo-audit
+        uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+

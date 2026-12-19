@@ -1,7 +1,7 @@
 name: Held-out requirements-driven upstream construction
 on:
   push:
-    branches: [p0-engine-acceptance]
+    branches: [master]
     paths:
       - 'tests/engine_heldout_cases.py'
       - 'tests/test_engine_heldout.py'
@@ -27,3 +27,4 @@ jobs:
           bash scripts/accept-composer-engine-model.sh composer-engine:acceptance heldout | tee "$RUNNER_TEMP/heldout.log"
       - name: Assemble and independently execute every case inside engine
         run: bash scripts/accept-composer-engine-assembly.sh "$RUNNER_TEMP/heldout.log" heldout
+
