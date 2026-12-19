@@ -1,3 +1,4 @@
+#![allow(clippy::collapsible_if)]
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use thiserror::Error;
@@ -334,13 +335,6 @@ pub fn analyze_feature_boundary(
         warnings,
         static_behavior_summary: summarize_static_behavior(&included_files, graph),
     })
-}
-
-/// Extract documentation/docstring for a symbol from source
-fn extract_documentation(_symbol: &Symbol, _graph: &RepositoryGraph) -> String {
-    // Find the file's source - we don't have it in the graph currently
-    // This is a placeholder; in practice we'd need to read the file or store docs in the graph
-    String::new()
 }
 
 /// Score a symbol with enhanced ranking: lexical + centrality + kind weight + behavior
@@ -706,12 +700,6 @@ fn summarize_static_behavior(
         }
     }
     summary
-}
-
-/// Check if a file has a likely docstring/documentation for a symbol
-fn has_meaningful_docs(_symbol: &Symbol, _graph: &RepositoryGraph) -> bool {
-    // Placeholder - would need source text
-    false
 }
 
 #[cfg(test)]

@@ -1,3 +1,4 @@
+#![allow(clippy::collapsible_if, clippy::if_same_then_else, clippy::type_complexity, clippy::while_let_loop)]
 //! Public metadata references precede expensive pinned-source inspection.
 use super::*;
 use crate::external_discovery::PublicMetadataBudget as Budget;

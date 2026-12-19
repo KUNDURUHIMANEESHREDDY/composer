@@ -6,9 +6,9 @@ All three P0 cases have had **at least one successful construct trial**:
 
 | Case | Successful Trial | Status | Trials Needed (of 3 authorized) |
 |------|-----------------|--------|--------------------------------|
-| number-to-words | Trial 05 ✅ | `docs/validation/number-to-words-trial-05-success-20261208/result.json` | 2 more |
-| roman-parity | Trial 04 ✅ | `docs/validation/roman-parity-trial-04-success-20261208/result.json` | 2 more |
-| entity-escape | Trial H14 ✅ | `docs/validation/html-trial-h14-success-20261208/result.json` | 2 more |
+| number-to-words | Trial 05 âœ… | `docs/validation/number-to-words-trial-05-success-20261208/result.json` | 2 more |
+| roman-parity | Trial 04 âœ… | `docs/validation/roman-parity-trial-04-success-20261208/result.json` | 2 more |
+| entity-escape | Trial H14 âœ… | `docs/validation/html-trial-h14-success-20261208/result.json` | 2 more |
 
 ## Prerequisites for Running Construct Mode
 
@@ -51,7 +51,7 @@ Must contain:
 
 ### 3. Cache Directories
 - **Python cache**: Empty directory with digest `4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945`
-- **NPM caches**: Real npm caches (`_cacache/` layout — the provisioner runs
+- **NPM caches**: Real npm caches (`_cacache/` layout â€” the provisioner runs
   `npm ci --offline --cache <cache>`, so a hand-extracted `node_modules/` tree
   does NOT work) built by `scripts/build_reviewed_caches.py` from
   registry.npmjs.org at the exact pinned versions below, sha512-integrity

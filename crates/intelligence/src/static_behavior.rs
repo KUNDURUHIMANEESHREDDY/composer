@@ -1,3 +1,4 @@
+#![allow(clippy::collapsible_if)]
 //! Bounded, non-executing syntax evidence. No claim of reachability,
 //! complete call-graph resolution, or semantic equivalence.
 use serde::{Deserialize, Serialize};

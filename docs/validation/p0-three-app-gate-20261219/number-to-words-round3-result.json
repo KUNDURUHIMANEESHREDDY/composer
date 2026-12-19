@@ -1,0 +1,1526 @@
+{
+  "status": "passed",
+  "proof": {
+    "result": {
+      "application_bundle_verified": true,
+      "application_kind": "inferred-polyglot-graph",
+      "architecture_decisions": 136,
+      "architecture_decisions_verified": 0,
+      "architecture_sha256": "b3af9309dfaf4a808e79d901fc3f511e987b5277cd75ac65be85e6362e582f65",
+      "independent_acceptance_sha256": "c36b67da4a2445459d90b91d22ae87a16efa344513b98fbb35d3dcc8acf0f638",
+      "model_sha256": "8a28a37b401f4afef672bfbd1594193db44c419ad09d7b58e227083e4a9ea375",
+      "published": true,
+      "relational_bundle_verified": false,
+      "requirement_sha256": "30c68e447976c8ad3269fea80085a886583a64dc7f166bc5b674f14671d51535",
+      "runtime": {
+        "all_graph_node_outputs_independently_verified": true,
+        "component_count": 2,
+        "evidence_path": "application/.composer/polyglot/evidence.json",
+        "graph_cases_passed": 5,
+        "graph_evidence": {
+          "all_graph_node_outputs_independently_verified": true,
+          "component_contracts_verified": true,
+          "components": [
+            {
+              "capability_id": "discovered-process-0",
+              "capsule_id": "library-2aca3fee4a0a1c15ad06662e64d88045bef2adfb06fb2e8145480d0d2ff9db7a",
+              "contract_cases_passed": 3,
+              "entrypoint": "composer_library_process.cjs",
+              "language": "java_script",
+              "runtime_image_id": "sha256:8d4919f812dac509c54abdc0460c944dc3119b591f0a510aba85b9640e8dec48"
+            },
+            {
+              "capability_id": "discovered-process-1",
+              "capsule_id": "library-0d954605871f72d33387a6bda9ef3ead80ecaa1b1220a9be77963f87d513aa11",
+              "contract_cases_passed": 3,
+              "entrypoint": "composer_library_process.py",
+              "language": "python",
+              "runtime_image_id": "sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7"
+            }
+          ],
+          "dependency_graph": [
+            {
+              "component": 0,
+              "depends_on": [],
+              "fields": []
+            },
+            {
+              "component": 1,
+              "depends_on": [
+                0
+              ],
+              "fields": [
+                {
+                  "field": "number",
+                  "predecessor": 0,
+                  "target": "number"
+                }
+              ]
+            }
+          ],
+          "kind": "verified_polyglot_graph_bundle",
+          "languages": [
+            "python",
+            "java_script"
+          ],
+          "native_dependency_graph": {
+            "component_scope_preserved": true,
+            "edges": [
+              {
+                "from": "component:0",
+                "kind": "pipeline_order",
+                "to": "component:1"
+              }
+            ],
+            "inactive_native_references": [],
+            "isolated_version_variants": [],
+            "nodes": [
+              {
+                "capability_id": "discovered-process-0",
+                "id": "component:0",
+                "kind": "component"
+              },
+              {
+                "capability_id": "discovered-process-1",
+                "id": "component:1",
+                "kind": "component"
+              }
+            ],
+            "package_edges_normalized": true,
+            "schema_version": 1,
+            "unresolved_native_references": []
+          },
+          "pipeline_cases_passed": 5,
+          "polyglot_verified": true,
+          "process_graph": [
+            {
+              "component": 0,
+              "depends_on": [],
+              "fields": []
+            },
+            {
+              "component": 1,
+              "depends_on": [
+                0
+              ],
+              "fields": [
+                {
+                  "field": "number",
+                  "predecessor": 0,
+                  "target": "number"
+                }
+              ]
+            }
+          ],
+          "published_only_after_every_component_and_pipeline_contract_passed": true,
+          "reviewed_dependency_closures": [],
+          "runtime_family_count": 2,
+          "sandbox": {
+            "capabilities": "all_dropped",
+            "cpus": 1,
+            "memory_mb": 512,
+            "network": "none",
+            "no_new_privileges": true,
+            "pids": 64,
+            "read_only_root": true,
+            "runtime_images": "exact_local_sha256_ids",
+            "timeout_seconds_per_case": 60
+          },
+          "schema_version": 1,
+          "status": "verified_cross_language_graph_contracts",
+          "target_regression_tests_executed": false,
+          "target_source": "\\\\?\\C:\\composer-caches\\trials\\r3b\\composer-nine-ioqweggp\\target"
+        },
+        "languages": [
+          "python",
+          "java_script"
+        ],
+        "polyglot_verified": true,
+        "runtime_family_count": 2,
+        "scope": "reviewed scalar JSON interfaces and inferred acyclic process graph"
+      },
+      "scope": "bounded application construction; native architecture plan remains advisory",
+      "unverified_architecture_decisions": [
+        "product-contract-boundary",
+        "product-contract-contract",
+        "product-contract-state",
+        "product-contract-failure",
+        "product-contract-security",
+        "product-contract-observability",
+        "product-contract-performance",
+        "product-contract-acceptance",
+        "architecture-boundaries-boundary",
+        "architecture-boundaries-contract",
+        "architecture-boundaries-state",
+        "architecture-boundaries-failure",
+        "architecture-boundaries-security",
+        "architecture-boundaries-observability",
+        "architecture-boundaries-performance",
+        "architecture-boundaries-acceptance",
+        "configuration-boundary",
+        "configuration-contract",
+        "configuration-state",
+        "configuration-failure",
+        "configuration-security",
+        "configuration-observability",
+        "configuration-performance",
+        "configuration-acceptance",
+        "data-model-boundary",
+        "data-model-contract",
+        "data-model-state",
+        "data-model-failure",
+        "data-model-security",
+        "data-model-observability",
+        "data-model-performance",
+        "data-model-acceptance",
+        "api-boundary-boundary",
+        "api-boundary-contract",
+        "api-boundary-state",
+        "api-boundary-failure",
+        "api-boundary-security",
+        "api-boundary-observability",
+        "api-boundary-performance",
+        "api-boundary-acceptance",
+        "state-management-boundary",
+        "state-management-contract",
+        "state-management-state",
+        "state-management-failure",
+        "state-management-security",
+        "state-management-observability",
+        "state-management-performance",
+        "state-management-acceptance",
+        "error-handling-boundary",
+        "error-handling-contract",
+        "error-handling-state",
+        "error-handling-failure",
+        "error-handling-security",
+        "error-handling-observability",
+        "error-handling-performance",
+        "error-handling-acceptance",
+        "security-boundary",
+        "security-contract",
+        "security-state",
+        "security-failure",
+        "security-security",
+        "security-observability",
+        "security-performance",
+        "security-acceptance",
+        "observability-boundary",
+        "observability-contract",
+        "observability-state",
+        "observability-failure",
+        "observability-security",
+        "observability-observability",
+        "observability-performance",
+        "observability-acceptance",
+        "performance-boundary",
+        "performance-contract",
+        "performance-state",
+        "performance-failure",
+        "performance-security",
+        "performance-observability",
+        "performance-performance",
+        "performance-acceptance",
+        "testing-boundary",
+        "testing-contract",
+        "testing-state",
+        "testing-failure",
+        "testing-security",
+        "testing-observability",
+        "testing-performance",
+        "testing-acceptance",
+        "build-system-boundary",
+        "build-system-contract",
+        "build-system-state",
+        "build-system-failure",
+        "build-system-security",
+        "build-system-observability",
+        "build-system-performance",
+        "build-system-acceptance",
+        "release-boundary",
+        "release-contract",
+        "release-state",
+        "release-failure",
+        "release-security",
+        "release-observability",
+        "release-performance",
+        "release-acceptance",
+        "operations-boundary",
+        "operations-contract",
+        "operations-state",
+        "operations-failure",
+        "operations-security",
+        "operations-observability",
+        "operations-performance",
+        "operations-acceptance",
+        "documentation-boundary",
+        "documentation-contract",
+        "documentation-state",
+        "documentation-failure",
+        "documentation-security",
+        "documentation-observability",
+        "documentation-performance",
+        "documentation-acceptance",
+        "inferred-integer-to-string-producer-boundary",
+        "inferred-integer-to-string-producer-contract",
+        "inferred-integer-to-string-producer-state",
+        "inferred-integer-to-string-producer-failure",
+        "inferred-integer-to-string-producer-security",
+        "inferred-integer-to-string-producer-observability",
+        "inferred-integer-to-string-producer-performance",
+        "inferred-integer-to-string-producer-acceptance",
+        "inferred-integer-to-words-consumer-boundary",
+        "inferred-integer-to-words-consumer-contract",
+        "inferred-integer-to-words-consumer-state",
+        "inferred-integer-to-words-consumer-failure",
+        "inferred-integer-to-words-consumer-security",
+        "inferred-integer-to-words-consumer-observability",
+        "inferred-integer-to-words-consumer-performance",
+        "inferred-integer-to-words-consumer-acceptance"
+      ],
+      "whole_architecture_verified": false
+    }
+  },
+  "model": {
+    "assignments": {
+      "inferred-integer-to-string-producer": 0,
+      "inferred-integer-to-words-consumer": 1
+    },
+    "graph": [
+      {
+        "component": 0,
+        "depends_on": [],
+        "fields": []
+      },
+      {
+        "component": 1,
+        "depends_on": [
+          0
+        ],
+        "fields": [
+          {
+            "field": "number",
+            "predecessor": 0,
+            "target": "number"
+          }
+        ]
+      }
+    ],
+    "reviewed_interfaces": [
+      {
+        "description": "Parse a base-ten integer string",
+        "input": [
+          {
+            "description": "Parse a base-ten integer string",
+            "kind": "text",
+            "name": "text"
+          }
+        ],
+        "output": [
+          {
+            "description": "Result of: Parse a base-ten integer string",
+            "kind": "integer",
+            "name": "number"
+          }
+        ]
+      },
+      {
+        "description": "Convert a nonnegative integer to English cardinal words",
+        "input": [
+          {
+            "description": "Convert a nonnegative integer to English cardinal words",
+            "kind": "integer",
+            "name": "number"
+          }
+        ],
+        "output": [
+          {
+            "description": "Result of: Convert a nonnegative integer to English cardinal words",
+            "kind": "text",
+            "name": "words"
+          }
+        ]
+      }
+    ],
+    "upstream_discovery": {
+      "adapter_evidence": [
+        {
+          "candidate": {
+            "commit": "65aa75418551570a249817ab1b6fe103441ad6da",
+            "declared_license": "MIT",
+            "description": "npm parse-int@1.0.3: Strict integer parsing",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/bendrucker/parse-int.git"
+          },
+          "component_cases_passed": 5,
+          "component_preflight_verified": true,
+          "discovery_assessment": {
+            "evidence_scope": "discovery_metadata_only",
+            "exact_source_license_approval": true,
+            "execution_authorized": false,
+            "existing_supported_route": "process_bridge",
+            "integration_verified": false,
+            "plan": {
+              "assessments": [
+                {
+                  "blockers": [
+                    "source_not_pinned",
+                    "dependencies_not_reviewed",
+                    "independent_contract_missing",
+                    "interface_not_reviewed",
+                    "runtime_not_pinned",
+                    "in_process_not_allowed",
+                    "native_import_route_not_implemented"
+                  ],
+                  "kind": "native_import"
+                },
+                {
+                  "blockers": [
+                    "source_not_pinned",
+                    "dependencies_not_reviewed",
+                    "independent_contract_missing",
+                    "interface_not_reviewed",
+                    "runtime_not_pinned"
+                  ],
+                  "kind": "process_bridge"
+                },
+                {
+                  "blockers": [
+                    "source_not_pinned",
+                    "dependencies_not_reviewed",
+                    "independent_contract_missing",
+                    "interface_not_reviewed",
+                    "runtime_not_pinned",
+                    "ffi_route_not_implemented"
+                  ],
+                  "kind": "ffi"
+                },
+                {
+                  "blockers": [
+                    "source_not_pinned",
+                    "dependencies_not_reviewed",
+                    "independent_contract_missing",
+                    "interface_not_reviewed",
+                    "runtime_not_pinned",
+                    "wasm_runtime_not_implemented"
+                  ],
+                  "kind": "webassembly"
+                },
+                {
+                  "blockers": [
+                    "source_not_pinned",
+                    "dependencies_not_reviewed",
+                    "independent_contract_missing",
+                    "interface_not_reviewed",
+                    "runtime_not_pinned",
+                    "external_api_disallowed_offline",
+                    "api_generator_only_no_general_verified_runner"
+                  ],
+                  "kind": "api"
+                }
+              ],
+              "selected": null
+            }
+          },
+          "executed_route": "process_bridge",
+          "new_execution_authority_granted": false,
+          "selection_scope": "existing reviewed process constructor; not generic adapter dispatch",
+          "slot": 0
+        },
+        {
+          "candidate": {
+            "commit": "f3353e0eb89c4ff48dca89fda8641050c93ce88c",
+            "declared_license": "MIT",
+            "description": "PyPI spelledout@0.2.3 (release-tag hint): Numbers and money amounts written out in words for cheques, invoices and contracts, with the grammar right (English, Arabic). Zero dependencies.",
+            "entrypoint": "src/spelledout/api.py",
+            "language": "Python",
+            "repository": "https://github.com/RealAoss/spelledout.git"
+          },
+          "component_cases_passed": 5,
+          "component_preflight_verified": true,
+          "discovery_assessment": {
+            "evidence_scope": "discovery_metadata_only",
+            "exact_source_license_approval": true,
+            "execution_authorized": false,
+            "existing_supported_route": "process_bridge",
+            "integration_verified": false,
+            "plan": {
+              "assessments": [
+                {
+                  "blockers": [
+                    "source_not_pinned",
+                    "dependencies_not_reviewed",
+                    "independent_contract_missing",
+                    "interface_not_reviewed",
+                    "runtime_not_pinned",
+                    "in_process_not_allowed",
+                    "native_import_route_not_implemented"
+                  ],
+                  "kind": "native_import"
+                },
+                {
+                  "blockers": [
+                    "source_not_pinned",
+                    "dependencies_not_reviewed",
+                    "independent_contract_missing",
+                    "interface_not_reviewed",
+                    "runtime_not_pinned"
+                  ],
+                  "kind": "process_bridge"
+                },
+                {
+                  "blockers": [
+                    "source_not_pinned",
+                    "dependencies_not_reviewed",
+                    "independent_contract_missing",
+                    "interface_not_reviewed",
+                    "runtime_not_pinned",
+                    "ffi_route_not_implemented"
+                  ],
+                  "kind": "ffi"
+                },
+                {
+                  "blockers": [
+                    "source_not_pinned",
+                    "dependencies_not_reviewed",
+                    "independent_contract_missing",
+                    "interface_not_reviewed",
+                    "runtime_not_pinned",
+                    "wasm_runtime_not_implemented"
+                  ],
+                  "kind": "webassembly"
+                },
+                {
+                  "blockers": [
+                    "source_not_pinned",
+                    "dependencies_not_reviewed",
+                    "independent_contract_missing",
+                    "interface_not_reviewed",
+                    "runtime_not_pinned",
+                    "external_api_disallowed_offline",
+                    "api_generator_only_no_general_verified_runner"
+                  ],
+                  "kind": "api"
+                }
+              ],
+              "selected": null
+            }
+          },
+          "executed_route": "process_bridge",
+          "new_execution_authority_granted": false,
+          "selection_scope": "existing reviewed process constructor; not generic adapter dispatch",
+          "slot": 1
+        }
+      ],
+      "architecture_bound_before_discovery": true,
+      "automatic_license_clearance": false,
+      "candidate_recovery": [
+        {
+          "attempt": 1,
+          "candidate": {
+            "commit": "65aa75418551570a249817ab1b6fe103441ad6da",
+            "declared_license": "MIT",
+            "description": "npm parse-int@1.0.3: Strict integer parsing",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/bendrucker/parse-int.git"
+          },
+          "eligible_count": 1,
+          "outcome": "deterministic_singleton",
+          "slot": 0,
+          "stage": "advisory_candidate_selection"
+        },
+        {
+          "attempt": 1,
+          "candidate": {
+            "commit": "65aa75418551570a249817ab1b6fe103441ad6da",
+            "declared_license": "MIT",
+            "description": "npm parse-int@1.0.3: Strict integer parsing",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/bendrucker/parse-int.git"
+          },
+          "capability_gap": {
+            "bounded_search_complete": false,
+            "component_preflight_verified": true,
+            "decision": "reuse_component_preflight_verified",
+            "dependency_blocked": false,
+            "eligible_remaining": 1,
+            "execution_uncertain": false,
+            "generation_authorized": false,
+            "global_absence_proven": false,
+            "search_uncertain": true,
+            "source_review_blocked": true
+          },
+          "contract_cases_required": 5,
+          "outcome": "passed",
+          "slot": 0,
+          "stage": "independent_component_preflight"
+        },
+        {
+          "attempt": 1,
+          "candidate": {
+            "commit": "f3353e0eb89c4ff48dca89fda8641050c93ce88c",
+            "declared_license": "MIT",
+            "description": "PyPI spelledout@0.2.3 (release-tag hint): Numbers and money amounts written out in words for cheques, invoices and contracts, with the grammar right (English, Arabic). Zero dependencies.",
+            "entrypoint": "src/spelledout/api.py",
+            "language": "Python",
+            "repository": "https://github.com/RealAoss/spelledout.git"
+          },
+          "eligible_count": 1,
+          "outcome": "deterministic_singleton",
+          "slot": 1,
+          "stage": "advisory_candidate_selection"
+        },
+        {
+          "attempt": 1,
+          "candidate": {
+            "commit": "f3353e0eb89c4ff48dca89fda8641050c93ce88c",
+            "declared_license": "MIT",
+            "description": "PyPI spelledout@0.2.3 (release-tag hint): Numbers and money amounts written out in words for cheques, invoices and contracts, with the grammar right (English, Arabic). Zero dependencies.",
+            "entrypoint": "src/spelledout/api.py",
+            "language": "Python",
+            "repository": "https://github.com/RealAoss/spelledout.git"
+          },
+          "capability_gap": {
+            "bounded_search_complete": false,
+            "component_preflight_verified": true,
+            "decision": "reuse_component_preflight_verified",
+            "dependency_blocked": false,
+            "eligible_remaining": 1,
+            "execution_uncertain": false,
+            "generation_authorized": false,
+            "global_absence_proven": false,
+            "search_uncertain": true,
+            "source_review_blocked": true
+          },
+          "contract_cases_required": 5,
+          "outcome": "passed",
+          "slot": 1,
+          "stage": "independent_component_preflight"
+        }
+      ],
+      "discovered_pools": [
+        [
+          {
+            "commit": "9f1db2802ffbc572e6b447f66126697e33b0055e",
+            "declared_license": "MIT",
+            "description": "npm path-parse@1.0.7: Node.js path.parse() ponyfill",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/jbgutierrez/path-parse.git"
+          },
+          {
+            "commit": "25e023748868f1da8c37eca2e91121b2c74cdec4",
+            "declared_license": "MIT",
+            "description": "npm parse-filepath@1.0.2: Pollyfill for node.js `path.parse`, parses a filepath into an object.",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/jonschlinkert/parse-filepath.git"
+          },
+          {
+            "commit": "a7df269d5eb0803bb26ab61cb486f7c1fb4fad9c",
+            "declared_license": "MIT",
+            "description": "npm module-details-from-path@1.0.4: Resolve npm package details, like name and base path, given an absolute path to a file inside a package",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/watson/module-details-from-path.git"
+          },
+          {
+            "commit": "1e2d3f06986484d58f350fe8f7ce456b3df935cd",
+            "declared_license": "MIT",
+            "description": "lyric-parser base on javascript",
+            "entrypoint": "src/index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/ustbhuangyi/lyric-parser.git"
+          },
+          {
+            "commit": "471f167b3ae77924b8eb409ad68d47f75ac930fb",
+            "declared_license": "MIT",
+            "description": "Javascript Expression Language: Powerful context-based expression parser and evaluator",
+            "entrypoint": "lib/Expression.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/TomFrost/Jexl.git"
+          },
+          {
+            "commit": "471f167b3ae77924b8eb409ad68d47f75ac930fb",
+            "declared_license": "MIT",
+            "description": "Javascript Expression Language: Powerful context-based expression parser and evaluator",
+            "entrypoint": "lib/Jexl.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/TomFrost/Jexl.git"
+          },
+          {
+            "commit": "6b45983cd76270042cc79527da5c8972f13599ec",
+            "declared_license": "MIT",
+            "description": "npm json-schema-traverse@1.0.0: Traverse JSON Schema passing each schema object to callback",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/epoberezkin/json-schema-traverse.git"
+          },
+          {
+            "commit": "98e8ff1da1a89f93d1397a24d7413ed15421c139",
+            "declared_license": "MIT",
+            "description": "JavaScript/Node.js utility. Returns `true` if the value is a number or string number. Useful for checking regex match results, user input, parsed strings, etc. ",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/jonschlinkert/is-number.git"
+          },
+          {
+            "commit": "48a9590bd162c155c5f1b76f92c01107692fcfd6",
+            "declared_license": "ISC",
+            "description": "64-bit big-endian signed integer-to-string conversion",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/charmander/pg-int8.git"
+          },
+          {
+            "commit": "de5dacf183644009bd9d635afdd73f1bff4c9db7",
+            "declared_license": "MIT",
+            "description": "Zahlen in den entsprechenden Text konvertieren.",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/chooklii/num-words-de.git"
+          },
+          {
+            "commit": "9ebfa698682500bbd30ce28e612ecc0208d9f70e",
+            "declared_license": "MIT",
+            "description": "npm toml@5.0.1: TOML parser for Node.js (TOML v1.1.0 compliant)",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/BinaryMuse/toml-node.git"
+          },
+          {
+            "commit": "f95cbc9d8b383ca94996e7abcacf78a2eee66546",
+            "declared_license": "MIT",
+            "description": "npm parse-entities@4.0.2: Parse HTML character references",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/wooorm/parse-entities.git"
+          },
+          {
+            "commit": "d61860a994d741af3c7af3a644b6bb03e43cf6f1",
+            "declared_license": "MIT",
+            "description": "npm hast-util-parse-selector@4.0.0: hast utility to create an element from a simple CSS selector",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/syntax-tree/hast-util-parse-selector.git"
+          },
+          {
+            "commit": "c2ccf4d64dec397367c11b566f3ceda34bb4401c",
+            "declared_license": "MIT",
+            "description": "Strict integer parsing",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/bendrucker/parse-int.git"
+          },
+          {
+            "commit": "65aa75418551570a249817ab1b6fe103441ad6da",
+            "declared_license": "MIT",
+            "description": "npm parse-int@1.0.3: Strict integer parsing",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/bendrucker/parse-int.git"
+          },
+          {
+            "commit": "91d0683b3d0f9b24176bbbffbd03680cd4c97b17",
+            "declared_license": "ISC",
+            "description": "npm pg-int8@1.0.1: 64-bit big-endian signed integer-to-string conversion",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/charmander/pg-int8.git"
+          }
+        ],
+        [
+          {
+            "commit": "f3353e0eb89c4ff48dca89fda8641050c93ce88c",
+            "declared_license": "MIT",
+            "description": "PyPI spelledout@0.2.3 (release-tag hint): Numbers and money amounts written out in words for cheques, invoices and contracts, with the grammar right (English, Arabic). Zero dependencies.",
+            "entrypoint": "src/spelledout/api.py",
+            "language": "Python",
+            "repository": "https://github.com/RealAoss/spelledout.git"
+          },
+          {
+            "commit": "f3353e0eb89c4ff48dca89fda8641050c93ce88c",
+            "declared_license": "MIT",
+            "description": "PyPI spelledout@0.2.3 (release-tag hint): Numbers and money amounts written out in words for cheques, invoices and contracts, with the grammar right (English, Arabic). Zero dependencies.",
+            "entrypoint": "src/spelledout/currency.py",
+            "language": "Python",
+            "repository": "https://github.com/RealAoss/spelledout.git"
+          },
+          {
+            "commit": "f3353e0eb89c4ff48dca89fda8641050c93ce88c",
+            "declared_license": "MIT",
+            "description": "PyPI spelledout@0.2.3 (release-tag hint): Numbers and money amounts written out in words for cheques, invoices and contracts, with the grammar right (English, Arabic). Zero dependencies.",
+            "entrypoint": "src/spelledout/errors.py",
+            "language": "Python",
+            "repository": "https://github.com/RealAoss/spelledout.git"
+          }
+        ]
+      ],
+      "discovery_diagnostics": [
+        {
+          "approved_candidates": 1,
+          "attempted_queries": [
+            {
+              "description_search": false,
+              "query": "parse base"
+            },
+            {
+              "description_search": false,
+              "query": "integer string"
+            },
+            {
+              "description_search": false,
+              "query": "parse integer"
+            }
+          ],
+          "capability_gap": {
+            "bounded_search_complete": false,
+            "component_preflight_verified": false,
+            "decision": "evaluate_reviewed_candidate",
+            "dependency_blocked": false,
+            "eligible_remaining": 1,
+            "execution_uncertain": false,
+            "generation_authorized": false,
+            "global_absence_proven": false,
+            "search_uncertain": true,
+            "source_review_blocked": true
+          },
+          "contract_search_context": "Produces a base-ten integer string from a nonnegative integer.",
+          "distinct_repositories": 13,
+          "eligible_candidates": 16,
+          "github_rejections": {
+            "js_probe_budget": 2,
+            "license_not_allowed_or_missing": 9,
+            "no_candidate_path": 3,
+            "repository_policy": 1
+          },
+          "graph_protocol_rejections": 0,
+          "inferred_purpose": "Produces a base-ten integer string from a nonnegative integer.",
+          "metadata_budget_exhausted": false,
+          "metadata_budget_ms": 0,
+          "metadata_elapsed_ms": 96042,
+          "npm_rejections": {},
+          "npm_release_tag_review_hints": [],
+          "protocol_inspection_cache_hits": 31,
+          "pypi_rejections": {},
+          "queries_attempted": 3,
+          "ranking_evidence": [
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "9f1db2802ffbc572e6b447f66126697e33b0055e",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 0,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/jbgutierrez/path-parse.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "25e023748868f1da8c37eca2e91121b2c74cdec4",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 0,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/jonschlinkert/parse-filepath.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "a7df269d5eb0803bb26ab61cb486f7c1fb4fad9c",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 51,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/watson/module-details-from-path.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "1e2d3f06986484d58f350fe8f7ce456b3df935cd",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "src/index.js",
+              "metadata_match_score": 51,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/ustbhuangyi/lyric-parser.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "471f167b3ae77924b8eb409ad68d47f75ac930fb",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "lib/Expression.js",
+              "metadata_match_score": 0,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/TomFrost/Jexl.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "471f167b3ae77924b8eb409ad68d47f75ac930fb",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "lib/Jexl.js",
+              "metadata_match_score": 0,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/TomFrost/Jexl.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "6b45983cd76270042cc79527da5c8972f13599ec",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 0,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/epoberezkin/json-schema-traverse.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "98e8ff1da1a89f93d1397a24d7413ed15421c139",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 51,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/jonschlinkert/is-number.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "48a9590bd162c155c5f1b76f92c01107692fcfd6",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 102,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/charmander/pg-int8.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "de5dacf183644009bd9d635afdd73f1bff4c9db7",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 0,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/chooklii/num-words-de.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "9ebfa698682500bbd30ce28e612ecc0208d9f70e",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 0,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/BinaryMuse/toml-node.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "f95cbc9d8b383ca94996e7abcacf78a2eee66546",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 0,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/wooorm/parse-entities.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "d61860a994d741af3c7af3a644b6bb03e43cf6f1",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 0,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/syntax-tree/hast-util-parse-selector.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "c2ccf4d64dec397367c11b566f3ceda34bb4401c",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 51,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/bendrucker/parse-int.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "65aa75418551570a249817ab1b6fe103441ad6da",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 51,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/bendrucker/parse-int.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "91d0683b3d0f9b24176bbbffbd03680cd4c97b17",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 102,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/charmander/pg-int8.git",
+              "semantic_compatibility": null
+            }
+          ],
+          "ranking_method": "bounded_metadata_term_overlap",
+          "registry_recovered_candidates": 2,
+          "registry_recovery_attempts": 2,
+          "registry_route_budget_exhaustions": 0,
+          "reviewed_description": "Parse a base-ten integer string",
+          "search_failures": 0,
+          "search_incomplete": false,
+          "semantic_rejections": 0,
+          "slot": 0,
+          "source_index_attempts": 0,
+          "source_index_candidates": 0,
+          "source_index_exhausted": false,
+          "staged_acquisition": null,
+          "structured_acquisition": false
+        },
+        {
+          "approved_candidates": 1,
+          "attempted_queries": [
+            {
+              "description_search": true,
+              "query": "numbers words english"
+            }
+          ],
+          "capability_gap": {
+            "bounded_search_complete": false,
+            "component_preflight_verified": false,
+            "decision": "evaluate_reviewed_candidate",
+            "dependency_blocked": false,
+            "eligible_remaining": 1,
+            "execution_uncertain": false,
+            "generation_authorized": false,
+            "global_absence_proven": false,
+            "search_uncertain": true,
+            "source_review_blocked": true
+          },
+          "contract_search_context": "Consumes the integer string produced by the producer and converts it to English cardinal words.",
+          "distinct_repositories": 1,
+          "eligible_candidates": 3,
+          "github_rejections": {
+            "license_not_allowed_or_missing": 1,
+            "non_python_path": 18,
+            "nonregular_blob": 16,
+            "nonruntime_path": 4,
+            "probe_budget": 6,
+            "protocol_not_eligible_or_unavailable": 3,
+            "source_size": 2,
+            "unsafe_entry_path": 12
+          },
+          "graph_protocol_rejections": 0,
+          "inferred_purpose": "Consumes the integer string produced by the producer and converts it to English cardinal words.",
+          "metadata_budget_exhausted": false,
+          "metadata_budget_ms": 0,
+          "metadata_elapsed_ms": 17780,
+          "npm_rejections": {},
+          "npm_release_tag_review_hints": [],
+          "protocol_inspection_cache_hits": 3,
+          "pypi_rejections": {},
+          "queries_attempted": 1,
+          "ranking_evidence": [
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "f3353e0eb89c4ff48dca89fda8641050c93ce88c",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "src/spelledout/api.py",
+              "metadata_match_score": 150,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/RealAoss/spelledout.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "f3353e0eb89c4ff48dca89fda8641050c93ce88c",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "src/spelledout/currency.py",
+              "metadata_match_score": 150,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/RealAoss/spelledout.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "f3353e0eb89c4ff48dca89fda8641050c93ce88c",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "src/spelledout/errors.py",
+              "metadata_match_score": 150,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/RealAoss/spelledout.git",
+              "semantic_compatibility": null
+            }
+          ],
+          "ranking_method": "bounded_metadata_term_overlap",
+          "registry_recovered_candidates": 0,
+          "registry_recovery_attempts": 0,
+          "registry_route_budget_exhaustions": 0,
+          "reviewed_description": "Convert a nonnegative integer to English cardinal words",
+          "search_failures": 0,
+          "search_incomplete": false,
+          "semantic_rejections": 0,
+          "slot": 1,
+          "source_index_attempts": 0,
+          "source_index_candidates": 0,
+          "source_index_exhausted": false,
+          "staged_acquisition": null,
+          "structured_acquisition": false
+        }
+      ],
+      "discovery_purposes": [
+        "Produces a base-ten integer string from a nonnegative integer.",
+        "Consumes the integer string produced by the producer and converts it to English cardinal words."
+      ],
+      "exact_source_approvals": [
+        {
+          "commit": "65aa75418551570a249817ab1b6fe103441ad6da",
+          "entrypoint": "index.js",
+          "license_reviewed": true,
+          "repository": "https://github.com/bendrucker/parse-int.git"
+        },
+        {
+          "commit": "f3353e0eb89c4ff48dca89fda8641050c93ce88c",
+          "entrypoint": "src/spelledout/api.py",
+          "license_reviewed": true,
+          "repository": "https://github.com/RealAoss/spelledout.git"
+        }
+      ],
+      "manifest_provisioning": [
+        {
+          "adapter_runtime_field": "node_image_id",
+          "base_image_id": "sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694",
+          "behavior_verified": false,
+          "dependency_requirements_inferred_from_static_manifest": true,
+          "ecosystem": "npm",
+          "installation_exit_code": 0,
+          "manifest": {
+            "path": "package.json",
+            "sha256": "ff8fda667622b4515687852bfd25871fb6baf1a244957af7b07d8b56c4e9d14f"
+          },
+          "manifest_requirements": {
+            "is-integer": "^1.0.4"
+          },
+          "network_disabled_during_installation": true,
+          "resolution": {
+            "behavior_verified": false,
+            "container_network_disabled_requested": false,
+            "ecosystem": "npm",
+            "evidence": {
+              "archive_bytes_verified": false,
+              "lifecycle_scripts_disabled": true,
+              "lock": {
+                "lockfileVersion": 3,
+                "name": "composer-resolution",
+                "packages": {
+                  "": {
+                    "dependencies": {
+                      "is-integer": "^1.0.4"
+                    },
+                    "name": "composer-resolution",
+                    "version": "0.0.0"
+                  },
+                  "node_modules/is-finite": {
+                    "engines": {
+                      "node": ">=0.10.0"
+                    },
+                    "funding": {
+                      "url": "https://github.com/sponsors/sindresorhus"
+                    },
+                    "integrity": "sha512-cdyMtqX/BOqqNBBiKlIVkytNHm49MtMlYyn1zxzvJKWmFMlGzm+ry5BBfYyeY9YmNKbRSo/o7OX9w9ale0wg3w==",
+                    "license": "MIT",
+                    "resolved": "https://registry.npmjs.org/is-finite/-/is-finite-1.1.0.tgz",
+                    "version": "1.1.0"
+                  },
+                  "node_modules/is-integer": {
+                    "dependencies": {
+                      "is-finite": "^1.0.0"
+                    },
+                    "integrity": "sha512-RPQc/s9yBHSvpi+hs9dYiJ2cuFeU6x3TyyIp8O2H6SKEltIvJOzRj9ToyvcStDvPR/pS4rxgr1oBFajQjZ2Szg==",
+                    "license": "WTFPL OR ISC",
+                    "resolved": "https://registry.npmjs.org/is-integer/-/is-integer-1.0.7.tgz",
+                    "version": "1.0.7"
+                  }
+                },
+                "requires": true,
+                "version": "0.0.0"
+              },
+              "lock_sha256": "b0d7380efa6f9d558fb907c79150754444d5e5b90051a9e3462abc3c0feeb012",
+              "manifest": {
+                "dependencies": {
+                  "is-integer": "^1.0.4"
+                },
+                "name": "composer-resolution",
+                "private": true,
+                "version": "0.0.0"
+              }
+            },
+            "os_network_isolation_verified": false,
+            "package_count": 2,
+            "packages": [
+              {
+                "archive_sha512": "71dc8cb6a5ff04eaaa3410622a5215932b4d1e6e3d32d3256329f5cf1cef24a5a614c946ce6fabcb90417d8c9e63d62634a6d14a8fe8ece5fdc3d6a57b4c20df",
+                "integrity": "sha512-cdyMtqX/BOqqNBBiKlIVkytNHm49MtMlYyn1zxzvJKWmFMlGzm+ry5BBfYyeY9YmNKbRSo/o7OX9w9ale0wg3w==",
+                "optional": false,
+                "path": "node_modules/is-finite",
+                "requires": {},
+                "version": "1.1.0"
+              },
+              {
+                "archive_sha512": "44f41cfecf720474afa62fa1b3d758889d9cb85794eb1dd3cb2229f0ed87e9228496d22f24ecd18fd4e8caf712b43bcf47fa52e2bc60af5a0115a8d08d9d92ce",
+                "integrity": "sha512-RPQc/s9yBHSvpi+hs9dYiJ2cuFeU6x3TyyIp8O2H6SKEltIvJOzRj9ToyvcStDvPR/pS4rxgr1oBFajQjZ2Szg==",
+                "optional": false,
+                "path": "node_modules/is-integer",
+                "requires": {
+                  "is-finite": "^1.0.0"
+                },
+                "version": "1.0.7"
+              }
+            ],
+            "production_ready": false,
+            "requirements": {
+              "is-integer": "^1.0.4"
+            },
+            "resolution_only": true,
+            "schema_version": 1
+          },
+          "runtime_image_id": "sha256:8d4919f812dac509c54abdc0460c944dc3119b591f0a510aba85b9640e8dec48",
+          "schema_version": 1,
+          "scope": "reviewed offline wheel/hash or npm lock installation; npm CommonJS NODE_PATH only",
+          "source_license_review_required": true
+        },
+        {
+          "behavior_verified": false,
+          "dependency_requirements_inferred_from_static_manifest": true,
+          "ecosystem": "python",
+          "installation_exit_code": 0,
+          "manifest": {
+            "path": "pyproject.toml",
+            "sha256": "e561031b6975460f72e68c29683563f8ac18f342cc3295e5e43d5deb8d1964da"
+          },
+          "manifest_requirements": {},
+          "no_runtime_dependencies_declared": true,
+          "runtime_image_id": "sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7"
+        }
+      ],
+      "manual_component_catalog_supplied": false,
+      "protocol_inspection_cache_hits": 36,
+      "reviewed_offline_bundles": [],
+      "selected": [
+        {
+          "commit": "65aa75418551570a249817ab1b6fe103441ad6da",
+          "declared_license": "MIT",
+          "description": "npm parse-int@1.0.3: Strict integer parsing",
+          "entrypoint": "index.js",
+          "language": "JavaScript",
+          "repository": "https://github.com/bendrucker/parse-int.git"
+        },
+        {
+          "commit": "f3353e0eb89c4ff48dca89fda8641050c93ce88c",
+          "declared_license": "MIT",
+          "description": "PyPI spelledout@0.2.3 (release-tag hint): Numbers and money amounts written out in words for cheques, invoices and contracts, with the grammar right (English, Arabic). Zero dependencies.",
+          "entrypoint": "src/spelledout/api.py",
+          "language": "Python",
+          "repository": "https://github.com/RealAoss/spelledout.git"
+        }
+      ]
+    }
+  },
+  "retained_bundle": "bundles/number-to-words-w6xfudmf/published",
+  "stage_timing": {
+    "scope": "completed native spans; inclusive, nested durations are not additive",
+    "events": [
+      {
+        "stage": "model_api",
+        "elapsed_ms": 10153,
+        "ok": true
+      },
+      {
+        "stage": "architecture_inference",
+        "elapsed_ms": 10184,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 5338,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 5051,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 4937,
+        "ok": true
+      },
+      {
+        "stage": "graph_binding",
+        "elapsed_ms": 15364,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 4955,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 1917,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 623,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 662,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 577,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 746,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 744,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 583,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 582,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 663,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 797,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 1142,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 555,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 767,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 640,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 625,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 637,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 643,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 5845,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 2147,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 601,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 731,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 827,
+        "ok": true
+      },
+      {
+        "stage": "discovery",
+        "elapsed_ms": 128736,
+        "ok": true
+      },
+      {
+        "stage": "candidate_selection",
+        "elapsed_ms": 0,
+        "ok": true
+      },
+      {
+        "stage": "source_acquisition",
+        "elapsed_ms": 3588,
+        "ok": true
+      },
+      {
+        "stage": "source_analysis",
+        "elapsed_ms": 40,
+        "ok": true
+      },
+      {
+        "stage": "dependency_provisioning",
+        "elapsed_ms": 13256,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 6031,
+        "ok": true
+      },
+      {
+        "stage": "callable_preflight",
+        "elapsed_ms": 4279,
+        "ok": true
+      },
+      {
+        "stage": "materialization",
+        "elapsed_ms": 27525,
+        "ok": true
+      },
+      {
+        "stage": "component_preflight",
+        "elapsed_ms": 4088,
+        "ok": true
+      },
+      {
+        "stage": "candidate_selection",
+        "elapsed_ms": 0,
+        "ok": true
+      },
+      {
+        "stage": "source_acquisition",
+        "elapsed_ms": 4958,
+        "ok": true
+      },
+      {
+        "stage": "source_analysis",
+        "elapsed_ms": 958,
+        "ok": true
+      },
+      {
+        "stage": "dependency_provisioning",
+        "elapsed_ms": 490,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 6001,
+        "ok": true
+      },
+      {
+        "stage": "callable_preflight",
+        "elapsed_ms": 7611,
+        "ok": true
+      },
+      {
+        "stage": "materialization",
+        "elapsed_ms": 20559,
+        "ok": true
+      },
+      {
+        "stage": "component_preflight",
+        "elapsed_ms": 7301,
+        "ok": true
+      },
+      {
+        "stage": "graph_verification",
+        "elapsed_ms": 19316,
+        "ok": true
+      },
+      {
+        "stage": "atomic_publication",
+        "elapsed_ms": 2,
+        "ok": true
+      }
+    ]
+  },
+  "authorization_scope": "owner-authorized-development",
+  "independent_release_certified": false,
+  "owner_authorization_sha256": "e027db2a40878cff567fc72a55834159fbb7353385d58f40d6550fdab5a6b71a",
+  "elapsed_seconds": 233.375,
+  "fixture_sha256": "305885f81b9e012bbc5196a1d34b7407f976861cd9a7939083f557b32063a33d",
+  "component_contract_sha256": "06c28740422ff6e4da66c80160c4b0721f1ba87f419fd4b4f93d1cc59a2d96cb"
+}

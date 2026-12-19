@@ -1,3 +1,4 @@
+#![allow(clippy::collapsible_if, clippy::if_same_then_else, clippy::type_complexity, clippy::while_let_loop)]
 //! Public GitHub discovery, using the upstream GitHub CLI and pinned raw source.
 //! No checkout, compilation, registry publication assumption, or approval.
 use crate::{VerifiedRustError, external_discovery::bounded_command};

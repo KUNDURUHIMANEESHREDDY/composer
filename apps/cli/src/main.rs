@@ -4,6 +4,7 @@ mod external_discovery;
 use std::{error::Error, fs, net::SocketAddr, path::PathBuf};
 
 use clap::{Parser, Subcommand};
+
 use composer_core::{
     ArchitectureFailureReport, ArchitecturePlan, ArchitectureRepair, ProjectSpec,
     compile_architecture, repair_architecture,
@@ -22,10 +23,13 @@ use composer_intelligence::{
 };
 use composer_orchestration::{
     BindingManifest, CallableDraftRequest, CapsulePreparationRequest, DiscoveredGraphRequest,
-    ExecutionOutcome, HttpCompositionModel, ModelProvider, SchedulerOptions, binding_requests,
-    construct_discovered_polyglot_graph, discover_graph_component_candidates,
-    dispatch_discovered_adapter, draft_prepared_callable, execute_architecture_with_repair,
-    prepare_discovered_capsule,
+    ExecutionOutcome, HttpCompositionModel, ModelProvider,
+    SchedulerOptions,
+    binding_requests,
+    construct_discovered_polyglot_graph,
+
+    discover_graph_component_candidates, dispatch_discovered_adapter, draft_prepared_callable,
+    execute_architecture_with_repair, prepare_discovered_capsule,
 };
 
 #[derive(Debug, Parser)]
