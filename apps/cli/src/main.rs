@@ -2334,10 +2334,6 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             println!("Starting Software Composer API on {bind}");
             composer_api::serve(bind).await?;
         }
-        Command::Serve { bind } => {
-            println!("Starting Software Composer API on {bind}");
-            composer_api::serve(bind).await?;
-        }
     }
 
     Ok(())
