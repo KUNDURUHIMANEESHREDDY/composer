@@ -100,3 +100,27 @@ R6. Once docs/ exists, author owner-authorized-development.md, candidate-selecti
 3. Resolve R2 (create missing docs/tests/examples or remove references).
 4. Address R3-R6 as capacity permits.
 5. Re-evaluate P0 three-app gate once build passes and tests/run_cross_registry_remaining.py exists.
+
+## Supplements & Corrections (2026-12-19)
+
+This section supersedes stale claims above. Original findings retained as history.
+
+### Environment identity (supersedes lines 6-12)
+- Git checkout present, branch `master`; full workspace imported in `a8ca250` and pushed (previously only 5 files tracked). Workspace = 5 crates + 2 apps, 7 members (`Cargo.toml:3-11`) — not "6 crates". ~202 `.rs` files still exact.
+- `target/debug/composer-discovered-graph.exe` present and built locally; "never built" superseded.
+- Toolchain is unpinned `stable` (`rust-toolchain.toml`), not a fixed 1.100.1.
+
+### Blocker status (supersedes lines 13-20, 59-67)
+- MSVC-linker blocker is historical. `cargo fmt --all -- --check` passes locally as of 2026-12-19 (it never needed a linker), and binaries link. Nightly/CI gates run on ubuntu (`.github/workflows/ci.yml`). Local full `cargo test` re-run remains the outstanding gate evidence.
+
+### Docs/tests gaps (supersedes lines 44-56, R2/R6)
+- Resolved: `tests/run_cross_registry_remaining.py`, `docs/architecture/` (44 files incl. `owner-authorized-development.md`), `docs/validation/candidate-selection-pilot-20261205.md`, `capability-gap-decisions-20261206.md`, `pinned-public-multifile-rust.md`, `docs/adr/` (5), `examples/project-spec.json` all exist.
+- Standing: no nested `AGENTS.md` (root only) — gap 5 remains, harmless.
+
+### Static counts refresh (supersedes lines 22-42)
+- Raw counts now: todo! 14, unimplemented! 7, panic! 57 (incl. string literals/fixtures; most production-code `todo!` matches are conservative stub detectors). Actual `unsafe {}` blocks remain confined to `crates/repository/src/git_process_windows.rs` and `crates/orchestration/src/native_construction.rs`; the 439 raw "unsafe" word matches are mostly error strings.
+- unwrap/expect: 3373 (essentially unchanged, concentrated in tests). Production panic line references in the table at lines 25-30 were re-verified exact and still stand.
+- `crates/intelligence/src/boundary.rs` is now ~992 lines / 10 tests; risk sites moved to :180-194 and :202-206.
+
+### P0 gate re-evaluation (supersedes lines 69-70, 85-102)
+- Runner present. Per `RUN_CONSTRUCT_MODE.md`, 1 of 3 required successful trials per app recorded before 2026-12-19; round-2 trials (fresh single-use attestations, rebuilt npm caches via `scripts/build_reviewed_caches.py`, Docker + Ollama verified by `scripts/dev-preflight.py`) in progress. No acceptance claim until each trial's retained `result.json` is independently checked.

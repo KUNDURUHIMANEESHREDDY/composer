@@ -2,7 +2,7 @@
 
 A Rust-first autonomous software composition agent. It aims to build applications by discovering, extracting, adapting, integrating, and verifying reusable capabilities from existing software repositories instead of rebuilding every capability from scratch.
 
-> **Status: repository intelligence, safe capsule staging, and restricted Rust integration verification implemented.** The project supports GitHub acquisition, six-language Tree-sitter analysis, a versioned repository graph, conservative Feature Capsules, direct dependency inventories, compatibility plans, and isolated staging. An opt-in single-file Rust workflow can now wire reviewed code, adopt version-only direct dependencies, solve an offline Cargo lockfile, and run Docker-isolated tests against a new target copy. General-purpose adapter generation, complex dependency solving, hostile-code isolation hardening, and autonomous repair remain under development.
+> **Status: repository intelligence, safe capsule staging, restricted Rust integration verification, and bounded polyglot construction implemented.** The project supports GitHub acquisition, eight-language Tree-sitter analysis, a versioned repository graph, conservative Feature Capsules, direct dependency inventories, compatibility plans, isolated staging, reviewed-cache manifest provisioning for Python/npm/Rust/Go/C++, and bounded cross-language graph construction with Docker-isolated verification and regenerate-after-failure repair. General-purpose adapter generation, general dependency solving beyond reviewed caches, and VM-grade hostile-code isolation remain under development.
 
 ## Design principles
 
@@ -23,7 +23,8 @@ A Rust-first autonomous software composition agent. It aims to build application
 | `crates/core` | Shared domain types and validation |
 | `crates/repository` | GitHub acquisition and bounded manifest inventory |
 | `crates/intelligence` | Tree-sitter parsing, repository graph, feature boundaries, Feature Capsules |
-| `crates/integration` | Capsule integrity verification, dependency inventory, compatibility plans, adapter contracts, safe staging |
+| `crates/integration` | Capsule integrity verification, dependency inventory, compatibility plans, adapter contracts, safe staging, polyglot/contract-batch/upstream/schema-migration/API-bindings/native-ABI/semantic modules |
+| `crates/orchestration` | Construction coordination: discovered-graph and unified construction, registries, scheduler, repair, publication |
 | `docs/architecture` | System design, intelligence model, MVP and threat model |
 | `docs/adr` | Architecture decision records |
 | `examples` | Example project specifications |
@@ -149,7 +150,7 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:3000/v1/specifications/vali
 
 ### Tree-sitter languages
 
-The parser currently supports Rust, Python, JavaScript, TypeScript, TSX, and Go syntax. It extracts selected declarations, import statements, and direct call-expression names. Syntax errors are reported per file; source is not executed.
+The parser currently supports Rust, Python, JavaScript, TypeScript, TSX, Go, C, and C++ syntax. It extracts selected declarations, import statements, and direct call-expression names. Syntax errors are reported per file; source is not executed.
 
 ### Repository graph
 
@@ -227,16 +228,15 @@ additional verification work.
 
 ## Current limitations
 
-- Public HTTPS GitHub acquisition only; shallow default-branch checkout.
-- No private-repository credential broker.
+- Public HTTPS GitHub acquisition only; shallow clone, with exact-commit fetch-and-detach for pinned revisions. No private-repository credential broker.
 - Supported syntax grammars do not imply complete semantic analysis; Rust module resolution remains approximate.
 - Python package-relative edge cases, TypeScript path aliases/package exports, and compiler-grade symbol resolution remain incomplete.
-- Dependency inventory covers selected direct manifest declarations. Only `verify-rust` performs offline transitive Cargo resolution for supported standalone targets with pre-cached crates; general package solving, registry integrity and vulnerability scanning are not implemented.
+- Dependency resolution is bounded to reviewed caches: native resolvers cover Cargo/Python/npm/Go/C++ (offline, operator-admitted caches with archive-digest/integrity binding), and `verify-rust` performs offline transitive Cargo resolution for supported standalone targets. General package solving is not implemented; vulnerability scanning (cargo audit, OSV, CodeQL) runs in CI, not as a product runtime gate.
 - SPDX expressions are syntax-checked only; license identifiers, policy compatibility, and legal approval are not established.
-- Feature ranking is lexical, not embedding-based; feature boundaries are conservative file-level approximations.
-- Adapter contracts require human review; general-purpose production adapter generation and multi-file/cross-language source patching are not implemented. The opt-in `wire-rust` path supports only standalone single-file Rust modules.
+- Feature-capsule ranking is lexical (with centrality); embedding-based semantic retrieval exists for discovery (`--semantic-model`), and feature boundaries remain conservative file-level approximations.
+- Adapter contracts require human review; general-purpose production adapter generation is not implemented. Bounded multi-file verified Rust integration (2–32 files) and bounded cross-language construction engines exist; the unverified `wire-rust` path supports only standalone single-file Rust modules.
 - Capsule hash verification does not attest producer authenticity.
-- `verify-rust` runs untrusted code only inside a restricted Docker container. This is not VM-grade isolation; general-purpose hardened build infrastructure, adversarial testing and bounded repair remain future work.
+- `verify-rust` runs untrusted code only inside a restricted Docker container (opt-in gVisor `runsc` refuses fallback). This is not VM-grade isolation; general-purpose hardened build infrastructure and adversarial testing remain future work. Bounded regenerate-after-failure repair is implemented for construction paths.
 
 ## Development checks
 
@@ -250,7 +250,7 @@ See [the architecture overview](docs/architecture/overview.md), [repository inte
 
 ## Licensing and upstream attribution
 
-Original Composer-authored workspace code is offered under **MIT OR Apache-2.0**, at your option. See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE). All six first-party Cargo packages inherit that SPDX expression from the workspace manifest.
+Original Composer-authored workspace code is offered under **MIT OR Apache-2.0**, at your option. See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE). All seven first-party Cargo packages inherit that SPDX expression from the workspace manifest.
 
 **This does not relicense third-party software.** Code or components imported from other repositories keep their upstream license, copyright, attribution, NOTICE requirements, and any other applicable obligations. Verified source integrations preserve notices under `third_party_licenses/` and record their origins and SHA-256 hashes in `composer-source-attributions.json`; pinned Git dependency integration reports retain reviewed source Git blob identities and additional legal documents. Review each selected upstream license and file-level header before integration or redistribution. A public repository is not automatically licensed for copying, and an SPDX syntax check is not a legal compatibility determination.
 

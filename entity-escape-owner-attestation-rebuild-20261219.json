@@ -1,0 +1,14 @@
+{
+  "scope": "owner-authorized-development",
+  "owner": "composer-owner",
+  "decision": "authorize-isolated-development",
+  "date": "2026-12-19",
+  "reviews_sha256": "749e99e5adf3655af4e37a813f652a680b021c742c803d829289755149c76137",
+  "evidence": "Round-2 trial authorization. Approved sources unchanged (reviews.json, license_reviewed, exact commits; see html-development-authorization-request-20261205.json and H14 authorization). npm cache rebuilt 2026-12-19 by scripts/build_reviewed_caches.py from registry.npmjs.org pinned versions jstransformer-escape-html@1.1.0, escape-html@1.0.3 with sha512 integrity verified against registry metadata; original cache bytes unrecoverable (_cacache timestamps), so the 2026-12-18 attestation npm digest is superseded by this file. Python cache unchanged (empty). Single-use for one construct trial.",
+  "cache_sha256": {
+    "entity-escape": {
+      "python_cache": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "npm_cache": "6fa2a38c1128e77a707bcf71e9a81eb30b3224925ca30cf33619d2bc1a66526b"
+    }
+  }
+}

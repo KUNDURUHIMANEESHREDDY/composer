@@ -1,0 +1,14 @@
+{
+  "scope": "owner-authorized-development",
+  "owner": "composer-owner",
+  "decision": "authorize-isolated-development",
+  "date": "2026-12-19",
+  "reviews_sha256": "749e99e5adf3655af4e37a813f652a680b021c742c803d829289755149c76137",
+  "evidence": "Round-2 trial authorization. Approved sources unchanged (reviews.json, license_reviewed, exact commits; see roman-parity-development-authorization-20261206.json). npm cache rebuilt 2026-12-19 by scripts/build_reviewed_caches.py from registry.npmjs.org pinned versions is-even@1.0.0, is-buffer@1.1.6, is-number@3.0.0, is-odd@0.1.2, kind-of@3.2.2 with sha512 integrity verified against registry metadata; original cache bytes unrecoverable (_cacache timestamps), so the 2026-12-18 attestation npm digest is superseded by this file. Python cache unchanged (empty). Single-use for one construct trial.",
+  "cache_sha256": {
+    "roman-parity": {
+      "python_cache": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "npm_cache": "fe33d7582e46922f6b11fe506c8de90bf464944cccc9c821dd24bd6779410769"
+    }
+  }
+}

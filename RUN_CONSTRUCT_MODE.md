@@ -51,30 +51,31 @@ Must contain:
 
 ### 3. Cache Directories
 - **Python cache**: Empty directory with digest `4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945`
-- **NPM caches**: Must match exact digests per case:
-  - number-to-words: `2dca91d487e3dc1c7947bb098dcae121a2fbb6f75ad42d1e5584d43b9440f84d`
-  - roman-parity: `cb72e2d1f742c9650a4c802dadccc4a411beaa1477d587456c27cfee930cfde8`
-  - entity-escape: `1bd4d6c7b34f8d8de649c34c498e007e66f8a3e6fddf2dd2878aa7184ad04fef`
+- **NPM caches**: Real npm caches (`_cacache/` layout — the provisioner runs
+  `npm ci --offline --cache <cache>`, so a hand-extracted `node_modules/` tree
+  does NOT work) built by `scripts/build_reviewed_caches.py` from
+  registry.npmjs.org at the exact pinned versions below, sha512-integrity
+  verified. Digests of the 2026-12-19 rebuild on this machine (original cache
+  bytes are unrecoverable: `_cacache` index entries carry timestamps, so any
+  rebuild on any machine yields a new digest and needs a fresh attestation):
+  - number-to-words: `d3a14e71acc44bbcfecdc03a9e1a91e1ffc2ba587473c7c4c3c66c41ab8fdbe3`
+  - roman-parity: `fe33d7582e46922f6b11fe506c8de90bf464944cccc9c821dd24bd6779410769`
+  - entity-escape: `6fa2a38c1128e77a707bcf71e9a81eb30b3224925ca30cf33619d2bc1a66526b`
 
-## NPM Cache Structure Required
+Pinned package versions per case:
 
-Each NPM cache must contain `node_modules/` with exact package versions:
+**number-to-words:** is-finite@1.1.0, is-integer@1.0.7, parse-int@1.0.3
 
-**number-to-words:**
-- node_modules/is-finite@1.1.0
-- node_modules/is-integer@1.0.7
-- node_modules/parse-int@1.0.3
+**roman-parity:** is-even@1.0.0, is-buffer@1.1.6, is-number@3.0.0, is-odd@0.1.2, kind-of@3.2.2
 
-**roman-parity:**
-- node_modules/is-even@1.0.0
-- node_modules/is-buffer@1.1.6
-- node_modules/is-number@3.0.0
-- node_modules/is-odd@0.1.2
-- node_modules/kind-of@3.2.2
+**entity-escape:** jstransformer-escape-html@1.1.0, escape-html@1.0.3
 
-**entity-escape:**
-- node_modules/jstransformer-escape-html@1.1.0
-- node_modules/escape-html@1.0.3
+Check all prerequisites first: `python scripts/dev-preflight.py` (cargo, git,
+Docker daemon, Ollama + qwen2.5:3b-instruct, built exe, reviews hash, cache
+digests, attestations). Use a SHORT output path (e.g. `C:/composer-caches/trials/r2`):
+with `--retain-bundles` the runner snapshots caches under the output dir, and
+the `_cacache` sha512 paths exceed the Windows 260-char MAX_PATH under long
+output paths such as `docs/validation/<case>-.../`.
 
 ## Command to Run
 
@@ -123,4 +124,4 @@ python tests/run_cross_registry_remaining.py \
 
 ## Cache Creation Script
 
-A helper script exists at `create_npm_caches_final.py` that downloads exact tarballs from npm registry and verifies digests. Run it first to create cache directories in `C:/composer-caches/`.
+The canonical builder is `scripts/build_reviewed_caches.py`: it populates real npm caches (`npm cache add` at the pinned versions, sha512 integrity verified against registry metadata) in `C:/composer-caches/` and prints each cache's runner digest for a fresh owner attestation. The former root-level builders (`build_npm_caches*.py`, `create_*cache*.py`, `create_all_caches.py`) were deleted 2026-12-19: they extracted tarballs into `node_modules/`, a layout the provisioner never consumes, and their digest could never match (verified experimentally).
