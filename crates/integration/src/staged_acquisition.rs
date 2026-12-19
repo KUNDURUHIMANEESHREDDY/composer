@@ -14,6 +14,7 @@ pub struct StagedAcquisitionReport {
     pub repository_queries: usize,
     pub inspected_repositories: usize,
     pub inspection_failures: usize,
+    // Legacy field: counts dispatch/refill cycles, not synchronized barriers.
     pub inspection_waves: usize,
     pub peak_workers: usize,
     pub exact_callable_candidates: usize,
@@ -24,6 +25,7 @@ pub struct StagedAcquisitionReport {
     pub collection_routes: Vec<serde_json::Value>,
     pub collection_peak_workers: usize,
     pub collection_elapsed_ms: u64,
+    pub phase_budget_ms: BTreeMap<String, u64>,
     pub incomplete: bool,
     pub candidates: Vec<ProcessGitCandidate>,
 }
@@ -66,10 +68,11 @@ fn offer(
     if row.hint.is_empty() {
         row.hint = hint.chars().filter(|c| !c.is_control()).take(240).collect();
     }
-    if let Some((path, blob)) = indexed {
-        if row.indexed.len() < 3 && !row.indexed.iter().any(|(p, b)| p == path && b == blob) {
-            row.indexed.push((path.into(), blob.into()));
-        }
+    if let Some((path, blob)) = indexed
+        && row.indexed.len() < 3
+        && !row.indexed.iter().any(|(p, b)| p == path && b == blob)
+    {
+        row.indexed.push((path.into(), blob.into()));
     }
     if hit.is_some() {
         row.hit = hit;
@@ -94,7 +97,9 @@ fn relevance(row: &Reference, query: &str) -> (usize, usize, usize) {
     let confidence = usize::from(row.release.is_some()) * 3
         + usize::from(row.origins.len() > 1) * 2
         + usize::from(!row.indexed.is_empty() && hits > 0);
-    (confidence, hits, row.origins.len())
+    // A release hint alone is not semantic relevance. Prioritize operation
+    // evidence before corroboration/provenance to avoid starving later rows.
+    (hits, confidence, row.origins.len())
 }
 fn ordered_references(pool: BTreeMap<String, Reference>, query: &str) -> Vec<Reference> {
     let mut rows: Vec<_> = pool.into_values().collect();
@@ -172,16 +177,16 @@ fn registry_refs(
                 else {
                     continue;
                 };
-                if let Some(url) = p["links"]["repository"].as_str() {
-                    if let Some(version) = p["version"].as_str().filter(|v| npm_version(v)) {
-                        refs.push((
-                            url.into(),
-                            RegistryRelease {
-                                name: name.into(),
-                                version: version.into(),
-                            },
-                        ));
-                    }
+                if let Some(url) = p["links"]["repository"].as_str()
+                    && let Some(version) = p["version"].as_str().filter(|v| npm_version(v))
+                {
+                    refs.push((
+                        url.into(),
+                        RegistryRelease {
+                            name: name.into(),
+                            version: version.into(),
+                        },
+                    ));
                 }
             }
         }
@@ -196,31 +201,29 @@ fn registry_refs(
             if i["name"]
                 .as_str()
                 .is_some_and(|n| n.to_ascii_lowercase().replace('_', "-") == name)
+                && let Some(urls) = i["project_urls"].as_object()
             {
-                if let Some(urls) = i["project_urls"].as_object() {
-                    for (_, u) in urls
-                        .iter()
-                        .filter(|(k, _)| {
-                            matches!(
-                                k.to_ascii_lowercase().as_str(),
-                                "source" | "source code" | "repository" | "homepage" | "github"
-                            )
-                        })
-                        .take(5)
+                for (_, u) in urls
+                    .iter()
+                    .filter(|(k, _)| {
+                        matches!(
+                            k.to_ascii_lowercase().as_str(),
+                            "source" | "source code" | "repository" | "homepage" | "github"
+                        )
+                    })
+                    .take(5)
+                {
+                    if let Some(url) = u.as_str().and_then(pypi_repository)
+                        && let Some(version) =
+                            i["version"].as_str().filter(|v| pypi_release_version(v))
                     {
-                        if let Some(url) = u.as_str().and_then(pypi_repository) {
-                            if let Some(version) =
-                                i["version"].as_str().filter(|v| pypi_release_version(v))
-                            {
-                                refs.push((
-                                    url.clone_url,
-                                    RegistryRelease {
-                                        name: name.clone(),
-                                        version: version.into(),
-                                    },
-                                ));
-                            }
-                        }
+                        refs.push((
+                            url.clone_url,
+                            RegistryRelease {
+                                name: name.clone(),
+                                version: version.into(),
+                            },
+                        ));
                     }
                 }
             }
@@ -433,13 +436,15 @@ fn unrelated_application(intent: &EntrypointIntent, name: &str, description: &st
     .iter()
     .any(|w| desc.contains(*w) || name.contains(*w))
 }
+type InspectionResult = Result<Vec<RankedProcessCandidate>, VerifiedRustError>;
+type InspectionOutcome = (InspectionResult, DiscoveryRejections, bool);
 fn inspect_reference(
     mut row: Reference,
     language: &str,
     query: &str,
     symbol: &str,
     counts: &mut DiscoveryRejections,
-) -> Result<Vec<(ProcessGitCandidate, (u8, usize, usize))>, VerifiedRustError> {
+) -> InspectionResult {
     let base = format!("repos/{}/{}", row.repo.owner, row.repo.name);
     let hit = match row.hit.take() {
         Some(hit) => hit,
@@ -582,11 +587,19 @@ fn inspect_reference(
     };
     let mut paths = paths;
     // Indexed hits may rank admitted paths, but may never expand admission.
-    let terms = api_terms(symbol);
+    let terms = semantic_subject_terms(symbol);
     paths.sort_by_key(|path| {
-        let path_terms = api_terms(path);
+        let path_terms = semantic_subject_terms(path);
         let hits = terms.intersection(&path_terms).count();
-        (!exact.contains(path), std::cmp::Reverse(hits))
+        let stem = path
+            .rsplit('/')
+            .next()
+            .unwrap_or(path)
+            .split('.')
+            .next()
+            .unwrap_or(path);
+        let exact_stem = semantic_subject_terms(stem) == terms;
+        (!exact.contains(path), !exact_stem, std::cmp::Reverse(hits))
     });
     let mut seen = BTreeSet::new();
     let mut ranked = vec![];
@@ -664,7 +677,10 @@ fn inspect_reference(
                     continue;
                 }
                 ranked.push((c, rank));
-                if rank.0 >= 3 {
+                // A plausible name or projection must not cut off a later
+                // admitted path in the same pinned tree. Keep the existing
+                // path cap and stop early only for an exact typed callable.
+                if rank.0 == 5 {
                     break;
                 }
             }
@@ -1024,7 +1040,7 @@ const MAX_INSPECTION_REPOSITORIES: usize = 12;
 
 fn worker_budget(left: std::time::Duration, strong_reference: bool) -> std::time::Duration {
     // Give high-quality references a longer slice, but never allow a
-    // single wave to consume an unbounded amount of the slot.
+    // single inspection to consume an unbounded amount of the slot.
     left.min(std::time::Duration::from_millis(if strong_reference {
         5000
     } else {
@@ -1032,59 +1048,147 @@ fn worker_budget(left: std::time::Duration, strong_reference: bool) -> std::time
     }))
 }
 fn strong_reference(row: &Reference, query: &str) -> bool {
-    !row.indexed.is_empty() || row.release.is_some() || relevance(row, query).1 >= 2
+    !row.indexed.is_empty() || row.release.is_some() || relevance(row, query).0 >= 2
 }
-fn inspect_wave(
+#[derive(Default)]
+struct InspectionScheduleStats {
+    dispatch_cycles: usize,
+    peak_workers: usize,
+}
+
+// Refill a free slot as soon as any worker completes. Dispatch follows the
+// existing reference priority, but completion order cannot break ranking ties.
+// Only bounded metadata operations may be supplied: scoped threads are joined,
+// not force-cancelled, and the worker transport must enforce its own deadline.
+fn run_inspection_schedule<T: Send, R: Send>(
+    rows: impl IntoIterator<Item = T>,
+    deadline: std::time::Instant,
+    work: impl Fn(T) -> R + Sync,
+    mut stop_after: impl FnMut(&Result<R, ()>) -> bool,
+) -> (Vec<Result<R, ()>>, InspectionScheduleStats) {
+    use std::time::{Duration, Instant};
+    let mut stats = InspectionScheduleStats::default();
+    let mut pending = rows
+        .into_iter()
+        .take(MAX_INSPECTION_REPOSITORIES)
+        .enumerate();
+    let mut completed = Vec::new();
+    let mut active = 0usize;
+    let mut stopped = false;
+    std::thread::scope(|scope| {
+        let (send, receive) = std::sync::mpsc::channel();
+        loop {
+            let mut dispatched = false;
+            while !stopped {
+                let left = deadline.saturating_duration_since(Instant::now());
+                let cap = if left < Duration::from_secs(2) {
+                    1
+                } else {
+                    MAX_INSPECTION_WORKERS
+                };
+                if left < Duration::from_millis(700) || active >= cap {
+                    break;
+                }
+                let Some((index, row)) = pending.next() else {
+                    break;
+                };
+                let sender = send.clone();
+                let work = &work;
+                scope.spawn(move || {
+                    let result =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(row)))
+                            .map_err(|_| ());
+                    let _ = sender.send((index, result));
+                });
+                active += 1;
+                dispatched = true;
+                stats.peak_workers = stats.peak_workers.max(active);
+            }
+            stats.dispatch_cycles += usize::from(dispatched);
+            if active == 0 {
+                break;
+            }
+            let (index, result) = receive.recv().expect("inspection completion");
+            active -= 1;
+            stopped |= stop_after(&result);
+            completed.push((index, result));
+            // Drain already-completed work before deciding whether to refill.
+            while let Ok((index, result)) = receive.try_recv() {
+                active -= 1;
+                stopped |= stop_after(&result);
+                completed.push((index, result));
+            }
+        }
+    });
+    completed.sort_by_key(|(index, _)| *index);
+    (
+        completed.into_iter().map(|(_, result)| result).collect(),
+        stats,
+    )
+}
+
+fn inspect_dynamic(
     rows: Vec<Reference>,
     language: &str,
     query: &str,
     symbol: &str,
     deadline: std::time::Instant,
-) -> Vec<(
-    Result<Vec<(ProcessGitCandidate, (u8, usize, usize))>, VerifiedRustError>,
-    DiscoveryRejections,
-    bool,
-)> {
+) -> (Vec<InspectionOutcome>, InspectionScheduleStats) {
     let cache = PUBLIC_DISCOVERY_CACHE.with(|c| c.borrow().clone());
     let intent = entrypoint_intent();
-    std::thread::scope(|scope| {
-        let mut workers = vec![];
-        for row in rows {
-            let cache = cache.clone();
-            let intent = intent.clone();
+    let mut strong_repositories = BTreeSet::new();
+    let (outcomes, stats) = run_inspection_schedule(
+        rows,
+        deadline,
+        |row| {
             let strong = strong_reference(&row, query);
-            workers.push(scope.spawn(move || {
-                let prior = PUBLIC_DISCOVERY_CACHE.with(|c| c.replace(cache));
-                let _cache = CacheScope(prior);
-                let previous = ENTRYPOINT_INTENT.with(|c| c.replace(intent));
-                let _intent = EntrypointIntentGuard {
-                    previous,
-                    _thread: std::marker::PhantomData,
-                };
-                let _budget = Budget::start(worker_budget(
-                    deadline.saturating_duration_since(std::time::Instant::now()),
-                    strong,
-                ));
-                let mut counts = DiscoveryRejections::new();
-                let result = inspect_reference(row, language, query, symbol, &mut counts);
-                (result, counts, Budget::exhausted())
-            }));
-        }
-        workers
-            .into_iter()
-            .map(|worker| {
-                worker.join().unwrap_or_else(|_| {
-                    (
-                        Err(VerifiedRustError::Dependency(
-                            "metadata inspection worker failed".into(),
-                        )),
-                        DiscoveryRejections::new(),
-                        true,
-                    )
-                })
+            let prior = PUBLIC_DISCOVERY_CACHE.with(|c| c.replace(cache.clone()));
+            let _cache = CacheScope(prior);
+            let previous = ENTRYPOINT_INTENT.with(|c| c.replace(intent.clone()));
+            let _intent = EntrypointIntentGuard {
+                previous,
+                _thread: std::marker::PhantomData,
+            };
+            let _budget = Budget::start(worker_budget(
+                deadline.saturating_duration_since(std::time::Instant::now()),
+                strong,
+            ));
+            let mut counts = DiscoveryRejections::new();
+            let result = if Budget::exhausted() {
+                Err(VerifiedRustError::Dependency(
+                    "metadata inspection deadline exhausted".into(),
+                ))
+            } else {
+                inspect_reference(row, language, query, symbol, &mut counts)
+            };
+            (result, counts, Budget::exhausted())
+        },
+        |outcome| {
+            if let Ok((Ok(found), _, _)) = outcome {
+                for (candidate, rank) in found {
+                    if rank.0 >= 4 {
+                        strong_repositories.insert(candidate.repository.to_ascii_lowercase());
+                    }
+                }
+            }
+            strong_repositories.len() >= 2
+        },
+    );
+    let outcomes = outcomes
+        .into_iter()
+        .map(|result| {
+            result.unwrap_or_else(|_| {
+                (
+                    Err(VerifiedRustError::Dependency(
+                        "metadata inspection worker failed".into(),
+                    )),
+                    DiscoveryRejections::new(),
+                    true,
+                )
             })
-            .collect()
-    })
+        })
+        .collect();
+    (outcomes, stats)
 }
 
 enum CollectedRoute {
@@ -1161,6 +1265,70 @@ fn collect_wave<'a, T: Send>(
     })
 }
 
+fn should_defer_alternate(collected: &[CollectionOutcome<'_, CollectedRoute>]) -> bool {
+    let expired = collected.iter().any(|row| row.4);
+    let usable = collected.iter().any(|(_, _, r, _, _)| match r {
+        Ok(CollectedRoute::Registry(rows)) => !rows.is_empty(),
+        Ok(CollectedRoute::GitHub(page)) => page["items"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty()),
+        Err(_) => false,
+    });
+    expired && usable
+}
+
+// All allowances are advisory and clamped to the original parent deadline.
+// Unused collection time flows into inspection; unused inspection time flows
+// into static closure observation. Keep the existing fallback reserve intact.
+#[derive(Clone, Copy)]
+struct AcquisitionBudget {
+    total: std::time::Duration,
+    fallback: std::time::Duration,
+    audit_floor: std::time::Duration,
+}
+impl AcquisitionBudget {
+    fn new(total: std::time::Duration, weak_collection: bool) -> Self {
+        Self {
+            total,
+            fallback: if weak_collection {
+                total * 3 / 10
+            } else {
+                total / 4
+            },
+            audit_floor: total * 15 / 100,
+        }
+    }
+    fn collection(total: std::time::Duration) -> std::time::Duration {
+        total * 3 / 10
+    }
+    fn inspection(self, left: std::time::Duration, has_references: bool) -> std::time::Duration {
+        if !has_references {
+            return std::time::Duration::ZERO;
+        }
+        left.min(self.total)
+            .saturating_sub(self.fallback + self.audit_floor)
+    }
+    fn closure(self, left: std::time::Duration, has_candidate: bool) -> std::time::Duration {
+        if !has_candidate {
+            return std::time::Duration::ZERO;
+        }
+        // Spend reclaimed slack only up to a bounded 35% of the original slot.
+        // A missing or incomplete graph is still unqualified.
+        left.min(self.total)
+            .saturating_sub(self.fallback)
+            .min(self.total * 35 / 100)
+    }
+}
+fn record_phase_budget(
+    report: &mut StagedAcquisitionReport,
+    name: &str,
+    value: std::time::Duration,
+) {
+    report
+        .phase_budget_ms
+        .insert(name.into(), value.as_millis().min(u64::MAX as u128) as u64);
+}
+
 pub fn discover_staged_process_git(
     symbol: &str,
     queries: &[String],
@@ -1178,6 +1346,7 @@ pub fn discover_staged_process_git(
             "invalid staged discovery input".into(),
         ));
     }
+    crate::ensure_provider_access()?;
     let Some(remaining) = Budget::remaining() else {
         return Err(VerifiedRustError::Unsafe(
             "staged discovery requires bounded metadata".into(),
@@ -1186,7 +1355,9 @@ pub fn discover_staged_process_git(
     let mut report = StagedAcquisitionReport::default();
     let mut pool = BTreeMap::new();
     {
-        let _collect = Budget::start(remaining * 3 / 10);
+        let collection_allowance = AcquisitionBudget::collection(remaining);
+        record_phase_budget(&mut report, "collection_allowance", collection_allowance);
+        let _collect = Budget::start(collection_allowance);
         let alternate = queries.iter().skip(1).find(|q| *q != &queries[0]);
         let mut routes = vec![
             ("source", symbol),
@@ -1199,6 +1370,11 @@ pub fn discover_staged_process_git(
         let started = std::time::Instant::now();
         let mut collected = vec![];
         for (index, wave) in routes.chunks(MAX_COLLECTION_WORKERS).enumerate() {
+            if index > 0 && should_defer_alternate(&collected) {
+                report.incomplete = true;
+                report.collection_routes.push(serde_json::json!({"origin":"repository","deferred":true,"reason":"primary_wave_expired_with_usable_references","success":false,"partial":true,"rows":0}));
+                break;
+            }
             let Some(left) =
                 Budget::remaining().filter(|d| *d >= std::time::Duration::from_millis(300))
             else {
@@ -1326,68 +1502,46 @@ pub fn discover_staged_process_git(
     }
     report.distinct_repositories = pool.len();
     let rows = ordered_references(pool, &queries.join(" "));
-    // Keep the established worker cap and preserve more fallback time when
-    // reference collection failed or produced no high-confidence hints.
-    let reserve = if report.collection_failures > 0
-        || (report.source_references == 0 && report.registry_references == 0)
-    {
-        remaining * 3 / 10
-    } else {
-        remaining / 4
-    };
-    let audit_reserve = remaining * 15 / 100;
-    let available = Budget::remaining()
-        .unwrap_or_default()
-        .saturating_sub(reserve + audit_reserve);
+    let allocation = AcquisitionBudget::new(
+        remaining,
+        report.collection_failures > 0
+            || (report.source_references == 0 && report.registry_references == 0),
+    );
+    let left = Budget::remaining().unwrap_or_default();
+    let available = allocation.inspection(left, !rows.is_empty());
+    record_phase_budget(&mut report, "initial_slot", remaining);
+    record_phase_budget(&mut report, "fallback_reserve", allocation.fallback);
+    record_phase_budget(&mut report, "closure_floor", allocation.audit_floor);
+    record_phase_budget(&mut report, "inspection_allowance", available);
+    let inspection_started = std::time::Instant::now();
     let mut ranked = vec![];
     if !available.is_zero() {
         let _inspection = Budget::start(available);
         let deadline = std::time::Instant::now() + Budget::remaining().unwrap_or_default();
         let joined = queries.join(" ");
-        let mut pending = rows.into_iter().take(MAX_INSPECTION_REPOSITORIES);
-        loop {
-            let Some(left) =
-                Budget::remaining().filter(|d| *d >= std::time::Duration::from_millis(700))
-            else {
-                break;
-            };
-            let strong = ranked
-                .iter()
-                .filter(|(_, rank): &&(ProcessGitCandidate, (u8, usize, usize))| rank.0 >= 4)
-                .map(|(c, _)| c.repository.to_ascii_lowercase())
-                .collect::<BTreeSet<_>>()
-                .len();
-            if strong >= 2 {
-                break;
+        let (outcomes, schedule) = inspect_dynamic(rows, language, &joined, symbol, deadline);
+        report.inspection_waves = schedule.dispatch_cycles;
+        report.peak_workers = schedule.peak_workers;
+        report.inspected_repositories = outcomes.len();
+        for (result, local, expired) in outcomes {
+            for (reason, n) in local {
+                *counts.entry(reason).or_insert(0) += n;
             }
-            let worker_count = if left < std::time::Duration::from_secs(2) {
-                1
-            } else {
-                MAX_INSPECTION_WORKERS
-            };
-            let wave: Vec<_> = pending.by_ref().take(worker_count).collect();
-            if wave.is_empty() {
-                break;
-            }
-            report.inspection_waves += 1;
-            report.peak_workers = report.peak_workers.max(wave.len());
-            report.inspected_repositories += wave.len();
-            for (result, local, expired) in inspect_wave(wave, language, &joined, symbol, deadline)
-            {
-                for (reason, n) in local {
-                    *counts.entry(reason).or_insert(0) += n;
-                }
-                report.incomplete |= expired;
-                match result {
-                    Ok(mut found) => ranked.append(&mut found),
-                    Err(_) => {
-                        report.inspection_failures += 1;
-                        report.incomplete = true;
-                    }
+            report.incomplete |= expired;
+            match result {
+                Ok(mut found) => ranked.append(&mut found),
+                Err(_) => {
+                    report.inspection_failures += 1;
+                    report.incomplete = true;
                 }
             }
         }
     }
+    record_phase_budget(
+        &mut report,
+        "inspection_elapsed",
+        inspection_started.elapsed(),
+    );
     report.uninspected_repositories = report
         .distinct_repositories
         .saturating_sub(report.inspected_repositories);
@@ -1416,11 +1570,18 @@ pub fn discover_staged_process_git(
     report.candidates = first;
     // Budget was reserved before inspection, so a closure observation is
     // attempted even when every candidate is weak. No observation confers approval.
+    let allowance = allocation.closure(
+        Budget::remaining().unwrap_or_default(),
+        !report.candidates.is_empty(),
+    );
+    record_phase_budget(&mut report, "closure_allowance", allowance);
+    record_phase_budget(
+        &mut report,
+        "closure_reclaimed",
+        allowance.saturating_sub(allocation.audit_floor),
+    );
+    let closure_started = std::time::Instant::now();
     if let Some(c) = report.candidates.first() {
-        let allowance = Budget::remaining()
-            .unwrap_or_default()
-            .saturating_sub(reserve)
-            .min(audit_reserve);
         if !allowance.is_zero() {
             let _closure = Budget::start(allowance);
             let mut obs = observe_local_closure(c);
@@ -1439,13 +1600,45 @@ pub fn discover_staged_process_git(
             report.closure_observations.push(serde_json::json!({"repository":c.repository,"commit":c.commit,"entrypoint":c.entrypoint,"status":"blocked","reason":"reserved_budget_consumed","qualified":false,"full_dependency_closure_verified":false}));
         }
     }
+    record_phase_budget(&mut report, "closure_elapsed", closure_started.elapsed());
+    record_phase_budget(
+        &mut report,
+        "remaining_after_closure",
+        Budget::remaining().unwrap_or_default(),
+    );
     // Uninspected references are explicitly counted; bounded policy is not a global absence claim.
+    crate::ensure_provider_access()?;
     Ok(report)
 }
 
 #[cfg(test)]
 mod staged_acquisition_tests {
     use super::*;
+    #[test]
+    fn expired_index_with_usable_primary_results_defers_speculation() {
+        let rows: Vec<CollectionOutcome<'_, CollectedRoute>> = vec![
+            (
+                "source",
+                "symbol",
+                Err(VerifiedRustError::Dependency("fixture timeout".into())),
+                6000,
+                true,
+            ),
+            (
+                "repository",
+                "query",
+                Ok(CollectedRoute::GitHub(
+                    serde_json::json!({"items":[{"fixture":true}]}),
+                )),
+                3000,
+                false,
+            ),
+        ];
+        assert!(should_defer_alternate(&rows));
+        assert!(!should_defer_alternate(&rows[..1]));
+        assert!(!should_defer_alternate(&rows[1..]));
+    }
+
     #[test]
     fn deduplicates_canonical_repositories_and_retains_origin_evidence() {
         let mut pool = BTreeMap::new();
@@ -1544,6 +1737,173 @@ mod staged_acquisition_tests {
 #[cfg(test)]
 mod adaptive_acquisition_tests {
     use super::*;
+    #[test]
+    fn adaptive_phase_budget_reclaims_unused_time() {
+        use std::time::Duration;
+        let seconds = Duration::from_secs;
+        let allocation = AcquisitionBudget::new(seconds(100), false);
+        assert_eq!(AcquisitionBudget::collection(seconds(100)), seconds(30));
+        assert_eq!(allocation.inspection(seconds(90), true), seconds(50));
+        assert_eq!(allocation.inspection(seconds(70), true), seconds(30));
+        assert_eq!(allocation.closure(seconds(60), true), seconds(35));
+        assert_eq!(allocation.closure(seconds(40), true), seconds(15));
+        println!(
+            "closure allowance before_ms=15000 after_ms=35000 reclaimed_ms=20000 (simulated remaining budget)"
+        );
+    }
+    #[test]
+    fn adaptive_phase_budget_preserves_fallback_and_bounds() {
+        use std::time::Duration;
+        for total_ms in [0, 1, 10, 700, 1000, 30000, 120000] {
+            let total = Duration::from_millis(total_ms);
+            for weak in [false, true] {
+                let a = AcquisitionBudget::new(total, weak);
+                for numerator in 0..=100 {
+                    let left = total * numerator / 100;
+                    let inspection = a.inspection(left, true);
+                    let closure = a.closure(left, true);
+                    assert!(inspection <= left.saturating_sub(a.fallback + a.audit_floor));
+                    assert!(closure <= left.saturating_sub(a.fallback));
+                    assert!(closure <= total * 35 / 100);
+                    assert!(a.inspection(left, false).is_zero());
+                    assert!(a.closure(left, false).is_zero());
+                }
+            }
+        }
+        let weak = AcquisitionBudget::new(Duration::from_secs(100), true);
+        assert_eq!(weak.fallback, Duration::from_secs(30));
+        assert_eq!(
+            weak.closure(Duration::from_secs(40), true),
+            Duration::from_secs(10)
+        );
+    }
+    #[test]
+    fn adaptive_phase_budget_never_extends_parent() {
+        use std::time::Duration;
+        let _outer = Budget::start(Duration::from_millis(200));
+        let total = Budget::remaining().unwrap();
+        let a = AcquisitionBudget::new(total, false);
+        let before = Budget::remaining().unwrap();
+        {
+            let _phase = Budget::start(a.closure(before, true));
+            assert!(Budget::remaining().unwrap() <= a.closure(before, true));
+        }
+        assert!(Budget::remaining().unwrap() <= before);
+    }
+
+    #[test]
+    fn dynamic_inspection_benchmark_and_order() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+        let delays = [240, 20, 20, 240, 20, 20, 240, 20, 20];
+        let start = Instant::now();
+        // Previous behavior: each batch waits for its slowest worker.
+        for wave in delays.chunks(MAX_INSPECTION_WORKERS) {
+            std::thread::scope(|scope| {
+                for ms in wave {
+                    scope.spawn(|| std::thread::sleep(Duration::from_millis(*ms)));
+                }
+            });
+        }
+        let baseline = start.elapsed();
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let start = Instant::now();
+        let (results, stats) = run_inspection_schedule(
+            delays.into_iter().enumerate(),
+            start + Duration::from_secs(5),
+            |(index, ms)| {
+                let n = active.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(n, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(ms));
+                active.fetch_sub(1, Ordering::SeqCst);
+                index
+            },
+            |_| false,
+        );
+        let elapsed = start.elapsed();
+        assert_eq!(results, (0..delays.len()).map(Ok).collect::<Vec<_>>());
+        assert_eq!(stats.peak_workers, MAX_INSPECTION_WORKERS);
+        assert!(peak.load(Ordering::SeqCst) <= MAX_INSPECTION_WORKERS);
+        println!(
+            "inspection_scheduler baseline_ms={} dynamic_ms={} jobs={} peak={}",
+            baseline.as_millis(),
+            elapsed.as_millis(),
+            results.len(),
+            stats.peak_workers
+        );
+    }
+
+    #[test]
+    fn dynamic_inspection_refills_without_waiting_for_slowest() {
+        use std::sync::{Condvar, Mutex};
+        use std::time::{Duration, Instant};
+        let gate = (Mutex::new(false), Condvar::new());
+        let (results, _) = run_inspection_schedule(
+            0..4,
+            Instant::now() + Duration::from_secs(5),
+            |index| {
+                if index == 0 {
+                    let (lock, wake) = &gate;
+                    let (done, _) = wake
+                        .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(1), |done| {
+                            !*done
+                        })
+                        .unwrap();
+                    assert!(*done, "fourth job must start before first job completes");
+                } else if index == 3 {
+                    let (lock, wake) = &gate;
+                    *lock.lock().unwrap() = true;
+                    wake.notify_all();
+                }
+                index
+            },
+            |_| false,
+        );
+        assert_eq!(results, vec![Ok(0), Ok(1), Ok(2), Ok(3)]);
+    }
+
+    #[test]
+    fn dynamic_inspection_respects_deadline_and_repository_cap() {
+        use std::time::{Duration, Instant};
+        let (results, stats) = run_inspection_schedule(
+            0..20,
+            Instant::now(),
+            |_| -> usize { panic!("expired scheduler must not dispatch") },
+            |_| false,
+        );
+        assert!(results.is_empty());
+        assert_eq!(stats.peak_workers, 0);
+        let (results, stats) = run_inspection_schedule(
+            0..20,
+            Instant::now() + Duration::from_secs(1),
+            |index| index,
+            |_| false,
+        );
+        assert_eq!(results.len(), MAX_INSPECTION_REPOSITORIES);
+        assert_eq!(stats.peak_workers, 1);
+    }
+
+    #[test]
+    fn dynamic_inspection_stops_refilling_and_recovers_panics() {
+        use std::time::{Duration, Instant};
+        let (results, stats) = run_inspection_schedule(
+            0..12,
+            Instant::now() + Duration::from_secs(5),
+            |index| {
+                if index == 0 {
+                    panic!("fixture worker failure");
+                }
+                index
+            },
+            |_| true,
+        );
+        assert_eq!(results.len(), MAX_INSPECTION_WORKERS);
+        assert_eq!(results[0], Err(()));
+        assert_eq!(results[1..], [Ok(1), Ok(2)]);
+        assert_eq!(stats.dispatch_cycles, 1);
+    }
+
     #[test]
     fn adaptive_workers_are_bounded_and_weighted() {
         use std::time::Duration;

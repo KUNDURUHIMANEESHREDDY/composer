@@ -42,6 +42,21 @@ impl<V: Clone> InspectionCache<V> {
         }
         Ok(hint)
     }
+    // Report assembly may only reuse exact evidence in adaptive mode; a
+    // missing cached inspection is unknown, never a new transport request.
+    pub(crate) fn cached(
+        &self,
+        (repository, commit, language, entrypoint): (&str, &str, &str, &str),
+    ) -> Option<V> {
+        self.values
+            .get(&(
+                repository.to_owned(),
+                commit.to_owned(),
+                language.to_owned(),
+                entrypoint.to_owned(),
+            ))
+            .cloned()
+    }
     pub(crate) fn hits(&self) -> usize {
         self.hits
     }
@@ -77,6 +92,16 @@ mod tests {
         let mut next = InspectionCache::default();
         assert_eq!(next.inspect(key, fetch), Ok(42));
         assert_eq!(calls.get(), 6);
+    }
+
+    #[test]
+    fn cache_only_read_never_fetches_or_aliases_identity() {
+        let mut cache = InspectionCache::default();
+        let key = ("repo", "pin", "Python", "one.py");
+        assert_eq!(cache.cached(key), None);
+        assert_eq!(cache.inspect(key, || Ok::<_, ()>(9)), Ok(9));
+        assert_eq!(cache.cached(key), Some(9));
+        assert_eq!(cache.cached(("repo", "other", "Python", "one.py")), None);
     }
 
     #[test]

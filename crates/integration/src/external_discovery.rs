@@ -144,6 +144,17 @@ pub(crate) fn bounded_command_with_timeout(
             let _ = err.flush();
         }
     };
+    // Before any actual provider request, honor the durable and session gates.
+    if matches!(
+        operation,
+        "public GitHub discovery"
+            | "public PyPI metadata"
+            | "public npm metadata"
+            | "public crates.io index lookup"
+            | "registry metadata"
+    ) {
+        crate::ensure_provider_access()?;
+    }
     emit("start", None);
     let timeout = metadata_timeout(timeout);
     let result = if timeout.is_zero() {
@@ -166,9 +177,20 @@ fn bounded_command_inner(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    let start = Instant::now();
+    #[cfg(windows)]
+    let job = composer_repository::TrustedChildJob::new()?;
     let mut child = command.spawn().map_err(|error| {
         VerifiedRustError::Dependency(format!("{operation}: executable unavailable: {error}"))
     })?;
+    #[cfg(windows)]
+    if let Err(error) = job.attach(&child) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(VerifiedRustError::Dependency(format!(
+            "{operation}: trusted metadata job assignment failed: {error}"
+        )));
+    }
     let stdout = child.stdout.take().expect("stdout was configured as piped");
     let stderr = child.stderr.take().expect("stderr was configured as piped");
     let (tx, rx) = mpsc::channel();
@@ -179,7 +201,6 @@ fn bounded_command_inner(
     thread::spawn(move || {
         let _ = tx.send((false, read_metadata(stderr)));
     });
-    let start = Instant::now();
     let result = (|| {
         let mut stdout = None;
         let mut stderr = None;
@@ -200,6 +221,13 @@ fn bounded_command_inner(
             }
             if status.is_none() {
                 status = child.try_wait()?;
+                // Once the root exited, no helper should extend its lifetime
+                // by retaining inherited pipe handles. Reap immediately, then
+                // drain the already-buffered response.
+                #[cfg(windows)]
+                if status.is_some() {
+                    job.terminate_and_wait(timeout.saturating_sub(start.elapsed()))?;
+                }
             }
             if status.is_some() && stdout.is_some() && stderr.is_some() {
                 break;
@@ -215,6 +243,22 @@ fn bounded_command_inner(
         let stdout = stdout.expect("stdout received");
         let stderr = stderr.expect("stderr received");
         if !status.success() {
+            if operation == "public GitHub discovery" {
+                let f = crate::classify_github_failure(&String::from_utf8_lossy(&stderr));
+                crate::provider_access::observe_github_failure(f);
+                if f.kind != crate::ProviderFailureKind::Unknown {
+                    return Err(VerifiedRustError::Provider(f));
+                }
+                // Keep 404 behavior needed by existing exact-source checks;
+                // do not expose arbitrary raw provider stderr.
+                return Err(VerifiedRustError::Dependency(
+                    format!(
+                        "public GitHub discovery: metadata request failed (HTTP {:?})",
+                        f.http_status
+                    )
+                    .replace("HTTP Some(404)", "HTTP 404"),
+                ));
+            }
             return Err(VerifiedRustError::Dependency(format!(
                 "{operation}: metadata request failed: {}",
                 String::from_utf8_lossy(&stderr)
@@ -227,9 +271,28 @@ fn bounded_command_inner(
             VerifiedRustError::Unsafe(format!("{operation}: non-UTF8 command response"))
         })
     })();
+    // Even successful roots can leave helpers with closed stdio. Own the
+    // descendants, terminate only this job, and verify zero active members.
+    // Cleanup gets only the remaining command allowance (plus kill-on-close
+    // on failure); the enclosing hard watchdog remains unchanged.
+    #[cfg(windows)]
+    let cleanup = job.terminate_and_wait(timeout.saturating_sub(start.elapsed()));
     if result.is_err() {
         let _ = child.kill();
         let _ = child.wait();
+    }
+    #[cfg(windows)]
+    {
+        // On timeout, kill-on-close still applies; retain the original error
+        // when the only failure is asynchronous accounting after expiry.
+        if let Err(error) = cleanup {
+            return match result {
+                Err(original) => Err(original),
+                Ok(_) => Err(VerifiedRustError::Dependency(format!(
+                    "{operation}: metadata descendant cleanup failed: {error}"
+                ))),
+            };
+        }
     }
     result
 }
@@ -831,6 +894,72 @@ pub fn discover_external_rust(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(windows)]
+    fn metadata_detached_descendant_fixture() {
+        let Ok(path) = std::env::var("COMPOSER_METADATA_DESCENDANT_PID") else {
+            return;
+        };
+        // First-party fixture deliberately leaves the helper to the private job.
+        thread::sleep(Duration::from_millis(150));
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "external_discovery::tests::metadata_budget_slow_child_fixture",
+        ])
+        .env("COMPOSER_METADATA_SLOW_CHILD_FIXTURE", "1")
+        .env_remove("COMPOSER_METADATA_DESCENDANT_PID")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        #[expect(
+            clippy::zombie_processes,
+            reason = "owned fixture delegates cleanup to job"
+        )]
+        let child = cmd.spawn().unwrap();
+        fs::write(path, child.id().to_string()).unwrap();
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn metadata_success_reaps_descendant_with_closed_pipes() {
+        use std::ffi::c_void;
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+            fn WaitForSingleObject(handle: *mut c_void, millis: u32) -> u32;
+        }
+        let path =
+            std::env::temp_dir().join(format!("composer-metadata-{}.pid", uuid::Uuid::new_v4()));
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "external_discovery::tests::metadata_detached_descendant_fixture",
+        ])
+        .env("COMPOSER_METADATA_DESCENDANT_PID", &path);
+        let started = Instant::now();
+        let result = bounded_command_with_timeout(&mut cmd, "fixture", Duration::from_secs(3));
+        let pid: u32 = fs::read_to_string(&path).unwrap().parse().unwrap();
+        fs::remove_file(path).unwrap();
+        // Only the recorded first-party fixture PID is opened.
+        let raw = unsafe { OpenProcess(0x0010_0000, 0, pid) };
+        if raw.is_null() {
+            assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(87));
+        } else {
+            let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+            assert_eq!(
+                unsafe { WaitForSingleObject(handle.as_raw_handle(), 1000) },
+                0
+            );
+        }
+        assert!(started.elapsed() < Duration::from_secs(4));
+        assert!(
+            result.is_ok(),
+            "successful metadata root must not wait for inherited helper handles: {result:?}"
+        );
+    }
 
     #[test]
     fn metadata_budget_slow_child_fixture() {

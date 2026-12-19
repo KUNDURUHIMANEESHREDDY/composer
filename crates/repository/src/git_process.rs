@@ -11,7 +11,7 @@ use std::{
 
 #[cfg(windows)]
 #[path = "git_process_windows.rs"]
-mod windows_job;
+pub(crate) mod windows_job;
 
 pub(crate) const MAX_STDOUT: usize = 8 * 1024 * 1024;
 const MAX_STDERR: usize = 1024 * 1024;

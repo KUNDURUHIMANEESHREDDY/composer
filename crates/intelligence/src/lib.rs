@@ -28,7 +28,8 @@ pub use model::{
 mod callable_evidence;
 pub use callable_evidence::{
     JsUnaryCallable, MultiArgumentCallable, inspect_js_commonjs_default_binding,
-    inspect_js_esm_default_binding, inspect_js_unary_callables, inspect_multi_argument_callables,
+    inspect_js_esm_default_binding, inspect_js_review_callables, inspect_js_unary_callables,
+    inspect_multi_argument_callables,
 };
 
 mod static_behavior;

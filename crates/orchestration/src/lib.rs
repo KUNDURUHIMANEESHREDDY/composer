@@ -5,6 +5,8 @@
 //! tests, inventories, credentials, or runtime images. Concrete execution requires
 //! typed bindings supplied in a bounded manifest.
 
+#![recursion_limit = "256"]
+
 mod application_layout;
 mod capability_gap;
 pub use application_layout::{

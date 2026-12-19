@@ -151,6 +151,8 @@ pub enum VerifiedRustError {
     OutputExists(PathBuf),
     #[error("dependency resolution refused: {0}")]
     Dependency(String),
+    #[error("provider failure: {0}")]
+    Provider(crate::ProviderFailure),
     #[error("source wiring refused: {0}")]
     Wiring(#[from] crate::RustWiringError),
     #[error("capsule verification failed: {0}")]

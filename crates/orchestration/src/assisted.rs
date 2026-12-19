@@ -295,6 +295,32 @@ impl CompositionModel for HttpCompositionModel {
     }
 }
 
+// Curl accepts decimal seconds; never round a sub-millisecond budget to
+// zero (which curl interprets as no deadline).
+fn advisory_transport_timeout(remaining: Option<std::time::Duration>) -> Result<String, String> {
+    let ms = remaining.map_or(90_000, |left| left.as_millis().min(90_000));
+    if ms == 0 {
+        return Err("advisory inference deadline exhausted".into());
+    }
+    Ok(format!("{}.{:03}", ms / 1000, ms % 1000))
+}
+
+#[cfg(test)]
+#[test]
+fn advisory_transport_deadline_is_positive_and_clamped() {
+    use std::time::Duration;
+    assert_eq!(advisory_transport_timeout(None).unwrap(), "90.000");
+    assert_eq!(
+        advisory_transport_timeout(Some(Duration::from_millis(1523))).unwrap(),
+        "1.523"
+    );
+    assert_eq!(
+        advisory_transport_timeout(Some(Duration::from_secs(120))).unwrap(),
+        "90.000"
+    );
+    assert!(advisory_transport_timeout(Some(Duration::from_micros(999))).is_err());
+}
+
 impl HttpCompositionModel {
     fn complete_once(&self, system: &str, input: &Value) -> Result<String, String> {
         if self.model.is_empty()
@@ -525,13 +551,15 @@ impl HttpCompositionModel {
         if matches!(self.provider, ModelProvider::Anthropic) {
             config.push_str("header = \"anthropic-version: 2023-06-01\"\n");
         }
+        let timeout =
+            advisory_transport_timeout(composer_integration::PublicMetadataBudget::remaining())?;
         let mut cmd = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
         cmd.args([
             "--disable",
             "--silent",
             "--fail",
             "--max-time",
-            "90",
+            &timeout,
             "--max-filesize",
             "1048576",
             "--config",

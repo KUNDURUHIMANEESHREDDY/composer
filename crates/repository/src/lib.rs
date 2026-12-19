@@ -17,6 +17,9 @@ use uuid::Uuid;
 mod bundle_budget;
 mod git_process;
 
+#[cfg(windows)]
+pub use git_process::windows_job::Job as TrustedChildJob;
+
 const MAX_INVENTORY_FILES: usize = 20_000;
 const MAX_INVENTORY_DEPTH: usize = 6;
 // Git for Windows helpers can fail before MAX_PATH even with core.longpaths.
