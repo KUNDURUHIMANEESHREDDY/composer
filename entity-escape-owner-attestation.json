@@ -1,0 +1,14 @@
+{
+  "scope": "owner-authorized-development",
+  "owner": "composer-owner",
+  "decision": "authorize-isolated-development",
+  "date": "2026-12-18",
+  "reviews_sha256": "749e99e5adf3655af4e37a813f652a680b021c742c803d829289755149c76137",
+  "evidence": "Reviewed exact source revisions from html-development-authorization-request-20261205.json and H14 authorization. Python: codecrafter (html_module.py). npm: jstransformer-escape-html 1.1.0, escape-html 1.0.3. All licenses verified. OSV clean. Cache digests verified.",
+  "cache_sha256": {
+    "entity-escape": {
+      "python_cache": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "npm_cache": "1bd4d6c7b34f8d8de649c34c498e007e66f8a3e6fddf2dd2878aa7184ad04fef"
+    }
+  }
+}
