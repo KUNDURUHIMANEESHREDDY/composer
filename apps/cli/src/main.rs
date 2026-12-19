@@ -21,8 +21,11 @@ use composer_intelligence::{
     CapsuleOptions, analyze_repository, create_feature_capsule, recommend_feature_seeds,
 };
 use composer_orchestration::{
-    BindingManifest, ExecutionOutcome, SchedulerOptions, binding_requests,
-    execute_architecture_with_repair,
+    BindingManifest, CallableDraftRequest, CapsulePreparationRequest, DiscoveredGraphRequest,
+    ExecutionOutcome, HttpCompositionModel, ModelProvider, SchedulerOptions, binding_requests,
+    construct_discovered_polyglot_graph, discover_graph_component_candidates,
+    dispatch_discovered_adapter, draft_prepared_callable, execute_architecture_with_repair,
+    prepare_discovered_capsule,
 };
 
 #[derive(Debug, Parser)]
@@ -764,6 +767,51 @@ enum Command {
         /// Address on which the API listens.
         #[arg(long, default_value = "127.0.0.1:3000")]
         bind: SocketAddr,
+    },
+    /// Discovered polyglot graph route (mirrors the packet-pinned
+    /// `composer-discovered-graph` binary; same orchestration functions).
+    DiscoveredGraph {
+        #[command(subcommand)]
+        sub: DiscoveredGraphSub,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum DiscoveredGraphSub {
+    /// Discover graph component candidates without executing anything.
+    Discover {
+        /// Ollama model name.
+        model: String,
+        /// Discovered graph request JSON (max 2 MiB).
+        request: PathBuf,
+    },
+    /// Construct and publish a verified polyglot graph application.
+    Construct {
+        /// Ollama model name.
+        model: String,
+        /// Discovered graph request JSON (max 2 MiB).
+        request: PathBuf,
+    },
+    /// Draft a prepared callable from a callable-draft request.
+    Draft {
+        /// Callable draft request JSON (max 2 MiB).
+        request: PathBuf,
+    },
+    /// Prepare a capsule from a discovery report and preparation request.
+    Prepare {
+        /// Discovery report JSON (max 2 MiB).
+        discovery_report: PathBuf,
+        /// Capsule preparation request JSON (max 2 MiB).
+        request: PathBuf,
+    },
+    /// Dispatch an approved discovered adapter packet.
+    Dispatch {
+        /// Approved packet SHA-256.
+        packet_sha256: String,
+        /// Adapter packet JSON (max 2 MiB).
+        packet: PathBuf,
+        /// Discovery report JSON (max 2 MiB).
+        discovery_report: PathBuf,
     },
 }
 
@@ -2098,6 +2146,64 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             })?;
             println!("{}", serde_json::to_string_pretty(&result)?);
         }
+        Command::DiscoveredGraph { sub } => {
+            const BOUND: u64 = 2 * 1024 * 1024;
+            let read = |path: &PathBuf| read_bounded_regular(path, BOUND);
+            match sub {
+                DiscoveredGraphSub::Discover { model, request } => {
+                    let request: DiscoveredGraphRequest =
+                        serde_json::from_slice(&read(&request)?)?;
+                    let model = HttpCompositionModel {
+                        provider: ModelProvider::Ollama,
+                        model,
+                    };
+                    let result = discover_graph_component_candidates(&model, &request)
+                        .map_err(std::io::Error::other)?;
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                }
+                DiscoveredGraphSub::Construct { model, request } => {
+                    let request: DiscoveredGraphRequest =
+                        serde_json::from_slice(&read(&request)?)?;
+                    let model = HttpCompositionModel {
+                        provider: ModelProvider::Ollama,
+                        model,
+                    };
+                    let result = construct_discovered_polyglot_graph(&model, &request)
+                        .map_err(std::io::Error::other)?;
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                }
+                DiscoveredGraphSub::Draft { request } => {
+                    let request: CallableDraftRequest =
+                        serde_json::from_slice(&read(&request)?)?;
+                    let result =
+                        draft_prepared_callable(&request).map_err(std::io::Error::other)?;
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                }
+                DiscoveredGraphSub::Prepare {
+                    discovery_report,
+                    request,
+                } => {
+                    let request: CapsulePreparationRequest =
+                        serde_json::from_slice(&read(&request)?)?;
+                    let result = prepare_discovered_capsule(&read(&discovery_report)?, &request)
+                        .map_err(std::io::Error::other)?;
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                }
+                DiscoveredGraphSub::Dispatch {
+                    packet_sha256,
+                    packet,
+                    discovery_report,
+                } => {
+                    let result = dispatch_discovered_adapter(
+                        &read(&packet)?,
+                        &packet_sha256,
+                        &read(&discovery_report)?,
+                    )
+                    .map_err(std::io::Error::other)?;
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                }
+            }
+        }
         Command::Serve { bind } => {
             println!("Starting Software Composer API on {bind}");
             composer_api::serve(bind).await?;
@@ -2229,6 +2335,24 @@ mod architecture_cli_tests {
         ])
         .unwrap();
         assert!(matches!(cli.command, Command::ExecutionBindings { .. }));
+
+        let cli = Cli::try_parse_from([
+            "composer",
+            "discovered-graph",
+            "construct",
+            "qwen2.5:3b-instruct",
+            "request.json",
+        ])
+        .unwrap();
+        match cli.command {
+            Command::DiscoveredGraph {
+                sub: DiscoveredGraphSub::Construct { model, request },
+            } => {
+                assert_eq!(model, "qwen2.5:3b-instruct");
+                assert_eq!(request, PathBuf::from("request.json"));
+            }
+            _ => panic!("wrong command"),
+        }
 
         let cli = Cli::try_parse_from([
             "composer",
