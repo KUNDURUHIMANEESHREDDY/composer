@@ -11,25 +11,26 @@ use composer_core::{
 };
 use composer_integration::{
     BatchRustOptions, ContractBatchOptions, ContractDrivenOptions, ExternalDiscoveryOptions,
-    IntegrationOptions, RustWiringOptions, UpstreamCrateOptions, UpstreamGitOptions,
-    UpstreamRecoveryCandidate, UpstreamRecoveryOptions, VerifiedRustOptions, apply_integration,
-    compose_contract_batch, compose_contract_behavioral, compose_contract_driven,
-    compose_verified_rust, compose_verified_rust_batch, discover_external_rust,
-    discover_rust_api_contracts, plan_integration, recover_upstream_crate, verify_capsule,
-    verify_upstream_crate, verify_upstream_git, verify_upstream_git_candidates, wire_rust_module,
+    IntegrationOptions, PolyglotOptions, RustWiringOptions, UpstreamCrateOptions,
+    UpstreamGitOptions, UpstreamRecoveryCandidate, UpstreamRecoveryOptions, VerifiedRustOptions,
+    apply_integration, compose_contract_batch, compose_contract_behavioral,
+    compose_contract_driven, compose_verified_rust, compose_verified_rust_batch,
+    discover_external_rust, discover_rust_api_contracts, plan_integration, recover_upstream_crate,
+    verify_capsule, verify_upstream_crate, verify_upstream_git, verify_upstream_git_candidates,
+    wire_rust_module,
 };
 use composer_intelligence::{
     CapsuleOptions, analyze_repository, create_feature_capsule, recommend_feature_seeds,
 };
 use composer_orchestration::{
     BindingManifest, CallableDraftRequest, CapsulePreparationRequest, DiscoveredGraphRequest,
-    ExecutionOutcome, HttpCompositionModel, ModelProvider,
-    SchedulerOptions,
-    binding_requests,
-    construct_discovered_polyglot_graph,
-
-    discover_graph_component_candidates, dispatch_discovered_adapter, draft_prepared_callable,
-    execute_architecture_with_repair, prepare_discovered_capsule,
+    ExecutionOutcome, HttpCompositionModel, ModelProvider, ReviewedProcessInterface,
+    SchedulerOptions, StructuredGraphRequest, StructuredNativeAbiStage, binding_requests,
+    compose_structured_native_abi_polyglot, construct_discovered_polyglot_graph,
+    construct_inferred_polyglot_graph, construct_inferred_structured_graph,
+    construct_verified_upstream, discover_graph_component_candidates, dispatch_discovered_adapter,
+    draft_prepared_callable, execute_architecture_with_repair, infer_component_interfaces,
+    prepare_discovered_capsule,
 };
 
 #[derive(Debug, Parser)]
@@ -766,6 +767,44 @@ enum Command {
         #[arg(long)]
         registry_cache: Option<PathBuf>,
     },
+    /// Construct a verified upstream reviewed construction to a destination.
+    ConstructUpstream {
+        /// Ollama model name.
+        model: String,
+        /// Reviewed construction request JSON (max 1 MiB).
+        request: PathBuf,
+    },
+    /// Construct a discovered polyglot graph application.
+    ConstructDiscoveredPolyglot {
+        /// Ollama model name.
+        model: String,
+        /// Discovered graph request JSON (max 2 MiB).
+        request: PathBuf,
+    },
+    /// Infer component interfaces from a requirement.
+    InferInterfaces {
+        /// Ollama model name.
+        model: String,
+        /// Requirement text file (max 4 KiB).
+        requirement: PathBuf,
+    },
+    /// Construct an inferred polyglot or structured graph.
+    InferredGraph {
+        /// Graph kind: polyglot or structured.
+        kind: GraphKind,
+        /// Ollama model name.
+        model: String,
+        /// Request JSON (max 2 MiB).
+        request: PathBuf,
+    },
+    /// Verify a reviewed structured C++ ABI stage.
+    StructuredAbi {
+        /// ABI spec JSON (max 1 MiB).
+        spec: PathBuf,
+        /// ABI stage JSON (max 1 MiB).
+        stage: PathBuf,
+    },
+
     /// Start the local composition API.
     Serve {
         /// Address on which the API listens.
@@ -820,6 +859,12 @@ enum DiscoveredGraphSub {
 }
 
 // Keep the large command-dispatch future off the small Windows main stack.
+#[derive(Debug, Clone, clap::ValueEnum)]
+enum GraphKind {
+    Polyglot,
+    Structured,
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let outcome = std::thread::Builder::new()
         .name("composer-cli-dispatch".into())
@@ -2155,8 +2200,7 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             let read = |path: &PathBuf| read_bounded_regular(path, BOUND);
             match sub {
                 DiscoveredGraphSub::Discover { model, request } => {
-                    let request: DiscoveredGraphRequest =
-                        serde_json::from_slice(&read(&request)?)?;
+                    let request: DiscoveredGraphRequest = serde_json::from_slice(&read(&request)?)?;
                     let model = HttpCompositionModel {
                         provider: ModelProvider::Ollama,
                         model,
@@ -2166,8 +2210,7 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
                     println!("{}", serde_json::to_string_pretty(&result)?);
                 }
                 DiscoveredGraphSub::Construct { model, request } => {
-                    let request: DiscoveredGraphRequest =
-                        serde_json::from_slice(&read(&request)?)?;
+                    let request: DiscoveredGraphRequest = serde_json::from_slice(&read(&request)?)?;
                     let model = HttpCompositionModel {
                         provider: ModelProvider::Ollama,
                         model,
@@ -2177,8 +2220,7 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
                     println!("{}", serde_json::to_string_pretty(&result)?);
                 }
                 DiscoveredGraphSub::Draft { request } => {
-                    let request: CallableDraftRequest =
-                        serde_json::from_slice(&read(&request)?)?;
+                    let request: CallableDraftRequest = serde_json::from_slice(&read(&request)?)?;
                     let result =
                         draft_prepared_callable(&request).map_err(std::io::Error::other)?;
                     println!("{}", serde_json::to_string_pretty(&result)?);
@@ -2207,6 +2249,90 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
                     println!("{}", serde_json::to_string_pretty(&result)?);
                 }
             }
+        }
+        Command::ConstructUpstream { model, request } => {
+            let construction: composer_orchestration::ReviewedConstruction =
+                serde_json::from_slice(&read_bounded_regular(&request, 1024 * 1024)?)?;
+            let model = HttpCompositionModel {
+                provider: ModelProvider::Ollama,
+                model,
+            };
+            let result = construct_verified_upstream(
+                &model,
+                &construction,
+                &serde_json::json!({}),
+                &request,
+            )?;
+            println!("{}", serde_json::to_string_pretty(&result)?);
+        }
+
+        Command::ConstructDiscoveredPolyglot { model, request } => {
+            let r: composer_orchestration::DiscoveredGraphRequest =
+                serde_json::from_slice(&read_bounded_regular(&request, 2 * 1024 * 1024)?)?;
+            let model = HttpCompositionModel {
+                provider: ModelProvider::Ollama,
+                model,
+            };
+            let result =
+                construct_discovered_polyglot_graph(&model, &r).map_err(std::io::Error::other)?;
+            println!("{}", serde_json::to_string_pretty(&result)?);
+        }
+
+        Command::InferInterfaces { model, requirement } => {
+            let requirement = std::fs::read_to_string(&requirement)?;
+            let model = HttpCompositionModel {
+                provider: ModelProvider::Ollama,
+                model,
+            };
+            let draft =
+                infer_component_interfaces(&model, &requirement).map_err(std::io::Error::other)?;
+            println!("{}", serde_json::to_string_pretty(&draft)?);
+        }
+
+        Command::InferredGraph {
+            kind,
+            model,
+            request,
+        } => {
+            let value: serde_json::Value =
+                serde_json::from_slice(&read_bounded_regular(&request, 2 * 1024 * 1024)?)?;
+            let model = HttpCompositionModel {
+                provider: ModelProvider::Ollama,
+                model,
+            };
+            let result = match kind {
+                GraphKind::Polyglot => {
+                    let requirement = value["requirement"]
+                        .as_str()
+                        .ok_or("missing requirement")?
+                        .to_string();
+                    let options: PolyglotOptions =
+                        serde_json::from_value(value["options"].clone())?;
+                    let interfaces: Vec<ReviewedProcessInterface> =
+                        serde_json::from_value(value["interfaces"].clone())?;
+                    construct_inferred_polyglot_graph(&model, &requirement, &options, &interfaces)
+                }
+                GraphKind::Structured => {
+                    let req: StructuredGraphRequest = serde_json::from_value(value)?;
+                    construct_inferred_structured_graph(&model, &req)
+                }
+            }
+            .map_err(std::io::Error::other)?;
+            println!("{}", serde_json::to_string_pretty(&result)?);
+        }
+
+        Command::StructuredAbi { spec, stage } => {
+            let options: PolyglotOptions =
+                serde_json::from_slice(&read_bounded_regular(&spec, 1024 * 1024)?)?;
+            let stage: StructuredNativeAbiStage =
+                serde_json::from_slice(&read_bounded_regular(&stage, 1024 * 1024)?)?;
+            let evidence = compose_structured_native_abi_polyglot(&options, &stage)?;
+            println!("{}", serde_json::to_string_pretty(&evidence)?);
+        }
+
+        Command::Serve { bind } => {
+            println!("Starting Software Composer API on {bind}");
+            composer_api::serve(bind).await?;
         }
         Command::Serve { bind } => {
             println!("Starting Software Composer API on {bind}");

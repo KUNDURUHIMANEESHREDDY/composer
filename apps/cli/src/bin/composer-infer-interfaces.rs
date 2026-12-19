@@ -1,31 +1,20 @@
-use composer_orchestration::{HttpCompositionModel, ModelProvider, infer_component_interfaces};
 use std::{
     error::Error,
-    fs,
-    io::{self, Read},
+    process::{Command, Stdio},
 };
+
 fn main() -> Result<(), Box<dyn Error>> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
-    if args.len() != 2 {
-        return Err("usage: composer-infer-interfaces <ollama-model> <requirement.txt>".into());
-    }
-    let m = fs::symlink_metadata(&args[1])?;
-    if !m.is_file() || m.file_type().is_symlink() {
-        return Err("expected regular requirement file".into());
-    }
-    let mut bytes = Vec::new();
-    fs::File::open(&args[1])?
-        .take(4097)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > 4096 {
-        return Err("requirement exceeds 4 KiB".into());
-    }
-    let requirement = String::from_utf8(bytes)?;
-    let model = HttpCompositionModel {
-        provider: ModelProvider::Ollama,
-        model: args[0].clone(),
-    };
-    let draft = infer_component_interfaces(&model, &requirement).map_err(io::Error::other)?;
-    println!("{}", serde_json::to_string_pretty(&draft)?);
-    Ok(())
+    let exe = std::env::current_exe()?
+        .parent()
+        .unwrap()
+        .join("composer")
+        .with_extension(if cfg!(windows) { "exe" } else { "" });
+    let mut cmd = Command::new(&exe)
+        .args(std::env::args().skip(1))
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .stdin(Stdio::inherit())
+        .spawn()?;
+    let status = cmd.wait()?;
+    std::process::exit(status.code().unwrap_or(1));
 }
