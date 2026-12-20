@@ -12,9 +12,9 @@ from pathlib import Path
 from test_pinned_public_multifile import CACHE, TARGET_REPOS, cli, clone_exact, run
 
 CASES = [
-    ("generic", "itertools", "equal", "itertools", "0.15.0", "equal",
+    ("generic", "itertools", "equal", "itertools", "0.16.0", "equal",
      "https://github.com/rust-itertools/itertools",
-     "37bd72aa6d58e594711d127b52418ca5e58b6091", "ported_equal",
+     "eeaddc9c8d106014a5dfe1253be009a4604442ee", "ported_equal",
      'use cfg_if::ported_equal;\n#[test] fn oracle() { assert_eq!(ported_equal([2,5,8], [2,5,8]), true); assert_eq!(ported_equal([1,2], [1,3]), false); assert_eq!(ported_equal([1,2], [1]), false); assert_eq!(ported_equal(["a","b"], ["a","b"]), true); }\n'),
     ("macro", "hex-literal", None, "hex-literal", "1.1.0", "hex",
      "https://github.com/RustCrypto/utils",
