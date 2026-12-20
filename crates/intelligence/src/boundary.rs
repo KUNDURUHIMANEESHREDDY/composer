@@ -336,13 +336,6 @@ pub fn analyze_feature_boundary(
     })
 }
 
-/// Extract documentation/docstring for a symbol from source
-fn extract_documentation(_symbol: &Symbol, _graph: &RepositoryGraph) -> String {
-    // Find the file's source - we don't have it in the graph currently
-    // This is a placeholder; in practice we'd need to read the file or store docs in the graph
-    String::new()
-}
-
 /// Score a symbol with enhanced ranking: lexical + centrality + kind weight + behavior
 fn score_symbol(
     symbol: &Symbol,
@@ -593,15 +586,15 @@ fn compute_call_graph_centrality(graph: &RepositoryGraph) -> HashMap<String, f32
     }
 
     for reference in &graph.references {
-        if let (Some(from), Some(to)) = (&reference.from_symbol_id, &reference.resolved_symbol_id) {
-            if matches!(
+        if let (Some(from), Some(to)) = (&reference.from_symbol_id, &reference.resolved_symbol_id)
+            && matches!(
                 reference.resolution,
                 SymbolResolution::ScopedNameMatch
                     | SymbolResolution::SameFileNameMatch
                     | SymbolResolution::UniqueNameMatch
-            ) {
-                adj.entry(from.clone()).or_default().push(to.clone());
-            }
+            )
+        {
+            adj.entry(from.clone()).or_default().push(to.clone());
         }
     }
 
@@ -706,12 +699,6 @@ fn summarize_static_behavior(
         }
     }
     summary
-}
-
-/// Check if a file has a likely docstring/documentation for a symbol
-fn has_meaningful_docs(_symbol: &Symbol, _graph: &RepositoryGraph) -> bool {
-    // Placeholder - would need source text
-    false
 }
 
 #[cfg(test)]
