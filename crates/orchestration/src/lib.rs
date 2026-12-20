@@ -245,5 +245,8 @@ pub use portable_scheduler::{
     PortableAdapterFailure, PortableDriveError, PortableWorkerAdapter, portable_case_sha256,
 };
 
+mod capability_codec;
+pub use capability_codec::{node_cv01_script, python_cv01_script};
+
 mod isolated_worker_adapter;
 pub use isolated_worker_adapter::IsolatedWorkerAdapter;

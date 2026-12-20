@@ -219,6 +219,42 @@ fn decode(frame: &[u8]) -> Result<ContractValue, CapabilityWireError> {
     Ok(value)
 }
 
+/// Length-prefix a complete CV01 frame with a u32 big-endian length.
+/// The caller supplies a bounded CV01 frame; no transport I/O is performed.
+pub fn encode_stream_frame(frame: &[u8]) -> Result<Vec<u8>, CapabilityWireError> {
+    if frame.len() > MAX_CAPABILITY_FRAME_BYTES {
+        return Err(CapabilityWireError::Limit);
+    }
+    let mut out = Vec::with_capacity(4 + frame.len());
+    out.extend_from_slice(&(frame.len() as u32).to_be_bytes());
+    out.extend_from_slice(frame);
+    Ok(out)
+}
+
+/// Parse one length-prefixed CV01 frame from a byte stream.
+///
+/// Returns `Ok(None)` when the slice holds an incomplete frame (more bytes are
+/// needed), `Ok(Some((value, consumed)))` when a complete frame was decoded,
+/// or an error for a malformed or over-budget frame. No payload bytes appear
+/// in error messages.
+pub fn decode_stream_frame(
+    bytes: &[u8],
+) -> Result<Option<(ContractValue, usize)>, CapabilityWireError> {
+    if bytes.len() < 4 {
+        return Ok(None);
+    }
+    let len = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    if len > MAX_CAPABILITY_FRAME_BYTES {
+        return Err(CapabilityWireError::Limit);
+    }
+    let total = 4usize.checked_add(len).ok_or(CapabilityWireError::Limit)?;
+    if bytes.len() < total {
+        return Ok(None);
+    }
+    let value = decode(&bytes[4..total])?;
+    Ok(Some((value, total)))
+}
+
 impl CapabilityContract {
     /// A single bounded CV01 frame. Caller selects and retains the exact contract.
     pub fn encode_input_frame(
@@ -249,6 +285,56 @@ impl CapabilityContract {
         let value = decode(frame)?;
         self.validate_output_value(&value)?;
         Ok(value)
+    }
+
+    /// Encode a validated input value into a length-prefixed CV01 stream frame.
+    pub fn encode_input_stream_frame(
+        &self,
+        value: &ContractValue,
+    ) -> Result<Vec<u8>, CapabilityWireError> {
+        self.validate_input_value(value)?;
+        let frame = encode(value)?;
+        encode_stream_frame(&frame)
+    }
+
+    /// Encode a validated output value into a length-prefixed CV01 stream frame.
+    pub fn encode_output_stream_frame(
+        &self,
+        value: &ContractValue,
+    ) -> Result<Vec<u8>, CapabilityWireError> {
+        self.validate_output_value(value)?;
+        let frame = encode(value)?;
+        encode_stream_frame(&frame)
+    }
+
+    /// Decode one length-prefixed CV01 stream frame into a validated input value.
+    ///
+    /// Returns `Ok(None)` when the slice holds an incomplete frame.
+    pub fn decode_input_stream_frame(
+        &self,
+        bytes: &[u8],
+    ) -> Result<Option<(ContractValue, usize)>, CapabilityWireError> {
+        self.validate().map_err(CapabilityValueError::from)?;
+        let Some((value, consumed)) = decode_stream_frame(bytes)? else {
+            return Ok(None);
+        };
+        self.validate_input_value(&value)?;
+        Ok(Some((value, consumed)))
+    }
+
+    /// Decode one length-prefixed CV01 stream frame into a validated output value.
+    ///
+    /// Returns `Ok(None)` when the slice holds an incomplete frame.
+    pub fn decode_output_stream_frame(
+        &self,
+        bytes: &[u8],
+    ) -> Result<Option<(ContractValue, usize)>, CapabilityWireError> {
+        self.validate().map_err(CapabilityValueError::from)?;
+        let Some((value, consumed)) = decode_stream_frame(bytes)? else {
+            return Ok(None);
+        };
+        self.validate_output_value(&value)?;
+        Ok(Some((value, consumed)))
     }
 }
 
@@ -458,5 +544,94 @@ mod tests {
         let value = record("value", V::Bytes(vec![0x7f; MAX_PAYLOAD - 5]));
         let wire = c.encode_input_frame(&value).unwrap();
         assert_eq!(c.decode_input_frame(&wire).unwrap(), value);
+    }
+
+    #[test]
+    fn stream_frame_round_trips_value_through_length_prefix() {
+        let c = contract(T::Text);
+        let value = record("value", V::Text("streaming".into()));
+        let framed = c.encode_input_stream_frame(&value).unwrap();
+
+        // The length prefix is u32 big-endian, followed by the CV01 frame bytes.
+        let expected_len =
+            u32::from_be_bytes([framed[0], framed[1], framed[2], framed[3]]) as usize;
+        assert_eq!(expected_len, framed.len() - 4);
+        assert!(&framed[4..].starts_with(MAGIC));
+
+        // Complete frame decodes in one shot.
+        let (decoded, consumed) = c
+            .decode_input_stream_frame(&framed)
+            .unwrap()
+            .expect("complete frame");
+        assert_eq!(consumed, framed.len());
+        assert_eq!(decoded, value);
+
+        // Output direction round-trips the same way.
+        let out_value = record("result", V::Text("streaming".into()));
+        let out_framed = c.encode_output_stream_frame(&out_value).unwrap();
+        let (decoded_out, consumed_out) = c
+            .decode_output_stream_frame(&out_framed)
+            .unwrap()
+            .expect("complete frame");
+        assert_eq!(consumed_out, out_framed.len());
+        assert_eq!(decoded_out, out_value);
+    }
+
+    #[test]
+    fn stream_frame_handles_incomplete_bytes_gracefully() {
+        let c = contract(T::Text);
+        let value = record("value", V::Text("incomplete".into()));
+        let framed = c.encode_input_stream_frame(&value).unwrap();
+
+        // Only the length prefix: not enough bytes for the frame.
+        assert_eq!(c.decode_input_stream_frame(&framed[..4]).unwrap(), None);
+
+        // Length prefix plus a truncated frame body.
+        assert_eq!(
+            c.decode_input_stream_frame(&framed[..framed.len() - 1])
+                .unwrap(),
+            None
+        );
+
+        // Empty input is incomplete, not an error.
+        assert_eq!(c.decode_input_stream_frame(&[]).unwrap(), None);
+
+        // Feeding the full frame after a partial prefix completes the decode.
+        let (decoded, consumed) = c
+            .decode_input_stream_frame(&framed)
+            .unwrap()
+            .expect("complete frame");
+        assert_eq!(consumed, framed.len());
+        assert_eq!(decoded, value);
+    }
+
+    #[test]
+    fn stream_frame_rejects_oversized_length_prefix() {
+        // A length prefix claiming more than the budget is rejected without
+        // allocating or printing the payload.
+        let mut over = (MAX_CAPABILITY_FRAME_BYTES as u32 + 1)
+            .to_be_bytes()
+            .to_vec();
+        over.extend_from_slice(&[0; 16]);
+        assert_eq!(decode_stream_frame(&over), Err(CapabilityWireError::Limit));
+    }
+
+    #[test]
+    fn stream_frame_does_not_print_payload_in_errors() {
+        let c = contract(T::Text);
+        let value = record("value", V::Text("sensitive".into()));
+        let framed = c.encode_input_stream_frame(&value).unwrap();
+
+        // Corrupt a payload byte so decoding fails; the error must not contain
+        // the sensitive text.
+        let mut corrupt = framed.clone();
+        let last = corrupt.len() - 1;
+        corrupt[last] ^= 0xff;
+        let err = c
+            .decode_input_stream_frame(&corrupt)
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("sensitive"));
+        assert!(!err.contains("streaming"));
     }
 }

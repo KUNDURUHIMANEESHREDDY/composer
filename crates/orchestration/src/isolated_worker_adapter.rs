@@ -206,6 +206,34 @@ impl IsolatedWorkerAdapter {
         self.measured_input = None;
         Ok(self)
     }
+    /// Build an `IsolatedWorkerAdapter` that runs an embedded CV01 codec in a
+    /// bounded Docker container, speaking CV01 over stdin/stdout.
+    /// `executable` must be `"python3"` or `"node"`.
+    pub fn cv01_worker(
+        repository_url: String,
+        commit_sha: String,
+        image: String,
+        executable: &str,
+        args: Vec<String>,
+        expected: &[u8],
+    ) -> Result<Self, E> {
+        use crate::capability_codec::{node_cv01_script, python_cv01_script};
+        let (script, filename) = match executable {
+            "python3" => (python_cv01_script(), "cv01.py"),
+            "node" => (node_cv01_script(), "cv01.cjs"),
+            _ => return Err(E::Measurement),
+        };
+        Self::new(
+            repository_url,
+            commit_sha,
+            image,
+            executable.to_string(),
+            filename.to_string(),
+            script.as_bytes().to_vec(),
+            args,
+            expected,
+        )
+    }
     /// Match the adapter's actual bounded policy to a reviewed contract.
     /// Duration refers to worker execution, excluding Docker control calls.
     pub(crate) fn check_contract(
@@ -390,6 +418,7 @@ impl PortableWorkerAdapter for IsolatedWorkerAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{node_cv01_script, python_cv01_script};
     fn adapter(
         image: &str,
         executable: &str,
@@ -502,5 +531,161 @@ mod tests {
                 )
                 .is_err()
         );
+    }
+
+    fn run_codec(executable: &str, script: &str, mode: &str, input: &[u8]) -> std::process::Output {
+        use std::io::Write;
+        let temp = std::env::temp_dir().join(format!("composer-cv01-test-{executable}"));
+        std::fs::write(&temp, script).expect("write codec temp file");
+        let mut child = Command::new(executable)
+            .arg(&temp)
+            .arg(mode)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|e| panic!("spawn {executable}: {e}"));
+        {
+            let stdin = child.stdin.as_mut().expect("piped stdin");
+            stdin.write_all(input).expect("write stdin");
+        }
+        let output = child.wait_with_output().expect("wait for codec");
+        let _ = std::fs::remove_file(&temp);
+        output
+    }
+
+    #[test]
+    #[ignore = "requires installed Python and Node; embedded codecs only"]
+    fn embedded_cv01_codecs_round_trip_through_subprocesses() {
+        // Empty wire record: CV01 + tag 8 (record) + count 0
+        let frame = b"CV01\x08\x00\x00\x00\x00";
+        let cases = [
+            ("python3", python_cv01_script(), "cv01.py"),
+            ("node", node_cv01_script(), "cv01.cjs"),
+        ];
+        for (executable, _filename, _script) in cases {
+            let script = match executable {
+                "python3" => python_cv01_script(),
+                "node" => node_cv01_script(),
+                _ => panic!("unsupported executable {executable}"),
+            };
+            let output = run_codec(executable, script, "echo", frame);
+            assert!(
+                output.status.success(),
+                "{executable} echo failed: {:?}",
+                output.status
+            );
+            assert!(
+                output.stderr.is_empty(),
+                "{executable} stderr: {:?}",
+                output.stderr
+            );
+            assert_eq!(output.stdout, frame, "{executable} echo round-trip");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires installed Python and Node; embedded codecs only"]
+    fn rust_decoder_accepts_codec_output() {
+        use composer_core::{
+            CapabilityContract, ContractField, ContractType as T, ContractValue as V,
+            NetworkRequirement, RuntimeRequirements, StorageRequirement,
+        };
+        let contract = CapabilityContract {
+            schema_version: composer_core::CAPABILITY_CONTRACT_VERSION,
+            capability_id: "cv01-codec-test".into(),
+            revision: 1,
+            description: "embedded codec round-trip".into(),
+            inputs: vec![ContractField {
+                name: "data".into(),
+                description: "test".into(),
+                data_type: T::Bytes,
+                unit: None,
+            }],
+            outputs: vec![ContractField {
+                name: "data".into(),
+                description: "test".into(),
+                data_type: T::Bytes,
+                unit: None,
+            }],
+            dependencies: vec![],
+            runtime: RuntimeRequirements {
+                network: NetworkRequirement::None,
+                storage: StorageRequirement::None,
+                minimum_memory_bytes: None,
+                maximum_duration_ms: None,
+            },
+        };
+        let value = V::Bytes(vec![0, 255, 128]);
+        let frame = contract.encode_input_frame(&value).unwrap();
+        let cases = [
+            ("python3", python_cv01_script()),
+            ("node", node_cv01_script()),
+        ];
+        for (executable, script) in cases {
+            let output = run_codec(executable, script, "echo", &frame);
+            assert!(
+                output.status.success(),
+                "{executable} echo failed: {:?}",
+                output.status
+            );
+            assert!(output.stderr.is_empty());
+            // The Rust CV01 decoder must accept the codec's output.
+            let decoded = contract.decode_input_frame(&output.stdout).unwrap();
+            assert_eq!(decoded, value);
+            // Re-encoding the decoded value must reproduce the codec output.
+            assert_eq!(
+                contract.encode_output_frame(&decoded).unwrap(),
+                output.stdout
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires installed Python and Node; embedded codecs only"]
+    fn malformed_input_rejected_by_codecs() {
+        let good_frame = b"CV01\x08\x00\x00\x00\x00";
+        let mut trailing = good_frame.to_vec();
+        trailing.push(0);
+        let mut deep = b"CV01".to_vec();
+        for _ in 0..9 {
+            deep.extend_from_slice(b"\x07\x00\x00\x00\x01");
+        }
+        deep.push(0);
+        let malformed = [
+            b"CV02\0".to_vec(),
+            b"CV01\xff".to_vec(),
+            good_frame[..good_frame.len() - 1].to_vec(),
+            trailing,
+            b"CV01\x05\x00\x00\x00\x01\xff".to_vec(),
+            b"CV01\x04\x7f\xf0\x00\x00\x00\x00\x00\x00".to_vec(),
+            b"CV01\x06\xff\xff\xff\xff".to_vec(),
+            b"CV01\x07\xff\xff\xff\xff".to_vec(),
+            deep,
+            vec![0; composer_core::MAX_CAPABILITY_FRAME_BYTES + 1],
+        ];
+        let cases = [
+            ("python3", python_cv01_script()),
+            ("node", node_cv01_script()),
+        ];
+        for (executable, script) in cases {
+            for (index, frame) in malformed.iter().enumerate() {
+                let output = run_codec(executable, script, "echo", frame);
+                assert_eq!(
+                    output.status.code(),
+                    Some(2),
+                    "{executable} negative {index}"
+                );
+                assert!(
+                    output.stdout.is_empty(),
+                    "{executable} negative {index} stdout"
+                );
+                assert_eq!(
+                    std::str::from_utf8(&output.stderr).unwrap().trim(),
+                    "CV01 rejected",
+                    "{executable} negative {index} stderr"
+                );
+            }
+        }
     }
 }
