@@ -17,21 +17,26 @@ use std::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RepairFailureClass {
-    StageSelectionRejected,
-    StageContractRejected,
-    InterfaceRejected,
-    IntegrationContractRejected,
-    ProposalRejected,
+    #[serde(rename = "stage_selection_rejected")]
+    StageSelection,
+    #[serde(rename = "stage_contract_rejected")]
+    StageContract,
+    #[serde(rename = "interface_rejected")]
+    Interface,
+    #[serde(rename = "integration_contract_rejected")]
+    IntegrationContract,
+    #[serde(rename = "proposal_rejected")]
+    Proposal,
 }
 
 impl RepairFailureClass {
     pub(crate) fn as_str(&self) -> &'static str {
         match self {
-            Self::StageSelectionRejected => "stage_selection_rejected",
-            Self::StageContractRejected => "stage_contract_rejected",
-            Self::InterfaceRejected => "interface_rejected",
-            Self::IntegrationContractRejected => "integration_contract_rejected",
-            Self::ProposalRejected => "proposal_rejected",
+            Self::StageSelection => "stage_selection_rejected",
+            Self::StageContract => "stage_contract_rejected",
+            Self::Interface => "interface_rejected",
+            Self::IntegrationContract => "integration_contract_rejected",
+            Self::Proposal => "proposal_rejected",
         }
     }
 
@@ -50,11 +55,11 @@ impl RepairFailureClass {
             return None;
         }
         if error.contains("independent end-to-end HTTP acceptance mismatch") {
-            Some(Class::IntegrationContractRejected)
+            Some(Class::IntegrationContract)
         } else if error.contains("independent scalar application acceptance failed")
             || error.contains("independent relational runtime acceptance failed")
         {
-            Some(Class::StageContractRejected)
+            Some(Class::StageContract)
         } else if error.contains("no compatible POST endpoint")
             || error.contains("no complete type-and-unit-compatible mapping")
             || error.contains("model declined semantic mapping")
@@ -62,19 +67,19 @@ impl RepairFailureClass {
             || error.contains("inferred mapping omits")
             || error.contains("automatic mapping does not cover")
         {
-            Some(Class::InterfaceRejected)
+            Some(Class::Interface)
         } else if error.contains("model found no suitable reviewed stage")
             || error.contains("no eligible reviewed stage")
         {
-            Some(Class::StageSelectionRejected)
+            Some(Class::StageSelection)
         } else if error.contains("model proposal rejected after three attempts") {
-            Some(Class::ProposalRejected)
+            Some(Class::Proposal)
         } else if error.contains("HTTP integration runtime failed")
             && (error.contains("HTTP object shape mismatch")
                 || error.contains("HTTP scalar type mismatch")
                 || error.contains("HTTP status rejected"))
         {
-            Some(Class::IntegrationContractRejected)
+            Some(Class::IntegrationContract)
         } else {
             None
         }
@@ -133,7 +138,7 @@ impl<'a> RepairModel<'a> {
                 && d.proposal["candidate_id"].is_string()
                 && s.blocked.get(&d.key).map_or(0, BTreeSet::len) + 1 < d.alternatives
         };
-        let pick = if reason == RepairFailureClass::IntegrationContractRejected {
+        let pick = if reason == RepairFailureClass::IntegrationContract {
             ["mapping:", "route:", "selection:"]
                 .iter()
                 .find_map(|prefix| {
@@ -143,7 +148,7 @@ impl<'a> RepairModel<'a> {
                         .filter(|d| d.scope.starts_with(prefix))
                         .find(can_change)
                 })
-        } else if reason == RepairFailureClass::InterfaceRejected {
+        } else if reason == RepairFailureClass::Interface {
             trace
                 .iter()
                 .rev()
@@ -153,7 +158,7 @@ impl<'a> RepairModel<'a> {
                         || d.scope.starts_with("selection:")
                 })
                 .find(can_change)
-        } else if reason == RepairFailureClass::StageSelectionRejected {
+        } else if reason == RepairFailureClass::StageSelection {
             trace
                 .iter()
                 .rev()
@@ -395,34 +400,34 @@ mod tests {
         let cases = [
             (
                 "independent end-to-end HTTP acceptance mismatch",
-                Class::IntegrationContractRejected,
+                Class::IntegrationContract,
             ),
             (
                 "independent scalar application acceptance failed",
-                Class::StageContractRejected,
+                Class::StageContract,
             ),
             (
                 "independent relational runtime acceptance failed",
-                Class::StageContractRejected,
+                Class::StageContract,
             ),
-            ("no compatible POST endpoint", Class::InterfaceRejected),
+            ("no compatible POST endpoint", Class::Interface),
             (
                 "no complete type-and-unit-compatible mapping",
-                Class::InterfaceRejected,
+                Class::Interface,
             ),
-            ("model declined semantic mapping", Class::InterfaceRejected),
+            ("model declined semantic mapping", Class::Interface),
             (
                 "model found no suitable reviewed stage",
-                Class::StageSelectionRejected,
+                Class::StageSelection,
             ),
-            ("no eligible reviewed stage", Class::StageSelectionRejected),
+            ("no eligible reviewed stage", Class::StageSelection),
             (
                 "model proposal rejected after three attempts",
-                Class::ProposalRejected,
+                Class::Proposal,
             ),
             (
                 "HTTP integration runtime failed: HTTP status rejected",
-                Class::IntegrationContractRejected,
+                Class::IntegrationContract,
             ),
         ];
         for (error, expected) in cases {
