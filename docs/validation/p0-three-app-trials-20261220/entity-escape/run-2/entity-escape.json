@@ -1,0 +1,1685 @@
+{
+  "status": "passed",
+  "proof": {
+    "result": {
+      "application_bundle_verified": true,
+      "application_kind": "inferred-polyglot-graph",
+      "architecture_decisions": 136,
+      "architecture_decisions_verified": 0,
+      "architecture_sha256": "764ec0d1a7dc33840f4beeb811ed5baf5c01140daaa301139f85ac28cb8fe955",
+      "independent_acceptance_sha256": "fa604e25bc73da761589d341c9a81ad83160d08bd19255445ba7b8e2a168a033",
+      "model_sha256": "8011d18cb78469f81478bc5b6edf376f968f869bd908003b29c7e173db6aa880",
+      "published": true,
+      "relational_bundle_verified": false,
+      "requirement_sha256": "27e4eac8f6222e78c133f335cca87cf2dfad4dceefe4fd5a09265bacafbe3f7b",
+      "runtime": {
+        "all_graph_node_outputs_independently_verified": true,
+        "component_count": 2,
+        "evidence_path": "application/.composer/polyglot/evidence.json",
+        "graph_cases_passed": 5,
+        "graph_evidence": {
+          "all_graph_node_outputs_independently_verified": true,
+          "component_contracts_verified": true,
+          "components": [
+            {
+              "capability_id": "discovered-process-0",
+              "capsule_id": "library-018e4b0dbf5dcece4c92578db2e02d8ecc5a51208bccf3a138493d9e62694356",
+              "contract_cases_passed": 3,
+              "entrypoint": "composer_library_process.py",
+              "language": "python",
+              "runtime_image_id": "sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7"
+            },
+            {
+              "capability_id": "discovered-process-1",
+              "capsule_id": "library-e726bd1b1edc1b86889855cf86fd5dcda5f0f26534f9f50cc5e5f01f0209d51c",
+              "contract_cases_passed": 3,
+              "entrypoint": "composer_library_process.cjs",
+              "language": "java_script",
+              "runtime_image_id": "sha256:1b0754149582dbd33b31da220e874bf57bbcc644afa24815b3244cbe4bb17b3d"
+            }
+          ],
+          "dependency_graph": [
+            {
+              "component": 0,
+              "depends_on": [],
+              "fields": []
+            },
+            {
+              "component": 1,
+              "depends_on": [
+                0
+              ],
+              "fields": [
+                {
+                  "field": "decoded",
+                  "predecessor": 0,
+                  "target": "text"
+                }
+              ]
+            }
+          ],
+          "kind": "verified_polyglot_graph_bundle",
+          "languages": [
+            "python",
+            "java_script"
+          ],
+          "native_dependency_graph": {
+            "component_scope_preserved": true,
+            "edges": [
+              {
+                "from": "component:0",
+                "kind": "pipeline_order",
+                "to": "component:1"
+              }
+            ],
+            "inactive_native_references": [],
+            "isolated_version_variants": [],
+            "nodes": [
+              {
+                "capability_id": "discovered-process-0",
+                "id": "component:0",
+                "kind": "component"
+              },
+              {
+                "capability_id": "discovered-process-1",
+                "id": "component:1",
+                "kind": "component"
+              }
+            ],
+            "package_edges_normalized": true,
+            "schema_version": 1,
+            "unresolved_native_references": []
+          },
+          "pipeline_cases_passed": 5,
+          "polyglot_verified": true,
+          "process_graph": [
+            {
+              "component": 0,
+              "depends_on": [],
+              "fields": []
+            },
+            {
+              "component": 1,
+              "depends_on": [
+                0
+              ],
+              "fields": [
+                {
+                  "field": "decoded",
+                  "predecessor": 0,
+                  "target": "text"
+                }
+              ]
+            }
+          ],
+          "published_only_after_every_component_and_pipeline_contract_passed": true,
+          "reviewed_dependency_closures": [],
+          "runtime_family_count": 2,
+          "sandbox": {
+            "capabilities": "all_dropped",
+            "cpus": 1,
+            "memory_mb": 512,
+            "network": "none",
+            "no_new_privileges": true,
+            "pids": 64,
+            "read_only_root": true,
+            "runtime_images": "exact_local_sha256_ids",
+            "timeout_seconds_per_case": 60
+          },
+          "schema_version": 1,
+          "status": "verified_cross_language_graph_contracts",
+          "target_regression_tests_executed": false,
+          "target_source": "\\\\?\\C:\\t\\ee2\\composer-nine-focn0kpj\\target"
+        },
+        "languages": [
+          "python",
+          "java_script"
+        ],
+        "polyglot_verified": true,
+        "runtime_family_count": 2,
+        "scope": "reviewed scalar JSON interfaces and inferred acyclic process graph"
+      },
+      "scope": "bounded application construction; native architecture plan remains advisory",
+      "unverified_architecture_decisions": [
+        "product-contract-boundary",
+        "product-contract-contract",
+        "product-contract-state",
+        "product-contract-failure",
+        "product-contract-security",
+        "product-contract-observability",
+        "product-contract-performance",
+        "product-contract-acceptance",
+        "architecture-boundaries-boundary",
+        "architecture-boundaries-contract",
+        "architecture-boundaries-state",
+        "architecture-boundaries-failure",
+        "architecture-boundaries-security",
+        "architecture-boundaries-observability",
+        "architecture-boundaries-performance",
+        "architecture-boundaries-acceptance",
+        "configuration-boundary",
+        "configuration-contract",
+        "configuration-state",
+        "configuration-failure",
+        "configuration-security",
+        "configuration-observability",
+        "configuration-performance",
+        "configuration-acceptance",
+        "data-model-boundary",
+        "data-model-contract",
+        "data-model-state",
+        "data-model-failure",
+        "data-model-security",
+        "data-model-observability",
+        "data-model-performance",
+        "data-model-acceptance",
+        "api-boundary-boundary",
+        "api-boundary-contract",
+        "api-boundary-state",
+        "api-boundary-failure",
+        "api-boundary-security",
+        "api-boundary-observability",
+        "api-boundary-performance",
+        "api-boundary-acceptance",
+        "state-management-boundary",
+        "state-management-contract",
+        "state-management-state",
+        "state-management-failure",
+        "state-management-security",
+        "state-management-observability",
+        "state-management-performance",
+        "state-management-acceptance",
+        "error-handling-boundary",
+        "error-handling-contract",
+        "error-handling-state",
+        "error-handling-failure",
+        "error-handling-security",
+        "error-handling-observability",
+        "error-handling-performance",
+        "error-handling-acceptance",
+        "security-boundary",
+        "security-contract",
+        "security-state",
+        "security-failure",
+        "security-security",
+        "security-observability",
+        "security-performance",
+        "security-acceptance",
+        "observability-boundary",
+        "observability-contract",
+        "observability-state",
+        "observability-failure",
+        "observability-security",
+        "observability-observability",
+        "observability-performance",
+        "observability-acceptance",
+        "performance-boundary",
+        "performance-contract",
+        "performance-state",
+        "performance-failure",
+        "performance-security",
+        "performance-observability",
+        "performance-performance",
+        "performance-acceptance",
+        "testing-boundary",
+        "testing-contract",
+        "testing-state",
+        "testing-failure",
+        "testing-security",
+        "testing-observability",
+        "testing-performance",
+        "testing-acceptance",
+        "build-system-boundary",
+        "build-system-contract",
+        "build-system-state",
+        "build-system-failure",
+        "build-system-security",
+        "build-system-observability",
+        "build-system-performance",
+        "build-system-acceptance",
+        "release-boundary",
+        "release-contract",
+        "release-state",
+        "release-failure",
+        "release-security",
+        "release-observability",
+        "release-performance",
+        "release-acceptance",
+        "operations-boundary",
+        "operations-contract",
+        "operations-state",
+        "operations-failure",
+        "operations-security",
+        "operations-observability",
+        "operations-performance",
+        "operations-acceptance",
+        "documentation-boundary",
+        "documentation-contract",
+        "documentation-state",
+        "documentation-failure",
+        "documentation-security",
+        "documentation-observability",
+        "documentation-performance",
+        "documentation-acceptance",
+        "inferred-decode-html-character-references-boundary",
+        "inferred-decode-html-character-references-contract",
+        "inferred-decode-html-character-references-state",
+        "inferred-decode-html-character-references-failure",
+        "inferred-decode-html-character-references-security",
+        "inferred-decode-html-character-references-observability",
+        "inferred-decode-html-character-references-performance",
+        "inferred-decode-html-character-references-acceptance",
+        "inferred-escape-html-character-references-boundary",
+        "inferred-escape-html-character-references-contract",
+        "inferred-escape-html-character-references-state",
+        "inferred-escape-html-character-references-failure",
+        "inferred-escape-html-character-references-security",
+        "inferred-escape-html-character-references-observability",
+        "inferred-escape-html-character-references-performance",
+        "inferred-escape-html-character-references-acceptance"
+      ],
+      "whole_architecture_verified": false
+    }
+  },
+  "model": {
+    "assignments": {
+      "inferred-decode-html-character-references": 0,
+      "inferred-escape-html-character-references": 1
+    },
+    "graph": [
+      {
+        "component": 0,
+        "depends_on": [],
+        "fields": []
+      },
+      {
+        "component": 1,
+        "depends_on": [
+          0
+        ],
+        "fields": [
+          {
+            "field": "decoded",
+            "predecessor": 0,
+            "target": "text"
+          }
+        ]
+      }
+    ],
+    "reviewed_interfaces": [
+      {
+        "description": "Decode HTML named and numeric character references",
+        "input": [
+          {
+            "description": "Decode HTML named and numeric character references",
+            "kind": "text",
+            "name": "text"
+          }
+        ],
+        "output": [
+          {
+            "description": "Result of: Decode HTML named and numeric character references",
+            "kind": "text",
+            "name": "decoded"
+          }
+        ]
+      },
+      {
+        "description": "Escape ampersands and angle brackets for HTML text content",
+        "input": [
+          {
+            "description": "Escape ampersands and angle brackets for HTML text content",
+            "kind": "text",
+            "name": "text"
+          }
+        ],
+        "output": [
+          {
+            "description": "Result of: Escape ampersands and angle brackets for HTML text content",
+            "kind": "text",
+            "name": "escaped"
+          }
+        ]
+      }
+    ],
+    "upstream_discovery": {
+      "adapter_evidence": [
+        {
+          "candidate": {
+            "commit": "57b1c094aa77749e8daeaad918c88b6335e96dde",
+            "declared_license": "MIT",
+            "description": "A lightweight, dependency-free Python toolkit for encoding/decoding - Base64, ROT13/ROT47, hex, binary, URL, and HTML entities - with interactive and command-line  modes.",
+            "entrypoint": "codecrafter/modules/html_module.py",
+            "language": "Python",
+            "repository": "https://github.com/PtechAmanja/codecrafter.git"
+          },
+          "component_cases_passed": 5,
+          "component_preflight_verified": true,
+          "discovery_assessment": {
+            "evidence_scope": "discovery_metadata_only",
+            "exact_source_license_approval": true,
+            "execution_authorized": false,
+            "existing_supported_route": "process_bridge",
+            "integration_verified": false,
+            "plan": {
+              "assessments": [
+                {
+                  "blockers": [
+                    "source_not_pinned",
+                    "dependencies_not_reviewed",
+                    "independent_contract_missing",
+                    "interface_not_reviewed",
+                    "runtime_not_pinned",
+                    "in_process_not_allowed",
+                    "native_import_route_not_implemented"
+                  ],
+                  "kind": "native_import"
+                },
+                {
+                  "blockers": [
+                    "source_not_pinned",
+                    "dependencies_not_reviewed",
+                    "independent_contract_missing",
+                    "interface_not_reviewed",
+                    "runtime_not_pinned"
+                  ],
+                  "kind": "process_bridge"
+                },
+                {
+                  "blockers": [
+                    "source_not_pinned",
+                    "dependencies_not_reviewed",
+                    "independent_contract_missing",
+                    "interface_not_reviewed",
+                    "runtime_not_pinned",
+                    "ffi_route_not_implemented"
+                  ],
+                  "kind": "ffi"
+                },
+                {
+                  "blockers": [
+                    "source_not_pinned",
+                    "dependencies_not_reviewed",
+                    "independent_contract_missing",
+                    "interface_not_reviewed",
+                    "runtime_not_pinned",
+                    "wasm_runtime_not_implemented"
+                  ],
+                  "kind": "webassembly"
+                },
+                {
+                  "blockers": [
+                    "source_not_pinned",
+                    "dependencies_not_reviewed",
+                    "independent_contract_missing",
+                    "interface_not_reviewed",
+                    "runtime_not_pinned",
+                    "external_api_disallowed_offline",
+                    "api_generator_only_no_general_verified_runner"
+                  ],
+                  "kind": "api"
+                }
+              ],
+              "selected": null
+            }
+          },
+          "executed_route": "process_bridge",
+          "new_execution_authority_granted": false,
+          "selection_scope": "existing reviewed process constructor; not generic adapter dispatch",
+          "slot": 0
+        },
+        {
+          "candidate": {
+            "commit": "0f03a5e07c889b5543442b22e214e0fb50174ae6",
+            "declared_license": "MIT",
+            "description": "npm jstransformer-escape-html@1.1.0: escape-html support for JSTransformers.",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/jstransformers/jstransformer-escape-html.git"
+          },
+          "component_cases_passed": 5,
+          "component_preflight_verified": true,
+          "discovery_assessment": {
+            "evidence_scope": "discovery_metadata_only",
+            "exact_source_license_approval": true,
+            "execution_authorized": false,
+            "existing_supported_route": "process_bridge",
+            "integration_verified": false,
+            "plan": {
+              "assessments": [
+                {
+                  "blockers": [
+                    "source_not_pinned",
+                    "dependencies_not_reviewed",
+                    "independent_contract_missing",
+                    "interface_not_reviewed",
+                    "runtime_not_pinned",
+                    "in_process_not_allowed",
+                    "native_import_route_not_implemented"
+                  ],
+                  "kind": "native_import"
+                },
+                {
+                  "blockers": [
+                    "source_not_pinned",
+                    "dependencies_not_reviewed",
+                    "independent_contract_missing",
+                    "interface_not_reviewed",
+                    "runtime_not_pinned"
+                  ],
+                  "kind": "process_bridge"
+                },
+                {
+                  "blockers": [
+                    "source_not_pinned",
+                    "dependencies_not_reviewed",
+                    "independent_contract_missing",
+                    "interface_not_reviewed",
+                    "runtime_not_pinned",
+                    "ffi_route_not_implemented"
+                  ],
+                  "kind": "ffi"
+                },
+                {
+                  "blockers": [
+                    "source_not_pinned",
+                    "dependencies_not_reviewed",
+                    "independent_contract_missing",
+                    "interface_not_reviewed",
+                    "runtime_not_pinned",
+                    "wasm_runtime_not_implemented"
+                  ],
+                  "kind": "webassembly"
+                },
+                {
+                  "blockers": [
+                    "source_not_pinned",
+                    "dependencies_not_reviewed",
+                    "independent_contract_missing",
+                    "interface_not_reviewed",
+                    "runtime_not_pinned",
+                    "external_api_disallowed_offline",
+                    "api_generator_only_no_general_verified_runner"
+                  ],
+                  "kind": "api"
+                }
+              ],
+              "selected": null
+            }
+          },
+          "executed_route": "process_bridge",
+          "new_execution_authority_granted": false,
+          "selection_scope": "existing reviewed process constructor; not generic adapter dispatch",
+          "slot": 1
+        }
+      ],
+      "architecture_bound_before_discovery": true,
+      "automatic_license_clearance": false,
+      "candidate_recovery": [
+        {
+          "attempt": 1,
+          "candidate": {
+            "commit": "57b1c094aa77749e8daeaad918c88b6335e96dde",
+            "declared_license": "MIT",
+            "description": "A lightweight, dependency-free Python toolkit for encoding/decoding - Base64, ROT13/ROT47, hex, binary, URL, and HTML entities - with interactive and command-line  modes.",
+            "entrypoint": "codecrafter/modules/html_module.py",
+            "language": "Python",
+            "repository": "https://github.com/PtechAmanja/codecrafter.git"
+          },
+          "eligible_count": 1,
+          "outcome": "deterministic_singleton",
+          "slot": 0,
+          "stage": "advisory_candidate_selection"
+        },
+        {
+          "attempt": 1,
+          "candidate": {
+            "commit": "57b1c094aa77749e8daeaad918c88b6335e96dde",
+            "declared_license": "MIT",
+            "description": "A lightweight, dependency-free Python toolkit for encoding/decoding - Base64, ROT13/ROT47, hex, binary, URL, and HTML entities - with interactive and command-line  modes.",
+            "entrypoint": "codecrafter/modules/html_module.py",
+            "language": "Python",
+            "repository": "https://github.com/PtechAmanja/codecrafter.git"
+          },
+          "capability_gap": {
+            "bounded_search_complete": false,
+            "component_preflight_verified": true,
+            "decision": "reuse_component_preflight_verified",
+            "dependency_blocked": false,
+            "eligible_remaining": 1,
+            "execution_uncertain": false,
+            "generation_authorized": false,
+            "global_absence_proven": false,
+            "search_uncertain": true,
+            "source_review_blocked": true
+          },
+          "contract_cases_required": 5,
+          "outcome": "passed",
+          "slot": 0,
+          "stage": "independent_component_preflight"
+        },
+        {
+          "attempt": 1,
+          "candidate": {
+            "commit": "0f03a5e07c889b5543442b22e214e0fb50174ae6",
+            "declared_license": "MIT",
+            "description": "npm jstransformer-escape-html@1.1.0: escape-html support for JSTransformers.",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/jstransformers/jstransformer-escape-html.git"
+          },
+          "eligible_count": 1,
+          "outcome": "deterministic_singleton",
+          "slot": 1,
+          "stage": "advisory_candidate_selection"
+        },
+        {
+          "attempt": 1,
+          "candidate": {
+            "commit": "0f03a5e07c889b5543442b22e214e0fb50174ae6",
+            "declared_license": "MIT",
+            "description": "npm jstransformer-escape-html@1.1.0: escape-html support for JSTransformers.",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/jstransformers/jstransformer-escape-html.git"
+          },
+          "capability_gap": {
+            "bounded_search_complete": false,
+            "component_preflight_verified": true,
+            "decision": "reuse_component_preflight_verified",
+            "dependency_blocked": false,
+            "eligible_remaining": 1,
+            "execution_uncertain": false,
+            "generation_authorized": false,
+            "global_absence_proven": false,
+            "search_uncertain": true,
+            "source_review_blocked": true
+          },
+          "contract_cases_required": 5,
+          "outcome": "passed",
+          "slot": 1,
+          "stage": "independent_component_preflight"
+        }
+      ],
+      "discovered_pools": [
+        [
+          {
+            "commit": "613aafa0413503f7525068848ed9af9e611b6ccd",
+            "declared_license": "MIT",
+            "description": "A desktop app for encoding and decoding text as Base64, Base64-URL, URL percent-encoding, HTML entities and hex.",
+            "entrypoint": "app.py",
+            "language": "Python",
+            "repository": "https://github.com/fehoz/enkod.git"
+          },
+          {
+            "commit": "57b1c094aa77749e8daeaad918c88b6335e96dde",
+            "declared_license": "MIT",
+            "description": "A lightweight, dependency-free Python toolkit for encoding/decoding - Base64, ROT13/ROT47, hex, binary, URL, and HTML entities - with interactive and command-line  modes.",
+            "entrypoint": "codecrafter/modules/html_module.py",
+            "language": "Python",
+            "repository": "https://github.com/PtechAmanja/codecrafter.git"
+          },
+          {
+            "commit": "57b1c094aa77749e8daeaad918c88b6335e96dde",
+            "declared_license": "MIT",
+            "description": "A lightweight, dependency-free Python toolkit for encoding/decoding - Base64, ROT13/ROT47, hex, binary, URL, and HTML entities - with interactive and command-line  modes.",
+            "entrypoint": "codecrafter/banners.py",
+            "language": "Python",
+            "repository": "https://github.com/PtechAmanja/codecrafter.git"
+          }
+        ],
+        [
+          {
+            "commit": "b42947eefa79efff01b3fe988c4c7e7b051ec8d8",
+            "declared_license": "MIT",
+            "description": "Escape string for use in HTML",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/component/escape-html.git"
+          },
+          {
+            "commit": "72ef66d4ccc47c9607140a9f3c33c2bbe695c0ca",
+            "declared_license": "MIT",
+            "description": "Convert text with ANSI escape sequences to styled HTML",
+            "entrypoint": "lib/index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/agnoster/ansi2html.git"
+          },
+          {
+            "commit": "c6e2b50d7b6f486afb3ddc92bfcfec89857b75d7",
+            "declared_license": "MIT",
+            "description": "A module to escape/unescape common problematic entities done the right way.",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/WebReflection/html-escaper.git"
+          },
+          {
+            "commit": "15a3b3ffb0c0ead9e999e215780f70c37a2d502f",
+            "declared_license": "MIT",
+            "description": "npm decode-named-character-reference@1.3.0: Decode named character references",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/wooorm/decode-named-character-reference.git"
+          },
+          {
+            "commit": "7ac2ea3977fcac3d4c5be8d2a037812820c65f28",
+            "declared_license": "MIT",
+            "description": "npm escape-html@1.0.3: Escape string for use in HTML",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/component/escape-html.git"
+          },
+          {
+            "commit": "ba9a4473850cb367936417e97f1f2191b7cc67dd",
+            "declared_license": "MIT",
+            "description": "npm escape-string-regexp@5.0.0: Escape RegExp special characters",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/sindresorhus/escape-string-regexp.git"
+          },
+          {
+            "commit": "a27c6e05e06318f47c5b2635597355d7b44d3361",
+            "declared_license": "MIT",
+            "description": "npm strip-ansi@8.0.0: Strip ANSI escape codes from a string",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/chalk/strip-ansi.git"
+          },
+          {
+            "commit": "ac06283ba35bb8b6a0065343a4038e5fe91e3c87",
+            "declared_license": "MIT",
+            "description": "npm mdast-util-to-string@4.0.0: mdast utility to get the plain text content of a node",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/syntax-tree/mdast-util-to-string.git"
+          },
+          {
+            "commit": "b7262718e48d5da88ad25c427702b3c754e2a404",
+            "declared_license": "MIT",
+            "description": "Get text content from any file",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/abhinaba-ghosh/any-text.git"
+          },
+          {
+            "commit": "3d562a4c5d893f1dfd8fbc8b6629301052bf38e6",
+            "declared_license": "MIT",
+            "description": "A React renderer for Storyblok rich text content",
+            "entrypoint": "src/index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/claus/storyblok-rich-text-react-renderer.git"
+          },
+          {
+            "commit": "a692b7381161036d98ac60ed24b6d7a83a85d579",
+            "declared_license": "MIT",
+            "description": "Svelte component for rendering block content",
+            "entrypoint": "src/blockContentToNodes.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/movingbrands/svelte-portable-text.git"
+          },
+          {
+            "commit": "df15375a9dd936c66307d7be3d30d586c8a2b918",
+            "declared_license": "Apache-2.0",
+            "description": "Chrome extension & web tool to format/compress prompt content between escaped line text and readable Markdown",
+            "entrypoint": "src/escape.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/wentongCloud/prompt-formatting-tool.git"
+          },
+          {
+            "commit": "df15375a9dd936c66307d7be3d30d586c8a2b918",
+            "declared_license": "Apache-2.0",
+            "description": "Chrome extension & web tool to format/compress prompt content between escaped line text and readable Markdown",
+            "entrypoint": "src/html.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/wentongCloud/prompt-formatting-tool.git"
+          },
+          {
+            "commit": "14b0a7b88e7e7bb1cae38681195951bff29ca2fd",
+            "declared_license": "MIT",
+            "description": "npm negotiator@1.1.0: HTTP content negotiation",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/jshttp/negotiator.git"
+          },
+          {
+            "commit": "b3a1af449be1144dd69a613a20ce3f792d7c40d4",
+            "declared_license": "MIT",
+            "description": "npm accepts@1.3.9: Higher-level content negotiation",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/jshttp/accepts.git"
+          },
+          {
+            "commit": "8ecfb7be98d6ec9278bea176098f0a768064db5d",
+            "declared_license": "MIT",
+            "description": "npm fast-content-type-parse@4.0.1: Parse HTTP Content-Type header according to RFC 9110",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/fastify/fast-content-type-parse.git"
+          },
+          {
+            "commit": "6c3b6eb11f143600aeec2de6c2b484e9898ede43",
+            "declared_license": "MIT",
+            "description": "Composable components for rendering fake (progressive) content like facebook in vue",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/michalsnik/vue-content-placeholders.git"
+          },
+          {
+            "commit": "11953fc5e393ea6e444fd7e92e191249ef49da57",
+            "declared_license": "MIT",
+            "description": "npm text-extensions@3.1.0: List of text file extensions",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/sindresorhus/text-extensions.git"
+          },
+          {
+            "commit": "2f31c9fa5b52b6ba9c40c458caa5e60b1dfa8b05",
+            "declared_license": "MIT",
+            "description": "Free API for outgoing SMS",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/typpo/textbelt.git"
+          },
+          {
+            "commit": "0f03a5e07c889b5543442b22e214e0fb50174ae6",
+            "declared_license": "MIT",
+            "description": "npm jstransformer-escape-html@1.1.0: escape-html support for JSTransformers.",
+            "entrypoint": "index.js",
+            "language": "JavaScript",
+            "repository": "https://github.com/jstransformers/jstransformer-escape-html.git"
+          }
+        ]
+      ],
+      "discovery_diagnostics": [
+        {
+          "adaptive_remaining_global_ms": null,
+          "adaptive_slot_grant_ms": null,
+          "additional_recovery_attempts": 0,
+          "additional_recovery_budget_ms": 0,
+          "additional_recovery_candidates": 0,
+          "additional_recovery_exhausted": false,
+          "approved_candidates": 1,
+          "attempted_queries": [
+            {
+              "description_search": false,
+              "query": "decode html entities"
+            },
+            {
+              "description_search": false,
+              "query": "html entities encoding decoding"
+            }
+          ],
+          "capability_gap": {
+            "bounded_search_complete": false,
+            "component_preflight_verified": false,
+            "decision": "evaluate_reviewed_candidate",
+            "dependency_blocked": false,
+            "eligible_remaining": 1,
+            "execution_uncertain": false,
+            "generation_authorized": false,
+            "global_absence_proven": false,
+            "search_uncertain": true,
+            "source_review_blocked": true
+          },
+          "contract_search_context": "Produces decoded HTML character references.",
+          "deferred_routes": [],
+          "distinct_repositories": 2,
+          "eligible_candidates": 3,
+          "github_rejections": {
+            "license_not_allowed_or_missing": 9,
+            "non_python_path": 22,
+            "nonregular_blob": 4,
+            "nonruntime_path": 2,
+            "probe_budget": 1,
+            "protocol_not_eligible_or_unavailable": 5,
+            "repository_policy": 2,
+            "unsafe_entry_path": 3
+          },
+          "graph_protocol_rejections": 0,
+          "inferred_purpose": "Produces decoded HTML character references.",
+          "metadata_budget_exhausted": false,
+          "metadata_budget_ms": 0,
+          "metadata_elapsed_ms": 24589,
+          "npm_rejections": {},
+          "npm_release_tag_review_hints": [],
+          "primary_candidates": 3,
+          "primary_metadata_exhausted": false,
+          "protocol_inspection_cache_hits": 3,
+          "pypi_rejections": {
+            "registry_package_not_found": 4
+          },
+          "queries_attempted": 2,
+          "ranking_evidence": [
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "613aafa0413503f7525068848ed9af9e611b6ccd",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "app.py",
+              "metadata_match_score": 43,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/fehoz/enkod.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "57b1c094aa77749e8daeaad918c88b6335e96dde",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "codecrafter/modules/html_module.py",
+              "metadata_match_score": 46,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/PtechAmanja/codecrafter.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "57b1c094aa77749e8daeaad918c88b6335e96dde",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "codecrafter/banners.py",
+              "metadata_match_score": 43,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/PtechAmanja/codecrafter.git",
+              "semantic_compatibility": null
+            }
+          ],
+          "ranking_method": "bounded_metadata_term_overlap",
+          "recovery_budget_exhausted": false,
+          "registry_recovered_candidates": 0,
+          "registry_recovery_attempts": 0,
+          "registry_route_budget_exhaustions": 0,
+          "rejected_callable_count": 0,
+          "rejected_callable_evidence": [],
+          "rejected_semantic_evidence": [],
+          "reviewed_description": "Decode HTML named and numeric character references",
+          "route_latency_estimates_ms": {
+            "github_javascript": 5000,
+            "github_python": 7927,
+            "npm": 5000,
+            "pypi": 5000
+          },
+          "search_failures": 0,
+          "search_incomplete": false,
+          "semantic_rejections": 0,
+          "slot": 0,
+          "source_index_attempts": 0,
+          "source_index_candidates": 0,
+          "source_index_exhausted": false,
+          "staged_acquisition": null,
+          "structured_acquisition": false,
+          "uninspected_protocol_candidates": []
+        },
+        {
+          "adaptive_remaining_global_ms": null,
+          "adaptive_slot_grant_ms": null,
+          "additional_recovery_attempts": 0,
+          "additional_recovery_budget_ms": 0,
+          "additional_recovery_candidates": 0,
+          "additional_recovery_exhausted": false,
+          "approved_candidates": 1,
+          "attempted_queries": [
+            {
+              "description_search": false,
+              "query": "html escaping"
+            },
+            {
+              "description_search": false,
+              "query": "decode and escape HTML entities"
+            },
+            {
+              "description_search": false,
+              "query": "escape ampersands"
+            },
+            {
+              "description_search": false,
+              "query": "text content"
+            },
+            {
+              "description_search": false,
+              "query": "escape text"
+            },
+            {
+              "description_search": false,
+              "query": "content"
+            },
+            {
+              "description_search": false,
+              "query": "text"
+            },
+            {
+              "description_search": false,
+              "query": "escape html",
+              "reviewed_registry_context": true
+            }
+          ],
+          "capability_gap": {
+            "bounded_search_complete": false,
+            "component_preflight_verified": false,
+            "decision": "evaluate_reviewed_candidate",
+            "dependency_blocked": false,
+            "eligible_remaining": 1,
+            "execution_uncertain": false,
+            "generation_authorized": false,
+            "global_absence_proven": false,
+            "search_uncertain": true,
+            "source_review_blocked": true
+          },
+          "contract_search_context": "Consumes decoded HTML character references and escapes them for HTML text content.",
+          "deferred_routes": [],
+          "distinct_repositories": 18,
+          "eligible_candidates": 20,
+          "github_rejections": {
+            "license_file_missing": 2,
+            "license_not_allowed_or_missing": 18,
+            "no_candidate_path": 9,
+            "no_repository_results": 1,
+            "repository_policy": 1,
+            "tree_entry_limit": 1
+          },
+          "graph_protocol_rejections": 1,
+          "inferred_purpose": "Consumes decoded HTML character references and escapes them for HTML text content.",
+          "metadata_budget_exhausted": false,
+          "metadata_budget_ms": 0,
+          "metadata_elapsed_ms": 183079,
+          "npm_rejections": {},
+          "npm_release_tag_review_hints": [],
+          "primary_candidates": 20,
+          "primary_metadata_exhausted": false,
+          "protocol_inspection_cache_hits": 75,
+          "pypi_rejections": {},
+          "queries_attempted": 8,
+          "ranking_evidence": [
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "b42947eefa79efff01b3fe988c4c7e7b051ec8d8",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 78,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/component/escape-html.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "72ef66d4ccc47c9607140a9f3c33c2bbe695c0ca",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "lib/index.js",
+              "metadata_match_score": 150,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/agnoster/ansi2html.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "c6e2b50d7b6f486afb3ddc92bfcfec89857b75d7",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 76,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/WebReflection/html-escaper.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "15a3b3ffb0c0ead9e999e215780f70c37a2d502f",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 153,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/wooorm/decode-named-character-reference.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "7ac2ea3977fcac3d4c5be8d2a037812820c65f28",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 78,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/component/escape-html.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "ba9a4473850cb367936417e97f1f2191b7cc67dd",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 0,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/sindresorhus/escape-string-regexp.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "a27c6e05e06318f47c5b2635597355d7b44d3361",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 0,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/chalk/strip-ansi.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "ac06283ba35bb8b6a0065343a4038e5fe91e3c87",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 150,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/syntax-tree/mdast-util-to-string.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "b7262718e48d5da88ad25c427702b3c754e2a404",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 153,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/abhinaba-ghosh/any-text.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "3d562a4c5d893f1dfd8fbc8b6629301052bf38e6",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "src/index.js",
+              "metadata_match_score": 153,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/claus/storyblok-rich-text-react-renderer.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "a692b7381161036d98ac60ed24b6d7a83a85d579",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "src/blockContentToNodes.js",
+              "metadata_match_score": 154,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/movingbrands/svelte-portable-text.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "df15375a9dd936c66307d7be3d30d586c8a2b918",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "src/escape.js",
+              "metadata_match_score": 150,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/wentongCloud/prompt-formatting-tool.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "df15375a9dd936c66307d7be3d30d586c8a2b918",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "src/html.js",
+              "metadata_match_score": 226,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/wentongCloud/prompt-formatting-tool.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "14b0a7b88e7e7bb1cae38681195951bff29ca2fd",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 75,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/jshttp/negotiator.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "b3a1af449be1144dd69a613a20ce3f792d7c40d4",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 75,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/jshttp/accepts.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "8ecfb7be98d6ec9278bea176098f0a768064db5d",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 78,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/fastify/fast-content-type-parse.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "6c3b6eb11f143600aeec2de6c2b484e9898ede43",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 78,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/michalsnik/vue-content-placeholders.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "11953fc5e393ea6e444fd7e92e191249ef49da57",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 78,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/sindresorhus/text-extensions.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "2f31c9fa5b52b6ba9c40c458caa5e60b1dfa8b05",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 0,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/typpo/textbelt.git",
+              "semantic_compatibility": null
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": null,
+              "commit": "0f03a5e07c889b5543442b22e214e0fb50174ae6",
+              "contract_static_findings": null,
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 78,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/jstransformers/jstransformer-escape-html.git",
+              "semantic_compatibility": null
+            }
+          ],
+          "ranking_method": "bounded_metadata_term_overlap",
+          "recovery_budget_exhausted": false,
+          "registry_recovered_candidates": 0,
+          "registry_recovery_attempts": 2,
+          "registry_route_budget_exhaustions": 0,
+          "rejected_callable_count": 0,
+          "rejected_callable_evidence": [],
+          "rejected_semantic_evidence": [],
+          "reviewed_description": "Escape ampersands and angle brackets for HTML text content",
+          "route_latency_estimates_ms": {
+            "github_javascript": 6507,
+            "github_python": 7927,
+            "npm": 11826,
+            "pypi": 5000
+          },
+          "search_failures": 0,
+          "search_incomplete": false,
+          "semantic_rejections": 0,
+          "slot": 1,
+          "source_index_attempts": 0,
+          "source_index_candidates": 0,
+          "source_index_exhausted": false,
+          "staged_acquisition": null,
+          "structured_acquisition": false,
+          "uninspected_protocol_candidates": []
+        }
+      ],
+      "discovery_purposes": [
+        "Produces decoded HTML character references.",
+        "Consumes decoded HTML character references and escapes them for HTML text content."
+      ],
+      "exact_source_approvals": [
+        {
+          "commit": "57b1c094aa77749e8daeaad918c88b6335e96dde",
+          "entrypoint": "codecrafter/modules/html_module.py",
+          "license_reviewed": true,
+          "repository": "https://github.com/PtechAmanja/codecrafter.git"
+        },
+        {
+          "commit": "0f03a5e07c889b5543442b22e214e0fb50174ae6",
+          "entrypoint": "index.js",
+          "license_reviewed": true,
+          "repository": "https://github.com/jstransformers/jstransformer-escape-html.git"
+        }
+      ],
+      "manifest_provisioning": [
+        {
+          "behavior_verified": false,
+          "dependency_requirements_inferred_from_static_manifest": true,
+          "ecosystem": "python",
+          "installation_exit_code": 0,
+          "manifest": {
+            "path": "requirements.txt",
+            "sha256": "ef69f9e78cbb2e0744e78d8ef9de88d8d869f1c9c2216576b635c82f782aa84a"
+          },
+          "manifest_requirements": {},
+          "no_runtime_dependencies_declared": true,
+          "runtime_image_id": "sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7"
+        },
+        {
+          "adapter_runtime_field": "node_image_id",
+          "base_image_id": "sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694",
+          "behavior_verified": false,
+          "dependency_requirements_inferred_from_static_manifest": true,
+          "ecosystem": "npm",
+          "installation_exit_code": 0,
+          "manifest": {
+            "path": "package.json",
+            "sha256": "8035a04db88ceec35a37fb2e7e0b3a85294cb1e1c55f16054227a98a2f373245"
+          },
+          "manifest_requirements": {
+            "escape-html": "^1.0.3"
+          },
+          "network_disabled_during_installation": true,
+          "resolution": {
+            "behavior_verified": false,
+            "container_network_disabled_requested": false,
+            "ecosystem": "npm",
+            "evidence": {
+              "archive_bytes_verified": false,
+              "lifecycle_scripts_disabled": true,
+              "lock": {
+                "lockfileVersion": 3,
+                "name": "composer-resolution",
+                "packages": {
+                  "": {
+                    "dependencies": {
+                      "escape-html": "^1.0.3"
+                    },
+                    "name": "composer-resolution",
+                    "version": "0.0.0"
+                  },
+                  "node_modules/escape-html": {
+                    "integrity": "sha512-NiSupZ4OeuGwr68lGIeym/ksIZMJodUGOSCZ/FSnTxcrekbvqrgdUxlJOMpijaKZVjAJrWrGs/6Jy8OMuyj9ow==",
+                    "license": "MIT",
+                    "resolved": "https://registry.npmjs.org/escape-html/-/escape-html-1.0.3.tgz",
+                    "version": "1.0.3"
+                  }
+                },
+                "requires": true,
+                "version": "0.0.0"
+              },
+              "lock_sha256": "6cd39f993bb58e7c86bbf6733c3491b41b156f1a1a8773a877f529dd28d3963c",
+              "manifest": {
+                "dependencies": {
+                  "escape-html": "^1.0.3"
+                },
+                "name": "composer-resolution",
+                "private": true,
+                "version": "0.0.0"
+              }
+            },
+            "os_network_isolation_verified": false,
+            "package_count": 1,
+            "packages": [
+              {
+                "archive_sha512": "3624aea59e0e7ae1b0afaf251887b29bf92c219309a1d506392099fc54a74f172b7a46efaab81d53194938ca628da299563009ad6ac6b3fe89cbc38cbb28fda3",
+                "integrity": "sha512-NiSupZ4OeuGwr68lGIeym/ksIZMJodUGOSCZ/FSnTxcrekbvqrgdUxlJOMpijaKZVjAJrWrGs/6Jy8OMuyj9ow==",
+                "optional": false,
+                "path": "node_modules/escape-html",
+                "requires": {},
+                "version": "1.0.3"
+              }
+            ],
+            "production_ready": false,
+            "requirements": {
+              "escape-html": "^1.0.3"
+            },
+            "resolution_only": true,
+            "schema_version": 1
+          },
+          "runtime_image_id": "sha256:1b0754149582dbd33b31da220e874bf57bbcc644afa24815b3244cbe4bb17b3d",
+          "schema_version": 1,
+          "scope": "reviewed offline wheel/hash or npm lock installation; npm CommonJS NODE_PATH only",
+          "source_license_review_required": true
+        }
+      ],
+      "manual_component_catalog_supplied": false,
+      "protocol_inspection_cache_hits": 80,
+      "reviewed_offline_bundles": [],
+      "selected": [
+        {
+          "commit": "57b1c094aa77749e8daeaad918c88b6335e96dde",
+          "declared_license": "MIT",
+          "description": "A lightweight, dependency-free Python toolkit for encoding/decoding - Base64, ROT13/ROT47, hex, binary, URL, and HTML entities - with interactive and command-line  modes.",
+          "entrypoint": "codecrafter/modules/html_module.py",
+          "language": "Python",
+          "repository": "https://github.com/PtechAmanja/codecrafter.git"
+        },
+        {
+          "commit": "0f03a5e07c889b5543442b22e214e0fb50174ae6",
+          "declared_license": "MIT",
+          "description": "npm jstransformer-escape-html@1.1.0: escape-html support for JSTransformers.",
+          "entrypoint": "index.js",
+          "language": "JavaScript",
+          "repository": "https://github.com/jstransformers/jstransformer-escape-html.git"
+        }
+      ]
+    }
+  },
+  "retained_bundle": "bundles/entity-escape-l6pcmomc/published",
+  "stage_timing": {
+    "scope": "completed native spans; inclusive, nested durations are not additive",
+    "events": [
+      {
+        "stage": "model_api",
+        "elapsed_ms": 10268,
+        "ok": true
+      },
+      {
+        "stage": "architecture_inference",
+        "elapsed_ms": 10275,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 4636,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 4590,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 4547,
+        "ok": true
+      },
+      {
+        "stage": "graph_binding",
+        "elapsed_ms": 13795,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 4375,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 1835,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 672,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 763,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 727,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 6386,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 2178,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 716,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 666,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 691,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 671,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 660,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 640,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 723,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 665,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 642,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 719,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 792,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 684,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 855,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 769,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 661,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 659,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 724,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 683,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 702,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 743,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 699,
+        "ok": true
+      },
+      {
+        "stage": "discovery",
+        "elapsed_ms": 222470,
+        "ok": true
+      },
+      {
+        "stage": "candidate_selection",
+        "elapsed_ms": 0,
+        "ok": true
+      },
+      {
+        "stage": "source_acquisition",
+        "elapsed_ms": 3082,
+        "ok": true
+      },
+      {
+        "stage": "source_analysis",
+        "elapsed_ms": 94,
+        "ok": true
+      },
+      {
+        "stage": "dependency_provisioning",
+        "elapsed_ms": 546,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 6138,
+        "ok": true
+      },
+      {
+        "stage": "callable_preflight",
+        "elapsed_ms": 1697,
+        "ok": false
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 4645,
+        "ok": true
+      },
+      {
+        "stage": "callable_preflight",
+        "elapsed_ms": 6670,
+        "ok": true
+      },
+      {
+        "stage": "materialization",
+        "elapsed_ms": 23435,
+        "ok": true
+      },
+      {
+        "stage": "component_preflight",
+        "elapsed_ms": 6458,
+        "ok": true
+      },
+      {
+        "stage": "candidate_selection",
+        "elapsed_ms": 0,
+        "ok": true
+      },
+      {
+        "stage": "source_acquisition",
+        "elapsed_ms": 3361,
+        "ok": true
+      },
+      {
+        "stage": "source_analysis",
+        "elapsed_ms": 3,
+        "ok": true
+      },
+      {
+        "stage": "dependency_provisioning",
+        "elapsed_ms": 13116,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 6320,
+        "ok": true
+      },
+      {
+        "stage": "callable_preflight",
+        "elapsed_ms": 4154,
+        "ok": true
+      },
+      {
+        "stage": "materialization",
+        "elapsed_ms": 27262,
+        "ok": true
+      },
+      {
+        "stage": "component_preflight",
+        "elapsed_ms": 3947,
+        "ok": true
+      },
+      {
+        "stage": "graph_verification",
+        "elapsed_ms": 17210,
+        "ok": true
+      },
+      {
+        "stage": "atomic_publication",
+        "elapsed_ms": 1,
+        "ok": true
+      }
+    ]
+  },
+  "authorization_scope": "owner-authorized-development",
+  "independent_release_certified": false,
+  "owner_authorization_sha256": "462a02ae344c534be028c17935001b0c0b5392704686ca11685b3fe99ebb6cbc",
+  "elapsed_seconds": 325.11,
+  "fixture_sha256": "16246dde4223b4bb5999a4616cdb6d1942426c43f6ac4fcf6195245602d322f5",
+  "component_contract_sha256": "bc06dd21f5edfbe60344069eba1756199fc7409290857cf7468c6ea41a83d346"
+}
