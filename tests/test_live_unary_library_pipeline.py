@@ -51,7 +51,7 @@ def main():
     (py / "pkg/entry.py").write_text("from .reverse_words import reverse_words\nfrom requests.utils import unquote\ndef reverse(text):\n    return reverse_words(unquote(text))\n", encoding="utf-8")
     (py / "pyproject.toml").write_text('[project]\nname="composer-reverse-fixture"\nversion="0.1.0"\ndependencies=["requests==2.32.5"]\n', encoding="utf-8")
     (rust / "Cargo.toml").write_text(
-        '[package]\nname="composer-length-fixture"\nversion="0.1.0"\nedition="2021"\n[dependencies]\nserde={version="=1.0.229",features=["alloc"],default-features=false,optional=true}\n[features]\ndefault=["use-serde"]\nuse-serde=["dep:serde","serde?/alloc"]\n',
+        '[package]\nname="composer-length-fixture"\nversion="0.1.0"\nedition="2021"\n[dependencies]\nserde={version="=1.0.230",features=["alloc"],default-features=false,optional=true}\n[features]\ndefault=["use-serde"]\nuse-serde=["dep:serde","serde?/alloc"]\n',
         encoding="utf-8")
     (rust / "src/lib.rs").write_text(
         "#[cfg(feature=\"use-serde\")]\npub fn length<T: AsRef<[u8]>>(input: T) -> i64 { input.as_ref().len() as i64 }\n", encoding="utf-8")

@@ -19,13 +19,13 @@ version="0.1.0"
 edition="2021"
 rust-version="1.80"
 [dependencies]
-serde={version="=1.0.229",default-features=false,optional=true}
+serde={version="=1.0.230",default-features=false,optional=true}
 serde_json="=1.0.154"
 [features]
 default=["enabled"]
 enabled=["dep:serde","serde?/alloc"]
 '''
-REQ={"serde":'{"version":"=1.0.229","default-features":false,"optional":true}',"serde_json":"=1.0.154"}
+REQ={"serde":'{"version":"=1.0.230","default-features":false,"optional":true}',"serde_json":"=1.0.154"}
 class RootFeatures(unittest.TestCase):
     def test_evidence_roundtrip(self):
         e=validator.manifest_evidence(RAW,REQ)

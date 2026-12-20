@@ -918,7 +918,7 @@ mod tests {
                 ("serde_json".into(), "=1.0.154".into()),
                 (
                     "serde".into(),
-                    r#"{"version":"=1.0.229","features":["alloc"],"default-features":false,"optional":true}"#
+                    r#"{"version":"=1.0.230","features":["alloc"],"default-features":false,"optional":true}"#
                         .into(),
                 ),
             ]),
