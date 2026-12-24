@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::vuln_scan::scan_lockfile_vulnerabilities;
 use crate::{RustWiringOptions, verify_capsule, wire::wire_rust_module_for_verified_sandbox};
 
 const DEFAULT_IMAGE: &str = "rust:1.99-slim";
@@ -139,6 +140,14 @@ struct BuildEvidence {
     tests_passed: bool,
     elapsed_seconds: f64,
     log_tail: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    cargo_audit_version: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    advisory_db_version: String,
+    #[serde(default)]
+    vulnerability_count: usize,
+    #[serde(default)]
+    vulnerability_scan_skipped: bool,
 }
 
 #[derive(Debug, Error)]
@@ -322,6 +331,9 @@ pub fn compose_verified_rust(
             ));
         }
         let elapsed = start.elapsed().as_secs_f64();
+        // Read-only vulnerability gate on the resolved lockfile. Any finding
+        // fails closed here, which triggers staged cleanup and no publication.
+        let vuln_report = scan_lockfile_vulnerabilities(&resolved_lock)?;
         let evidence_name = PathBuf::from("composer-build-evidence.json");
         let evidence = BuildEvidence {
             schema_version: 1,
@@ -356,6 +368,10 @@ pub fn compose_verified_rust(
             tests_passed: true,
             elapsed_seconds: elapsed,
             log_tail: logs,
+            cargo_audit_version: vuln_report.cargo_audit_version,
+            advisory_db_version: vuln_report.advisory_db_version,
+            vulnerability_count: vuln_report.vulnerability_count,
+            vulnerability_scan_skipped: vuln_report.scan_skipped,
         };
         fs::write(
             staged.join(&evidence_name),
@@ -2739,5 +2755,29 @@ mod tests {
             contract_test: None,
         });
         assert!(matches!(result, Err(VerifiedRustError::ReviewRequired)));
+    }
+
+    #[test]
+    fn vulnerability_scan_finding_blocks_publication_path() {
+        // The producer used by compose_verified_rust returns Dependency on any
+        // finding; compose_verified_rust propagates that error (?), which
+        // triggers staged cleanup and no fs::rename publication.
+        let mock = std::env::temp_dir().join("composer-verify-vuln-mock.bat");
+        std::fs::write(
+            &mock,
+            "@echo off\r\nif \"%~1\"==\"--version\" (echo cargo-audit 0.23.0 & exit /b)\r\necho {\r\necho   \"vulnerabilities\": [\r\necho     {\r\necho       \"id\": \"RUSTSEC-TEST\",\r\necho       \"package\": { \"name\": \"demo\", \"version\": \"1.0.0\" },\r\necho       \"advisory\": { \"title\": \"test vulnerability\" }\r\necho     }\r\necho   ]\r\necho }\r\n",
+        )
+        .expect("write mock script");
+        let lock =
+            std::env::temp_dir().join(format!("composer-verify-vuln-{}.lock", Uuid::new_v4()));
+        fs::write(&lock, "version = 4\n").unwrap();
+        let err = crate::vuln_scan::run_scan(&lock, Some(&mock))
+            .expect_err("vulnerable scan should block");
+        assert!(matches!(err, VerifiedRustError::Dependency(_)));
+
+        // When not configured, the scan is skipped and does not block.
+        let skipped = crate::vuln_scan::run_scan(&lock, None).expect("skip should not error");
+        assert!(skipped.scan_skipped);
+        assert_eq!(skipped.vulnerability_count, 0);
     }
 }

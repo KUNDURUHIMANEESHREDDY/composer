@@ -221,9 +221,7 @@ A crates.io checksum identifies the resolved package archive; Composer does
 **not** establish cryptographic correspondence between the supplied upstream
 Git commit and that published archive. It does not provide automatic capability
 search, license clearance, total semantic equivalence or VM-grade isolation.
-Only a single public function re-export from a standard crates.io package is
-supported; complex adapters and Git-only/unpublished repositories still need
-additional verification work.
+Three reviewed import paths are supported: crates.io single-symbol re-export via `verify-external-rust-crate`; pinned-commit Git-only import via `verify-external-git-rust`; and catalog-bound auto composition via `compose-external-rust` with git-kind catalog entries. Every path requires a reviewed catalog entry, explicit `--license-reviewed`, a unique capability match, caller-supplied checkout/git-cache, and offline Docker verification — none of these gates may be bypassed.
 
 ## Current limitations
 

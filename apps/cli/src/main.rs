@@ -15,10 +15,12 @@ use composer_integration::{
     compose_contract_batch, compose_contract_behavioral, compose_contract_driven,
     compose_verified_rust, compose_verified_rust_batch, discover_external_rust,
     discover_rust_api_contracts, plan_integration, recover_upstream_crate, verify_capsule,
-    verify_upstream_crate, verify_upstream_git, verify_upstream_git_candidates, wire_rust_module,
+    verify_capsule_with_trusted_fingerprints, verify_upstream_crate, verify_upstream_git,
+    verify_upstream_git_candidates, wire_rust_module,
 };
 use composer_intelligence::{
-    CapsuleOptions, analyze_repository, create_feature_capsule, recommend_feature_seeds,
+    CapsuleOptions, analyze_repository, create_feature_capsule, create_feature_capsule_signed,
+    recommend_feature_seeds,
 };
 use composer_orchestration::{
     BindingManifest, DiscoveredGraphRequest, ExecutionOutcome, HttpCompositionModel, ModelProvider,
@@ -382,11 +384,17 @@ enum Command {
         /// New output directory; existing directories are never overwritten.
         #[arg(long)]
         output: PathBuf,
+        /// Optional path to a raw 32-byte Ed25519 signing seed; signs the capsule.
+        #[arg(long)]
+        signing_key: Option<PathBuf>,
     },
     /// Independently verify every file in a Feature Capsule against its manifest.
     VerifyCapsule {
         /// Path to a Feature Capsule directory.
         capsule: PathBuf,
+        /// Trusted producer fingerprint (hex SHA-256 of the public key); repeatable.
+        #[arg(long = "trusted-fingerprint")]
+        trusted_fingerprints: Vec<String>,
     },
     /// Compare a verified Feature Capsule with a target repository.
     Compatibility {
@@ -449,6 +457,12 @@ enum Command {
         /// Assert independent source and license review; not legal clearance.
         #[arg(long)]
         license_reviewed: bool,
+        /// Independently reviewed clean Git source checkout (required for git-kind catalog entries).
+        #[arg(long)]
+        upstream_checkout: Option<PathBuf>,
+        /// Pre-provisioned local Cargo git/ directory only (required for git-kind catalog entries).
+        #[arg(long)]
+        git_cache: Option<PathBuf>,
     },
     /// Discover live Rust APIs and select a reviewed implementation using independent target tests.
     ComposeDiscoveredRust {
@@ -1691,25 +1705,36 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             description,
             seed_symbols,
             output,
+            signing_key,
         } => {
             let graph = analyze_repository(&repository)?;
-            let result = create_feature_capsule(
-                &graph,
-                &CapsuleOptions {
-                    capability_id,
-                    description,
-                    seed_symbol_ids: seed_symbols,
-                    output_dir: output,
-                },
-            )?;
+            let options = CapsuleOptions {
+                capability_id,
+                description,
+                seed_symbol_ids: seed_symbols,
+                output_dir: output,
+            };
+            let result = match &signing_key {
+                Some(signing_key_path) => {
+                    create_feature_capsule_signed(&graph, &options, signing_key_path)?
+                }
+                None => create_feature_capsule(&graph, &options)?,
+            };
             println!(
                 "Feature Capsule created at {}\n{}",
                 result.output_dir.display(),
                 serde_json::to_string_pretty(&result.manifest)?
             );
         }
-        Command::VerifyCapsule { capsule } => {
-            let result = verify_capsule(&capsule)?;
+        Command::VerifyCapsule {
+            capsule,
+            trusted_fingerprints,
+        } => {
+            let result = if trusted_fingerprints.is_empty() {
+                verify_capsule(&capsule)?
+            } else {
+                verify_capsule_with_trusted_fingerprints(&capsule, &trusted_fingerprints)?
+            };
             println!("{}", serde_json::to_string_pretty(&result.verification)?);
         }
         Command::Compatibility {
@@ -1743,6 +1768,8 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             target_signature,
             contract_test,
             registry_cache,
+            upstream_checkout,
+            git_cache,
             excluded_owners,
             license_reviewed,
         } => {
@@ -1756,6 +1783,8 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
                     target_signature,
                     contract_test,
                     registry_cache,
+                    upstream_checkout,
+                    git_cache,
                     excluded_owners,
                     license_reviewed,
                 })?;
