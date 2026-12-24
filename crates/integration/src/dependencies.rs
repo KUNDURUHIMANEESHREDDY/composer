@@ -39,15 +39,69 @@ pub struct DependencyRequirement {
     pub source_manifest: PathBuf,
 }
 
+const LICENSE_POLICY_VERSION: u32 = 1;
+
+/// Maximum nesting depth of parenthesized sub-expressions accepted by the
+/// SPDX parsers. Deeper input is rejected as syntax-invalid rather than
+/// recursing without bound on attacker-controlled manifest text.
+const MAX_SPDX_PAREN_DEPTH: usize = 64;
+
+/// Identifiers allowed by license policy version 1. Membership is a local
+/// allowlist decision, not a legal determination.
+const LICENSE_POLICY_ALLOWLIST: &[&str] = &[
+    "0BSD",
+    "Apache-2.0",
+    "BSD-1-Clause",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unlicense",
+    "Zlib",
+];
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LicensePolicyVerdict {
+    Allowed,
+    #[default]
+    ReviewRequired,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LicenseDeclaration {
     pub ecosystem: DependencyEcosystem,
     pub package_name: Option<String>,
     pub expression: String,
     pub source_manifest: PathBuf,
-    /// Checks expression grammar only. It does not validate SPDX identifiers
-    /// against the official SPDX License List and is not a legal conclusion.
+    /// Checks expression grammar only; identifier validity against the
+    /// official SPDX License List is reported separately by the
+    /// `identifiers_valid` and `policy_*` fields below. Not a legal
+    /// conclusion.
     pub syntax_valid: bool,
+    /// Whether every identifier in the expression is a current
+    /// (non-deprecated) entry in the embedded SPDX snapshot, computed over
+    /// all leaves independent of branch satisfiability. A policy evaluation
+    /// result, not a legal conclusion.
+    #[serde(default)]
+    pub identifiers_valid: bool,
+    /// Allowlist policy verdict (`policy_version`). `Allowed` only means the
+    /// expression is satisfiable by allowlisted identifiers and every
+    /// identifier is valid; it is never legal clearance and does not
+    /// replace license review.
+    #[serde(default)]
+    pub policy_verdict: LicensePolicyVerdict,
+    #[serde(default)]
+    pub policy_version: u32,
+    /// Diagnostic reason codes collected across all identifiers in the
+    /// expression. Non-empty alone does not imply `review_required`: an OR
+    /// branch satisfied by an allowlisted identifier may still carry
+    /// diagnostics (e.g. `not_in_allowlist`) from its other branches.
+    #[serde(default)]
+    pub policy_reasons: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -523,12 +577,229 @@ fn license_declaration(
     expression: &str,
     relative: &Path,
 ) -> LicenseDeclaration {
+    let syntax_valid = is_spdx_expression_syntactically_valid(expression);
+    // Fail closed when the legacy syntax parser accepts an expression the
+    // policy evaluator rejects (or the expression is syntax-invalid): the
+    // declaration must never panic on untrusted manifest text.
+    let (identifiers_valid, policy_verdict, policy_reasons) = if syntax_valid {
+        match evaluate_spdx_policy(expression) {
+            Some(evaluation) => (
+                evaluation.identifiers_valid,
+                evaluation.verdict,
+                evaluation.reasons,
+            ),
+            None => (
+                false,
+                LicensePolicyVerdict::ReviewRequired,
+                vec!["syntax_invalid".to_owned()],
+            ),
+        }
+    } else {
+        (
+            false,
+            LicensePolicyVerdict::ReviewRequired,
+            vec!["syntax_invalid".to_owned()],
+        )
+    };
     LicenseDeclaration {
         ecosystem,
         package_name,
         expression: expression.trim().to_owned(),
         source_manifest: relative.to_path_buf(),
-        syntax_valid: is_spdx_expression_syntactically_valid(expression),
+        syntax_valid,
+        identifiers_valid,
+        policy_verdict,
+        policy_version: LICENSE_POLICY_VERSION,
+        policy_reasons,
+    }
+}
+
+struct SpdxPolicyEvaluation {
+    identifiers_valid: bool,
+    verdict: LicensePolicyVerdict,
+    reasons: Vec<String>,
+}
+
+/// One evaluated sub-expression. `allowed` means satisfiable by allowlisted
+/// identifiers; `identifiers_valid` and `reasons` aggregate over every leaf
+/// in the sub-expression, so an OR node keeps diagnostics and invalid
+/// identifiers from branches that did not satisfy it.
+#[derive(Clone)]
+struct SpdxPolicyNode {
+    allowed: bool,
+    identifiers_valid: bool,
+    reasons: BTreeSet<String>,
+}
+
+impl SpdxPolicyNode {
+    fn combine(self, other: Self, allowed: bool) -> Self {
+        Self {
+            allowed,
+            identifiers_valid: self.identifiers_valid && other.identifiers_valid,
+            reasons: self.reasons.union(&other.reasons).cloned().collect(),
+        }
+    }
+}
+
+fn evaluate_spdx_identifier(raw: &str) -> SpdxPolicyNode {
+    let has_or_later_suffix = raw.ends_with('+');
+    let base = raw.strip_suffix('+').unwrap_or(raw);
+    let mut reasons = BTreeSet::new();
+    if has_or_later_suffix {
+        reasons.insert("or_later_suffix_present".to_owned());
+    }
+    if raw == "NOASSERTION"
+        || raw.starts_with("LicenseRef-")
+        || raw.contains(":LicenseRef-")
+        || raw.starts_with("DocumentRef-")
+    {
+        reasons.insert("unknown_identifier".to_owned());
+        return SpdxPolicyNode {
+            allowed: false,
+            identifiers_valid: false,
+            reasons,
+        };
+    }
+    if crate::spdx_ids::is_deprecated_license_id(raw)
+        || crate::spdx_ids::is_deprecated_license_id(base)
+    {
+        reasons.insert("deprecated_identifier".to_owned());
+        return SpdxPolicyNode {
+            allowed: false,
+            identifiers_valid: false,
+            reasons,
+        };
+    }
+    if !crate::spdx_ids::is_known_license_id(base) {
+        reasons.insert("unknown_identifier".to_owned());
+        return SpdxPolicyNode {
+            allowed: false,
+            identifiers_valid: false,
+            reasons,
+        };
+    }
+    if LICENSE_POLICY_ALLOWLIST.binary_search(&base).is_ok() {
+        SpdxPolicyNode {
+            allowed: true,
+            identifiers_valid: true,
+            reasons,
+        }
+    } else {
+        reasons.insert("not_in_allowlist".to_owned());
+        SpdxPolicyNode {
+            allowed: false,
+            identifiers_valid: true,
+            reasons,
+        }
+    }
+}
+
+fn evaluate_spdx_policy(expression: &str) -> Option<SpdxPolicyEvaluation> {
+    let tokens = tokenize_spdx(expression);
+    if tokens.is_empty() {
+        return None;
+    }
+    let mut parser = SpdxPolicyParser {
+        tokens,
+        index: 0,
+        depth: 0,
+    };
+    let node = parser.parse_or()?;
+    if parser.index != parser.tokens.len() {
+        return None;
+    }
+    let verdict = if node.allowed && node.identifiers_valid {
+        LicensePolicyVerdict::Allowed
+    } else {
+        LicensePolicyVerdict::ReviewRequired
+    };
+    Some(SpdxPolicyEvaluation {
+        identifiers_valid: node.identifiers_valid,
+        verdict,
+        reasons: node.reasons.into_iter().collect(),
+    })
+}
+
+// Two parsers are retained deliberately: the legacy `SpdxParser` below
+// preserves the established `syntax_valid` behaviour, while this parser
+// evaluates the allowlist policy in the same grammar pass. They share the
+// tokenizer and the depth cap; `license_declaration` fails closed if they
+// ever disagree, and a corpus test pins their acceptance equivalence.
+struct SpdxPolicyParser {
+    tokens: Vec<String>,
+    index: usize,
+    depth: usize,
+}
+
+impl SpdxPolicyParser {
+    fn peek(&self) -> Option<&str> {
+        self.tokens.get(self.index).map(String::as_str)
+    }
+
+    fn consume(&mut self, expected: &str) -> bool {
+        if self.peek() == Some(expected) {
+            self.index += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn parse_or(&mut self) -> Option<SpdxPolicyNode> {
+        let mut node = self.parse_and()?;
+        while self.consume("OR") {
+            let other = self.parse_and()?;
+            let allowed = node.allowed || other.allowed;
+            node = node.combine(other, allowed);
+        }
+        Some(node)
+    }
+
+    fn parse_and(&mut self) -> Option<SpdxPolicyNode> {
+        let mut node = self.parse_with()?;
+        while self.consume("AND") {
+            let other = self.parse_with()?;
+            let allowed = node.allowed && other.allowed;
+            node = node.combine(other, allowed);
+        }
+        Some(node)
+    }
+
+    fn parse_with(&mut self) -> Option<SpdxPolicyNode> {
+        let mut node = self.parse_primary()?;
+        if self.consume("WITH") {
+            let exception = self.consume_identifier()?;
+            let known = crate::spdx_ids::is_known_exception_id(&exception);
+            if !known {
+                node.reasons.insert("unknown_exception".to_owned());
+            }
+            node.identifiers_valid = node.identifiers_valid && known;
+        }
+        Some(node)
+    }
+
+    fn parse_primary(&mut self) -> Option<SpdxPolicyNode> {
+        if self.consume("(") {
+            self.depth += 1;
+            if self.depth > MAX_SPDX_PAREN_DEPTH {
+                return None;
+            }
+            let node = self.parse_or()?;
+            self.depth -= 1;
+            if self.consume(")") { Some(node) } else { None }
+        } else {
+            let identifier = self.consume_identifier()?;
+            Some(evaluate_spdx_identifier(&identifier))
+        }
+    }
+
+    fn consume_identifier(&mut self) -> Option<String> {
+        let value = self.peek()?.to_owned();
+        if matches!(value.as_str(), "AND" | "OR" | "WITH" | "(" | ")") || value.is_empty() {
+            return None;
+        }
+        self.index += 1;
+        Some(value)
     }
 }
 
@@ -537,7 +808,11 @@ fn is_spdx_expression_syntactically_valid(expression: &str) -> bool {
     if tokens.is_empty() {
         return false;
     }
-    let mut parser = SpdxParser { tokens, index: 0 };
+    let mut parser = SpdxParser {
+        tokens,
+        index: 0,
+        depth: 0,
+    };
     parser.parse_or() && parser.index == parser.tokens.len()
 }
 
@@ -577,6 +852,7 @@ fn tokenize_spdx(expression: &str) -> Vec<String> {
 struct SpdxParser {
     tokens: Vec<String>,
     index: usize,
+    depth: usize,
 }
 
 impl SpdxParser {
@@ -629,7 +905,13 @@ impl SpdxParser {
 
     fn parse_primary(&mut self) -> bool {
         if self.consume("(") {
-            self.parse_or() && self.consume(")")
+            self.depth += 1;
+            if self.depth > MAX_SPDX_PAREN_DEPTH {
+                return false;
+            }
+            let valid = self.parse_or() && self.consume(")");
+            self.depth -= 1;
+            valid
         } else {
             self.consume_identifier()
         }
@@ -854,8 +1136,17 @@ fn is_safe_relative_path(path: &Path) -> bool {
 mod tests {
     use super::*;
 
+    fn declaration_for(expression: &str) -> LicenseDeclaration {
+        license_declaration(
+            DependencyEcosystem::Cargo,
+            None,
+            expression,
+            Path::new("Cargo.toml"),
+        )
+    }
+
     #[test]
-    fn parses_spdx_boolean_expressions_without_claiming_identifier_validation() {
+    fn parses_spdx_boolean_expressions_and_evaluates_policy() {
         assert!(is_spdx_expression_syntactically_valid("MIT OR Apache-2.0"));
         assert!(is_spdx_expression_syntactically_valid(
             "MIT AND (BSD-2-Clause OR Apache-2.0)"
@@ -866,6 +1157,185 @@ mod tests {
         assert!(!is_spdx_expression_syntactically_valid("MIT OR"));
         assert!(!is_spdx_expression_syntactically_valid("MIT && Apache-2.0"));
         assert!(!is_spdx_expression_syntactically_valid("(MIT"));
+    }
+
+    #[test]
+    fn license_policy_allows_or_of_allowlisted_identifiers() {
+        let declaration = declaration_for("MIT OR Apache-2.0");
+        assert!(declaration.syntax_valid);
+        assert!(declaration.identifiers_valid);
+        assert_eq!(declaration.policy_verdict, LicensePolicyVerdict::Allowed);
+        assert_eq!(declaration.policy_version, 1);
+        assert!(declaration.policy_reasons.is_empty());
+    }
+
+    #[test]
+    fn license_policy_requires_review_for_and_with_non_allowlisted_identifier() {
+        let declaration = declaration_for("MIT AND GPL-2.0-only");
+        assert!(declaration.syntax_valid);
+        assert!(declaration.identifiers_valid);
+        assert_eq!(
+            declaration.policy_verdict,
+            LicensePolicyVerdict::ReviewRequired
+        );
+        assert_eq!(declaration.policy_reasons, ["not_in_allowlist"]);
+    }
+
+    #[test]
+    fn license_policy_allows_or_satisfiable_by_an_allowlisted_branch() {
+        let declaration = declaration_for("GPL-2.0-only OR MIT");
+        assert_eq!(declaration.policy_verdict, LicensePolicyVerdict::Allowed);
+        assert!(declaration.identifiers_valid);
+        assert_eq!(declaration.policy_reasons, ["not_in_allowlist"]);
+    }
+
+    #[test]
+    fn license_policy_requires_review_when_or_branch_has_unknown_identifier() {
+        let declaration = declaration_for("MIT OR FooBar-1.0");
+        assert!(declaration.syntax_valid);
+        assert!(!declaration.identifiers_valid);
+        assert_eq!(
+            declaration.policy_verdict,
+            LicensePolicyVerdict::ReviewRequired
+        );
+        assert_eq!(declaration.policy_reasons, ["unknown_identifier"]);
+    }
+
+    #[test]
+    fn license_policy_requires_review_for_mpl() {
+        let declaration = declaration_for("MPL-2.0");
+        assert_eq!(
+            declaration.policy_verdict,
+            LicensePolicyVerdict::ReviewRequired
+        );
+        assert_eq!(declaration.policy_reasons, ["not_in_allowlist"]);
+    }
+
+    #[test]
+    fn license_policy_requires_review_for_unknown_noassertion_and_licenseref() {
+        for expression in [
+            "FooBar-1.0",
+            "NOASSERTION",
+            "LicenseRef-Proprietary",
+            "DocumentRef-example:LicenseRef-foo",
+        ] {
+            let declaration = declaration_for(expression);
+            assert!(declaration.syntax_valid, "{expression}");
+            assert!(!declaration.identifiers_valid, "{expression}");
+            assert_eq!(
+                declaration.policy_verdict,
+                LicensePolicyVerdict::ReviewRequired,
+                "{expression}"
+            );
+            assert_eq!(
+                declaration.policy_reasons,
+                ["unknown_identifier"],
+                "{expression}"
+            );
+        }
+    }
+
+    #[test]
+    fn license_policy_requires_review_for_deprecated_identifier() {
+        let declaration = declaration_for("GPL-1.0");
+        assert!(declaration.syntax_valid);
+        assert!(!declaration.identifiers_valid);
+        assert_eq!(
+            declaration.policy_verdict,
+            LicensePolicyVerdict::ReviewRequired
+        );
+        assert_eq!(declaration.policy_reasons, ["deprecated_identifier"]);
+    }
+
+    #[test]
+    fn license_policy_with_exception_requires_known_exception() {
+        let declaration = declaration_for("MIT WITH Classpath-exception-2.0");
+        assert_eq!(declaration.policy_verdict, LicensePolicyVerdict::Allowed);
+        assert!(declaration.identifiers_valid);
+        assert!(declaration.policy_reasons.is_empty());
+
+        let declaration = declaration_for("MIT WITH NoSuchException-1.0");
+        assert_eq!(
+            declaration.policy_verdict,
+            LicensePolicyVerdict::ReviewRequired
+        );
+        assert!(!declaration.identifiers_valid);
+        assert_eq!(declaration.policy_reasons, ["unknown_exception"]);
+    }
+
+    #[test]
+    fn license_policy_records_or_later_suffix_as_diagnostic() {
+        let declaration = declaration_for("MIT+");
+        assert!(declaration.syntax_valid);
+        assert!(declaration.identifiers_valid);
+        assert_eq!(declaration.policy_verdict, LicensePolicyVerdict::Allowed);
+        assert_eq!(declaration.policy_reasons, ["or_later_suffix_present"]);
+    }
+
+    #[test]
+    fn license_policy_syntax_invalid_stays_syntax_invalid_and_review_required() {
+        let declaration = declaration_for("MIT OR");
+        assert!(!declaration.syntax_valid);
+        assert!(!declaration.identifiers_valid);
+        assert_eq!(
+            declaration.policy_verdict,
+            LicensePolicyVerdict::ReviewRequired
+        );
+        assert_eq!(declaration.policy_reasons, ["syntax_invalid"]);
+    }
+
+    #[test]
+    fn license_policy_rejects_excessively_nested_parens_without_crashing() {
+        let expression = format!("{}MIT{}", "(".repeat(10_000), ")".repeat(10_000));
+        assert!(!is_spdx_expression_syntactically_valid(&expression));
+        let declaration = declaration_for(&expression);
+        assert!(!declaration.syntax_valid);
+        assert!(!declaration.identifiers_valid);
+        assert_eq!(
+            declaration.policy_verdict,
+            LicensePolicyVerdict::ReviewRequired
+        );
+        assert_eq!(declaration.policy_reasons, ["syntax_invalid"]);
+    }
+
+    #[test]
+    fn syntax_and_policy_parsers_agree_on_corpus() {
+        let deep = format!("{}MIT{}", "(".repeat(10_000), ")".repeat(10_000));
+        let corpus: Vec<&str> = vec![
+            "MIT OR Apache-2.0",
+            "MIT AND (BSD-2-Clause OR Apache-2.0)",
+            "GPL-3.0-only WITH Classpath-exception-2.0",
+            "MIT OR FooBar-1.0",
+            "MIT+",
+            "NOASSERTION",
+            "MIT OR",
+            "MIT && Apache-2.0",
+            "(MIT",
+            "",
+            &deep,
+        ];
+        for expression in corpus {
+            assert_eq!(
+                is_spdx_expression_syntactically_valid(expression),
+                evaluate_spdx_policy(expression).is_some(),
+                "{expression}"
+            );
+        }
+    }
+
+    #[test]
+    fn license_declaration_deserializes_missing_policy_fields_fail_closed() {
+        let declaration: LicenseDeclaration = serde_json::from_str(
+            r#"{"ecosystem":"cargo","package_name":null,"expression":"MIT","source_manifest":"Cargo.toml","syntax_valid":true}"#,
+        )
+        .unwrap();
+        assert!(!declaration.identifiers_valid);
+        assert_eq!(
+            declaration.policy_verdict,
+            LicensePolicyVerdict::ReviewRequired
+        );
+        assert_eq!(declaration.policy_version, 0);
+        assert!(declaration.policy_reasons.is_empty());
     }
 
     #[test]

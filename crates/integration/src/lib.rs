@@ -28,6 +28,7 @@ mod registry_provenance;
 mod reviewed;
 mod reviewed_upstream_adapter;
 mod semantic_retrieval;
+mod spdx_ids;
 mod strict_git;
 mod strict_workspace;
 mod upstream_crate;
@@ -59,8 +60,8 @@ pub use contract_driven::{
 };
 pub use dependencies::{
     CargoLockClosureReport, CargoLockPackage, DependencyEcosystem, DependencyInventory,
-    DependencyKind, DependencyRequirement, LicenseDeclaration, RequirementStatus,
-    analyze_cargo_lock,
+    DependencyKind, DependencyRequirement, LicenseDeclaration, LicensePolicyVerdict,
+    RequirementStatus, analyze_cargo_lock,
 };
 pub use external_discovery::{
     ExternalDiscoveryOptions, ExternalDiscoveryResult, PublicMetadataBudget, discover_external_rust,

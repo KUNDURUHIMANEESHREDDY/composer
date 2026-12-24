@@ -436,11 +436,26 @@ fn add_compatibility_findings(
             .iter()
             .filter(|declaration| !declaration.syntax_valid)
             .count();
+        let review_required = capsule_inventory
+            .license_declarations
+            .iter()
+            .filter(|declaration| declaration.syntax_valid)
+            .filter(|declaration| {
+                declaration.policy_verdict
+                    == crate::dependencies::LicensePolicyVerdict::ReviewRequired
+            })
+            .count();
+        let identifiers_not_valid = capsule_inventory
+            .license_declarations
+            .iter()
+            .filter(|declaration| declaration.syntax_valid && !declaration.identifiers_valid)
+            .count();
+        let policy_version = capsule_inventory.license_declarations[0].policy_version;
         findings.push(CompatibilityFinding {
             code: "DECLARED_LICENSE_EXPRESSIONS".to_owned(),
             severity: "warning".to_owned(),
             message: format!(
-                "Found {} package license declaration(s); {invalid} failed syntax-only SPDX expression parsing. Identifier validity and legal compatibility were not evaluated.",
+                "Found {} package license declaration(s); {invalid} failed SPDX expression syntax parsing, {review_required} syntactically valid declaration(s) returned a review-required verdict under license allowlist policy v{policy_version} (syntax-invalid declarations are counted separately above, not in that figure), and {identifiers_not_valid} reference identifiers that are unknown, deprecated, or otherwise not validated against the embedded SPDX snapshot. These are local policy evaluations only, not legal compatibility determinations; license review is still required.",
                 capsule_inventory.license_declarations.len()
             ),
         });
