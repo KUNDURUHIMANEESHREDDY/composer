@@ -4,7 +4,10 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use composer_intelligence::CapsuleManifest;
+use composer_intelligence::{
+    ATTESTATION_FILE_NAME, AttestationVerificationError, CapsuleAttestation, CapsuleManifest,
+    verify_capsule_attestation,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -24,6 +27,9 @@ pub struct CapsuleVerification {
     /// Hashes prove consistency with the manifest; they are not a signature
     /// and do not establish who produced the capsule.
     pub authenticity_attested: bool,
+    /// Fingerprint of the trusted producer key when `authenticity_attested`.
+    #[serde(default)]
+    pub signer_fingerprint: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +73,64 @@ pub enum VerificationError {
     EmptyCapsule,
     #[error("filesystem operation failed: {0}")]
     Filesystem(#[from] std::io::Error),
+    #[error("capsule attestation is missing")]
+    MissingAttestation,
+    #[error("capsule attestation is malformed")]
+    MalformedAttestation,
+    #[error("capsule attestation fingerprint does not match its public key")]
+    AttestationFingerprintMismatch,
+    #[error("capsule signer is not in the trusted fingerprint set")]
+    UntrustedSigner,
+    #[error("capsule recomputed identity does not match the stored capsule_id")]
+    AttestationCapsuleIdMismatch,
+    #[error("capsule attestation signature is invalid")]
+    InvalidAttestationSignature,
+}
+
+impl From<AttestationVerificationError> for VerificationError {
+    fn from(error: AttestationVerificationError) -> Self {
+        match error {
+            AttestationVerificationError::Malformed => VerificationError::MalformedAttestation,
+            AttestationVerificationError::FingerprintMismatch => {
+                VerificationError::AttestationFingerprintMismatch
+            }
+            AttestationVerificationError::UntrustedSigner => VerificationError::UntrustedSigner,
+            AttestationVerificationError::CapsuleIdMismatch => {
+                VerificationError::AttestationCapsuleIdMismatch
+            }
+            AttestationVerificationError::InvalidSignature => {
+                VerificationError::InvalidAttestationSignature
+            }
+            AttestationVerificationError::Serialization(error) => {
+                VerificationError::InvalidManifest(error)
+            }
+        }
+    }
+}
+
+/// Verify a capsule and, when `trusted_fingerprints` is non-empty, also
+/// verify its producer Ed25519 attestation against that trusted set.
+/// `authenticity_attested` is true only on a verified signature against a
+/// trusted fingerprint. An empty trusted set behaves exactly like
+/// [`verify_capsule`].
+pub fn verify_capsule_with_trusted_fingerprints(
+    capsule_root: &Path,
+    trusted_fingerprints: &[String],
+) -> Result<VerifiedCapsule, VerificationError> {
+    let mut verified = verify_capsule(capsule_root)?;
+    if trusted_fingerprints.is_empty() {
+        return Ok(verified);
+    }
+    let attestation_path = verified.root.join(ATTESTATION_FILE_NAME);
+    let attestation_bytes =
+        fs::read(&attestation_path).map_err(|_| VerificationError::MissingAttestation)?;
+    let attestation: CapsuleAttestation = serde_json::from_slice(&attestation_bytes)
+        .map_err(|_| VerificationError::MalformedAttestation)?;
+    let fingerprint =
+        verify_capsule_attestation(&verified.manifest, &attestation, trusted_fingerprints)?;
+    verified.verification.authenticity_attested = true;
+    verified.verification.signer_fingerprint = Some(fingerprint);
+    Ok(verified)
 }
 
 pub fn verify_capsule(capsule_root: &Path) -> Result<VerifiedCapsule, VerificationError> {
@@ -176,6 +240,7 @@ pub fn verify_capsule(capsule_root: &Path) -> Result<VerifiedCapsule, Verificati
         total_bytes,
         manifest_sha256: sha256_hex(&manifest_bytes),
         authenticity_attested: false,
+        signer_fingerprint: None,
     };
 
     Ok(VerifiedCapsule {
@@ -237,7 +302,10 @@ fn sha256_hex(bytes: &[u8]) -> String {
 mod tests {
     use std::{fs, path::PathBuf};
 
-    use composer_intelligence::{CapsuleOptions, analyze_repository, create_feature_capsule};
+    use composer_intelligence::{
+        CapsuleAttestation, CapsuleOptions, analyze_repository, create_feature_capsule,
+        create_feature_capsule_signed,
+    };
     use uuid::Uuid;
 
     use super::*;
@@ -273,6 +341,138 @@ mod tests {
         .unwrap();
 
         (workspace, capsule)
+    }
+
+    fn signed_fixture(seed_byte: u8) -> (PathBuf, PathBuf, String) {
+        let workspace =
+            std::env::temp_dir().join(format!("composer-verify-signed-{}", Uuid::new_v4()));
+        let source = workspace.join("source");
+        fs::create_dir_all(source.join("src")).unwrap();
+        fs::write(
+            source.join("Cargo.toml"),
+            "[package]\nname = \"verification_fixture\"\nversion = \"0.1.0\"\nlicense = \"MIT\"\n",
+        )
+        .unwrap();
+        fs::write(source.join("LICENSE-MIT"), "MIT License\n").unwrap();
+        fs::write(source.join("src/lib.rs"), "pub fn verified_feature() {}\n").unwrap();
+        let seed_path = workspace.join("seed.key");
+        fs::write(&seed_path, [seed_byte; 32]).unwrap();
+
+        let graph = analyze_repository(&source).unwrap();
+        let seed = graph
+            .symbols
+            .iter()
+            .find(|symbol| symbol.name == "verified_feature")
+            .unwrap();
+        let capsule = workspace.join("capsule");
+        create_feature_capsule_signed(
+            &graph,
+            &CapsuleOptions {
+                capability_id: "verified-feature".to_owned(),
+                description: "Verified feature".to_owned(),
+                seed_symbol_ids: vec![seed.id.clone()],
+                output_dir: capsule.clone(),
+            },
+            &seed_path,
+        )
+        .unwrap();
+        let attestation: CapsuleAttestation =
+            serde_json::from_slice(&fs::read(capsule.join("attestation.json")).unwrap()).unwrap();
+        (workspace, capsule, attestation.fingerprint_sha256)
+    }
+
+    #[test]
+    fn trusted_fingerprint_attests_signed_capsule() {
+        let (workspace, capsule, fingerprint) = signed_fixture(7);
+
+        let plain = verify_capsule(&capsule).unwrap();
+        assert!(!plain.verification.authenticity_attested);
+        assert_eq!(plain.verification.signer_fingerprint, None);
+
+        let trusted = verify_capsule_with_trusted_fingerprints(
+            &capsule,
+            &[format!("  {}  ", fingerprint.to_uppercase())],
+        )
+        .unwrap();
+        assert!(trusted.verification.authenticity_attested);
+        assert_eq!(
+            trusted.verification.signer_fingerprint.as_deref(),
+            Some(fingerprint.as_str())
+        );
+
+        let empty = verify_capsule_with_trusted_fingerprints(&capsule, &[]).unwrap();
+        assert!(!empty.verification.authenticity_attested);
+
+        let untrusted = verify_capsule_with_trusted_fingerprints(&capsule, &["00".repeat(32)]);
+        assert!(matches!(untrusted, Err(VerificationError::UntrustedSigner)));
+        let _ = fs::remove_dir_all(workspace);
+    }
+
+    #[test]
+    fn trusted_verification_rejects_tampering_and_attacker_swap() {
+        let (workspace, capsule, fingerprint) = signed_fixture(7);
+        let trusted = vec![fingerprint.clone()];
+
+        // Tampered signature (still valid hex).
+        let attestation_path = capsule.join("attestation.json");
+        let original = fs::read(&attestation_path).unwrap();
+        let mut attestation: CapsuleAttestation = serde_json::from_slice(&original).unwrap();
+        let mut signature = attestation.signature_hex.clone().into_bytes();
+        signature[0] = if signature[0] == b'0' { b'1' } else { b'0' };
+        attestation.signature_hex = String::from_utf8(signature).unwrap();
+        fs::write(
+            &attestation_path,
+            serde_json::to_vec_pretty(&attestation).unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(
+            verify_capsule_with_trusted_fingerprints(&capsule, &trusted),
+            Err(VerificationError::InvalidAttestationSignature)
+        ));
+        fs::write(&attestation_path, &original).unwrap();
+
+        // Attacker-signed attestation (pubkey+signature+fingerprint swapped
+        // together) is untrusted under the original fingerprint.
+        let (attacker_workspace, attacker_capsule, _) = signed_fixture(9);
+        fs::copy(attacker_capsule.join("attestation.json"), &attestation_path).unwrap();
+        assert!(matches!(
+            verify_capsule_with_trusted_fingerprints(&capsule, &trusted),
+            Err(VerificationError::UntrustedSigner
+                | VerificationError::AttestationCapsuleIdMismatch)
+        ));
+        fs::write(&attestation_path, &original).unwrap();
+        let _ = fs::remove_dir_all(attacker_workspace);
+
+        // Tampered manifest description keeps file hashes valid but breaks identity.
+        let manifest_path = capsule.join("manifest.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+        manifest["description"] = serde_json::Value::String("Forged description".to_owned());
+        fs::write(
+            &manifest_path,
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        assert!(matches!(
+            verify_capsule_with_trusted_fingerprints(&capsule, &trusted),
+            Err(VerificationError::AttestationCapsuleIdMismatch)
+        ));
+        let _ = fs::remove_dir_all(workspace);
+    }
+
+    #[test]
+    fn trusted_list_rejects_unsigned_capsule() {
+        let (workspace, capsule) = fixture();
+        let result = verify_capsule_with_trusted_fingerprints(&capsule, &["ab".repeat(32)]);
+        assert!(matches!(result, Err(VerificationError::MissingAttestation)));
+        // Plain verification of the same unsigned capsule still succeeds.
+        assert!(
+            !verify_capsule(&capsule)
+                .unwrap()
+                .verification
+                .authenticity_attested
+        );
+        let _ = fs::remove_dir_all(workspace);
     }
 
     #[test]

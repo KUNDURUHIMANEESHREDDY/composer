@@ -90,7 +90,10 @@ pub use upstream_recovery::{
 pub use verified::{
     VerifiedRustError, VerifiedRustOptions, VerifiedRustResult, compose_verified_rust,
 };
-pub use verify::{CapsuleVerification, VerificationError, VerifiedCapsule, verify_capsule};
+pub use verify::{
+    CapsuleVerification, VerificationError, VerifiedCapsule, verify_capsule,
+    verify_capsule_with_trusted_fingerprints,
+};
 pub use wire::{RustWiringError, RustWiringOptions, RustWiringResult, wire_rust_module};
 
 pub use glue::{GlueApi, GlueContract, GlueExpr, GlueOptions, GlueType, render_glue, verify_glue};

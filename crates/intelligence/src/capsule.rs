@@ -74,6 +74,8 @@ pub enum CapsuleError {
     Filesystem(#[from] std::io::Error),
     #[error("could not serialize capsule manifest: {0}")]
     Serialization(#[from] serde_json::Error),
+    #[error("capsule signing key is unreadable or is not exactly 32 bytes")]
+    InvalidSigningKey,
 }
 
 /// Create a versioned source capsule from explicitly selected seed symbols.
@@ -84,6 +86,26 @@ pub enum CapsuleError {
 pub fn create_feature_capsule(
     graph: &RepositoryGraph,
     options: &CapsuleOptions,
+) -> Result<CapsuleResult, CapsuleError> {
+    create_feature_capsule_impl(graph, options, None)
+}
+
+/// Create a signed Feature Capsule: like [`create_feature_capsule`], plus an
+/// `attestation.json` Ed25519 signature over the capsule_id preimage written
+/// into the capsule root before atomic publication. A signing failure
+/// publishes nothing.
+pub fn create_feature_capsule_signed(
+    graph: &RepositoryGraph,
+    options: &CapsuleOptions,
+    signing_key_path: &Path,
+) -> Result<CapsuleResult, CapsuleError> {
+    create_feature_capsule_impl(graph, options, Some(signing_key_path))
+}
+
+fn create_feature_capsule_impl(
+    graph: &RepositoryGraph,
+    options: &CapsuleOptions,
+    signing_key_path: Option<&Path>,
 ) -> Result<CapsuleResult, CapsuleError> {
     let boundary = analyze_feature_boundary(
         graph,
@@ -112,7 +134,19 @@ pub fn create_feature_capsule(
     let temporary = parent.join(format!(".composer-capsule-{}.tmp", Uuid::new_v4()));
     fs::create_dir(&temporary)?;
 
-    let result = build_capsule_in_directory(&repository_root, &boundary, &temporary);
+    let result = build_capsule_in_directory(&repository_root, &boundary, &temporary).and_then(
+        |(manifest, preimage)| {
+            if let Some(signing_key_path) = signing_key_path {
+                let attestation =
+                    crate::attestation::attest_capsule_preimage(signing_key_path, &preimage)?;
+                fs::write(
+                    temporary.join(crate::attestation::ATTESTATION_FILE_NAME),
+                    serde_json::to_vec_pretty(&attestation)?,
+                )?;
+            }
+            Ok(manifest)
+        },
+    );
     match result {
         Ok(manifest) => {
             if let Err(error) = fs::rename(&temporary, &output_dir) {
@@ -135,7 +169,7 @@ fn build_capsule_in_directory(
     repository_root: &Path,
     boundary: &FeatureBoundary,
     output_dir: &Path,
-) -> Result<CapsuleManifest, CapsuleError> {
+) -> Result<(CapsuleManifest, Vec<u8>), CapsuleError> {
     let mut files = Vec::new();
     let source_paths: BTreeSet<PathBuf> = boundary.included_files.iter().cloned().collect();
 
@@ -232,16 +266,15 @@ fn build_capsule_in_directory(
 
     // Bind all manifest fields (including provenance, warnings and file hashes),
     // except the self-referential ID, using the versioned serialization domain.
-    let mut digest = Sha256::new();
-    digest.update(b"composer-source-capsule-v1\0");
-    digest.update(serde_json::to_vec(&manifest)?);
-    manifest.capsule_id = format!("capsule-{:x}", digest.finalize());
+    // The same preimage is the signed input for attested capsules.
+    let preimage = crate::attestation::capsule_signing_preimage(&manifest)?;
+    manifest.capsule_id = format!("capsule-{:x}", Sha256::digest(&preimage));
 
     fs::write(
         output_dir.join("manifest.json"),
         serde_json::to_vec_pretty(&manifest)?,
     )?;
-    Ok(manifest)
+    Ok((manifest, preimage))
 }
 
 fn copy_file(
@@ -696,6 +729,99 @@ mod tests {
         let d = build("changed", &graph, "Authenticate users");
         assert_ne!(a.manifest.capsule_id, d.manifest.capsule_id);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    fn signed_fixture(temporary: &Path) -> (RepositoryGraph, PathBuf) {
+        let source = temporary.join("source-repo");
+        fs::create_dir_all(source.join("src")).unwrap();
+        fs::write(source.join("src/auth.rs"), "pub fn authenticate_user() {}").unwrap();
+        fs::write(source.join("src/token.rs"), "pub fn verify_token() {}").unwrap();
+        fs::write(source.join("LICENSE"), "MIT License\n").unwrap();
+        let seed_path = temporary.join("seed.key");
+        fs::write(&seed_path, [7u8; 32]).unwrap();
+        (sample_graph(source), seed_path)
+    }
+
+    #[test]
+    fn signed_capsule_writes_attestation() {
+        let temporary = std::env::temp_dir().join(format!("composer-signed-{}", Uuid::new_v4()));
+        fs::create_dir_all(&temporary).unwrap();
+        let (graph, seed_path) = signed_fixture(&temporary);
+        let result = create_feature_capsule_signed(
+            &graph,
+            &CapsuleOptions {
+                capability_id: "authentication".into(),
+                description: "Authenticate users".into(),
+                seed_symbol_ids: vec!["sym-seed".into()],
+                output_dir: temporary.join("capsule"),
+            },
+            &seed_path,
+        )
+        .unwrap();
+
+        let attestation: crate::CapsuleAttestation =
+            serde_json::from_slice(&fs::read(result.output_dir.join("attestation.json")).unwrap())
+                .unwrap();
+        assert_eq!(attestation.schema_version, 1);
+        assert_eq!(attestation.algorithm, "ed25519");
+        assert_eq!(attestation.public_key_hex.len(), 64);
+        assert_eq!(attestation.signature_hex.len(), 128);
+        let public_key = (0..32)
+            .map(|i| u8::from_str_radix(&attestation.public_key_hex[i * 2..i * 2 + 2], 16).unwrap())
+            .collect::<Vec<u8>>();
+        assert_eq!(
+            attestation.fingerprint_sha256,
+            crate::fingerprint_sha256_hex(&public_key)
+        );
+        // Signing does not change capsule identity versus the unsigned path.
+        let options = CapsuleOptions {
+            capability_id: "authentication".into(),
+            description: "Authenticate users".into(),
+            seed_symbol_ids: vec!["sym-seed".into()],
+            output_dir: temporary.join("unsigned"),
+        };
+        let unsigned = create_feature_capsule(&graph, &options).unwrap();
+        assert_eq!(unsigned.manifest.capsule_id, result.manifest.capsule_id);
+        assert!(!unsigned.output_dir.join("attestation.json").exists());
+        let _ = fs::remove_dir_all(temporary);
+    }
+
+    #[test]
+    fn wrong_length_seed_fails_without_publishing() {
+        let temporary = std::env::temp_dir().join(format!("composer-seed-{}", Uuid::new_v4()));
+        fs::create_dir_all(&temporary).unwrap();
+        let (graph, seed_path) = signed_fixture(&temporary);
+        let short_seed = temporary.join("short.key");
+        fs::write(&short_seed, [1u8, 2, 3]).unwrap();
+        let output = temporary.join("capsule");
+        let result = create_feature_capsule_signed(
+            &graph,
+            &CapsuleOptions {
+                capability_id: "authentication".into(),
+                description: "Authenticate users".into(),
+                seed_symbol_ids: vec!["sym-seed".into()],
+                output_dir: output.clone(),
+            },
+            &short_seed,
+        );
+        assert!(matches!(result, Err(CapsuleError::InvalidSigningKey)));
+        assert!(!format!("{}", result.unwrap_err()).contains("010203"));
+        assert!(!output.exists());
+
+        let missing = create_feature_capsule_signed(
+            &graph,
+            &CapsuleOptions {
+                capability_id: "authentication".into(),
+                description: "Authenticate users".into(),
+                seed_symbol_ids: vec!["sym-seed".into()],
+                output_dir: output.clone(),
+            },
+            &temporary.join("does-not-exist.key"),
+        );
+        assert!(matches!(missing, Err(CapsuleError::InvalidSigningKey)));
+        assert!(!output.exists());
+        let _ = seed_path;
+        let _ = fs::remove_dir_all(temporary);
     }
 
     #[test]

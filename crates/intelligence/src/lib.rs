@@ -4,6 +4,7 @@
 //! are evidence-backed heuristics, not compiler-grade semantic guarantees.
 
 mod analyzer;
+mod attestation;
 mod behavioral_verification;
 mod boundary;
 mod capsule;
@@ -16,6 +17,10 @@ mod self_corrector;
 mod test_harness;
 
 pub use analyzer::{AnalysisError, analyze_repository};
+pub use attestation::{
+    ATTESTATION_FILE_NAME, AttestationVerificationError, CapsuleAttestation,
+    capsule_signing_preimage, fingerprint_sha256_hex, verify_capsule_attestation,
+};
 pub use behavioral_verification::{
     BehavioralVerificationResult, OriginalFeature, SideEffectProfile, TestOutcome,
     TestStatus as BehavioralTestStatus, verify_behavior,
@@ -26,7 +31,7 @@ pub use boundary::{
 };
 pub use capsule::{
     CapsuleError, CapsuleFile, CapsuleManifest, CapsuleOptions, CapsuleResult,
-    create_feature_capsule,
+    create_feature_capsule, create_feature_capsule_signed,
 };
 pub use capsule_schema::{
     BehavioralSpecification, CoreSymbol, ExecutableCapsule, LanguageRuntime, SandboxEnv,
