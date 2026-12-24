@@ -1,0 +1,118 @@
+[
+  {
+    "from": "task-planner",
+    "to": "agent-coordinator",
+    "from_method": "run_goal",
+    "to_method": "run_goal",
+    "valid": true,
+    "adapter_method": "run_goal -> run_goal",
+    "input_schema": {
+      "goal": "str",
+      "success_criteria": "str"
+    },
+    "output_schema": {
+      "completed": "bool",
+      "final_output": "str",
+      "iterations": "int",
+      "stop_reason": "str"
+    },
+    "error": null
+  },
+  {
+    "from": "agent-coordinator",
+    "to": "repository-intelligence",
+    "from_method": "run_goal",
+    "to_method": "parse",
+    "valid": true,
+    "adapter_method": "run_goal -> parse",
+    "input_schema": {
+      "source": "str",
+      "language_name": "str"
+    },
+    "output_schema": {
+      "root_type": "str",
+      "root_start_byte": "int",
+      "root_end_byte": "int",
+      "child_count": "int",
+      "node_count": "int"
+    },
+    "error": null
+  },
+  {
+    "from": "repository-intelligence",
+    "to": "builder",
+    "from_method": "parse",
+    "to_method": "complete",
+    "valid": true,
+    "adapter_method": "parse -> complete",
+    "input_schema": {
+      "model": "str",
+      "messages": "list[dict]",
+      "temperature": "float|null",
+      "max_tokens": "int|null",
+      "stream": "bool"
+    },
+    "output_schema": {
+      "text": "str",
+      "model": "str",
+      "raw": "any"
+    },
+    "error": null
+  },
+  {
+    "from": "builder",
+    "to": "execution-engine",
+    "from_method": "complete",
+    "to_method": "run",
+    "valid": true,
+    "adapter_method": "complete -> run",
+    "input_schema": {
+      "fn": "callable",
+      "policy": "RetryPolicy"
+    },
+    "output_schema": {
+      "output": "any",
+      "attempts": "int",
+      "slept_seconds": "float",
+      "completed": "bool"
+    },
+    "error": null
+  },
+  {
+    "from": "execution-engine",
+    "to": "independent-evaluator",
+    "from_method": "run",
+    "to_method": "run_goal",
+    "valid": true,
+    "adapter_method": "run -> run_goal",
+    "input_schema": {
+      "goal": "str",
+      "success_criteria": "str"
+    },
+    "output_schema": {
+      "completed": "bool",
+      "final_output": "str",
+      "iterations": "int",
+      "stop_reason": "str"
+    },
+    "error": null
+  },
+  {
+    "from": "independent-evaluator",
+    "to": "memory",
+    "from_method": "run_goal",
+    "to_method": "execute_sql",
+    "valid": true,
+    "adapter_method": "run_goal -> execute_sql",
+    "input_schema": {
+      "sql": "str",
+      "parameters": "tuple"
+    },
+    "output_schema": {
+      "rows": "list[KVRecord]",
+      "row_count": "int",
+      "columns": "list[str]"
+    },
+    "error": null
+  }
+]

@@ -1,0 +1,51 @@
+subgraph: agent-coordination-plane
+plan_id: kaldrax-composed-build
+task_id: t8
+wave: 7
+capability: agent-coordination (agentloop / athena-loops)
+commit_sha: 1a32fb161c49607a9c6bbd2c5b67a25d08f5b4eb
+adapter_module: adapters.agent_coordination_adapter
+adapter_class: AgentCoordinationAdapter
+upstream_interface_spec:
+  Orchestrator.__init__: "(agent, budget=None, parallel=True, observer=None, checkpoint=None, interaction=None, max_clarifying_questions=4, verifier=None, emit=None, playwright=False)"
+  Orchestrator.run: "(goal: str, success_criteria: str = '') -> LoopResult"
+  Agent.run: "(request: AgentRequest) -> AgentResponse"
+  AgentRequest: "(role, system, prompt, context={}, expects_json=False)"
+  AgentResponse: "(text, raw=None)"
+  LoopResult: "(completed, final_output, iterations, stop_reason, history)"
+roles:
+  - role: task-planner
+    function: decompose goal into subgoals (decomposer)
+    namespace: agent-coordination:task-planner
+    correlation_id: task-planner:run-1
+    input_contract: {goal: "str", success_criteria: "str"}
+    output_contract: {completed: "bool", final_output: "str", iterations: "int", stop_reason: "str", history: "list"}
+    method: run_goal
+  - role: agent-coordinator
+    function: agent assignment + shared context
+    namespace: agent-coordination:agent-coordinator
+    correlation_id: agent-coordinator:run-1
+    input_contract: {goal: "str", success_criteria: "str"}
+    output_contract: {completed: "bool", final_output: "str", iterations: "int", stop_reason: "str", history: "list"}
+    method: run_goal
+  - role: independent-evaluator
+    function: independent review/verification separate from builder
+    namespace: agent-coordination:independent-evaluator
+    correlation_id: independent-evaluator:run-1
+    input_contract: {goal: "str", success_criteria: "str"}
+    output_contract: {completed: "bool", final_output: "str", iterations: "int", stop_reason: "str", history: "list"}
+    method: run_goal
+boundary:
+  kind: per-role namespace + correlation_id isolation
+  enforced_by: state_management.StateStore / CapabilityState
+  constraint: each role's state is invisible to the other roles (project and agent boundaries)
+integration_contracts:
+  - from: task-planner
+    to: agent-coordinator
+    contract_kind: agent-goal/agent-result
+  - from: execution-engine
+    to: independent-evaluator
+    contract_kind: execution-result/agent-goal
+  - from: independent-evaluator
+    to: memory
+    contract_kind: agent-result/execute-sql

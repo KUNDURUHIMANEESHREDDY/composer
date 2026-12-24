@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "capability_id": "agent-coordination",
+  "capability": "agentloop",
+  "original_repo_url": "https://github.com/luckeyfaraday/athena-loops",
+  "commit_sha": "1a32fb161c49607a9c6bbd2c5b67a25d08f5b4eb",
+  "head_verified": true,
+  "head_matches_authorized": true,
+  "license": "MIT",
+  "license_file": "LICENSE",
+  "source_archive_format": "tar (git archive HEAD, .git excluded)",
+  "sha256": "4509367678E3D7533B0DE686E1875636C22446B370310767CC7510F06E58CB9F",
+  "cache_location": "kaldrax-composed/third_party/agent-coordination (working tree on disk)",
+  "file_identities": [
+    "pyproject.toml",
+    "LICENSE",
+    "README.md",
+    "agentloop/__init__.py",
+    "agentloop/agent.py",
+    "agentloop/orchestrator.py",
+    "agentloop/cli.py"
+  ],
+  "dependency_closure": {
+    "direct_runtime": [],
+    "direct_optional": [
+      "anthropic>=0.40",
+      "openai>=1.66",
+      "mcp>=1.0"
+    ],
+    "dev": [
+      "pytest>=8"
+    ],
+    "dependency_closure_count": 3
+  },
+  "adapter_module": "adapters.agent_coordination_adapter",
+  "adapter_class": "AgentCoordinationAdapter",
+  "build_evidence": "kaldrax-composed build reproducible (digest 9592f0faa74ce22046c0007c723893df8cde6063efeccc37df5f64da937ff28d); chain complete=True; sqlite_offline=True; not-executed on host (no pip install run)",
+  "test_results": "t10 component tests: 13 passed (fail-closed SHA-256 + interface contract + behavior); acceptance runner: passed E2E",
+  "generated_at": "2026-12-20T14:24:16.313859+00:00"
+}

@@ -1,0 +1,1046 @@
+{
+  "assignments": {
+    "inferred-javascript-even-check-consumer": 1,
+    "inferred-python-roman-to-integer-producer": 0
+  },
+  "graph": [
+    {
+      "component": 0,
+      "depends_on": [],
+      "fields": []
+    },
+    {
+      "component": 1,
+      "depends_on": [
+        0
+      ],
+      "fields": [
+        {
+          "field": "number",
+          "predecessor": 0,
+          "target": "number"
+        }
+      ]
+    }
+  ],
+  "reviewed_interfaces": [
+    {
+      "description": "Convert a valid Roman numeral to an integer",
+      "input": [
+        {
+          "description": "Convert a valid Roman numeral to an integer",
+          "kind": "text",
+          "name": "roman"
+        }
+      ],
+      "output": [
+        {
+          "description": "Result of: Convert a valid Roman numeral to an integer",
+          "kind": "integer",
+          "name": "number"
+        }
+      ]
+    },
+    {
+      "description": "Check whether an integer is even",
+      "input": [
+        {
+          "description": "Check whether an integer is even",
+          "kind": "integer",
+          "name": "number"
+        }
+      ],
+      "output": [
+        {
+          "description": "Result of: Check whether an integer is even",
+          "kind": "boolean",
+          "name": "even"
+        }
+      ]
+    }
+  ],
+  "upstream_discovery": {
+    "adapter_evidence": [
+      {
+        "candidate": {
+          "commit": "33f19c7a26a1a71698238278b7d2e3e22f6bb782",
+          "declared_license": "MIT",
+          "description": "PyPI python-serpente@2.0 (release-tag hint): Roman numeral encoder and decoder",
+          "entrypoint": "serpente.py",
+          "language": "Python",
+          "repository": "https://github.com/jcarbaugh/python-serpente.git"
+        },
+        "component_cases_passed": 5,
+        "component_preflight_verified": true,
+        "discovery_assessment": {
+          "evidence_scope": "discovery_metadata_only",
+          "exact_source_license_approval": true,
+          "execution_authorized": false,
+          "existing_supported_route": "process_bridge",
+          "integration_verified": false,
+          "plan": {
+            "assessments": [
+              {
+                "blockers": [
+                  "source_not_pinned",
+                  "dependencies_not_reviewed",
+                  "independent_contract_missing",
+                  "interface_not_reviewed",
+                  "runtime_not_pinned",
+                  "in_process_not_allowed",
+                  "native_import_route_not_implemented"
+                ],
+                "kind": "native_import"
+              },
+              {
+                "blockers": [
+                  "source_not_pinned",
+                  "dependencies_not_reviewed",
+                  "independent_contract_missing",
+                  "interface_not_reviewed",
+                  "runtime_not_pinned"
+                ],
+                "kind": "process_bridge"
+              },
+              {
+                "blockers": [
+                  "source_not_pinned",
+                  "dependencies_not_reviewed",
+                  "independent_contract_missing",
+                  "interface_not_reviewed",
+                  "runtime_not_pinned",
+                  "ffi_route_not_implemented"
+                ],
+                "kind": "ffi"
+              },
+              {
+                "blockers": [
+                  "source_not_pinned",
+                  "dependencies_not_reviewed",
+                  "independent_contract_missing",
+                  "interface_not_reviewed",
+                  "runtime_not_pinned",
+                  "wasm_runtime_not_implemented"
+                ],
+                "kind": "webassembly"
+              },
+              {
+                "blockers": [
+                  "source_not_pinned",
+                  "dependencies_not_reviewed",
+                  "independent_contract_missing",
+                  "interface_not_reviewed",
+                  "runtime_not_pinned",
+                  "external_api_disallowed_offline",
+                  "api_generator_only_no_general_verified_runner"
+                ],
+                "kind": "api"
+              }
+            ],
+            "selected": null
+          }
+        },
+        "executed_route": "process_bridge",
+        "new_execution_authority_granted": false,
+        "selection_scope": "existing reviewed process constructor; not generic adapter dispatch",
+        "slot": 0
+      },
+      {
+        "candidate": {
+          "commit": "a94a9be2783fdd77fa37195e4fabb22fc51e573e",
+          "declared_license": "MIT",
+          "description": "npm is-even@1.0.0 (independently reviewed release-tag source; artifact equivalence unverified): Return true if the given number is even.",
+          "entrypoint": "index.js",
+          "language": "JavaScript",
+          "repository": "https://github.com/i-voted-for-trump/is-even.git"
+        },
+        "component_cases_passed": 8,
+        "component_preflight_verified": true,
+        "discovery_assessment": {
+          "evidence_scope": "discovery_metadata_only",
+          "exact_source_license_approval": true,
+          "execution_authorized": false,
+          "existing_supported_route": "process_bridge",
+          "integration_verified": false,
+          "plan": {
+            "assessments": [
+              {
+                "blockers": [
+                  "source_not_pinned",
+                  "dependencies_not_reviewed",
+                  "independent_contract_missing",
+                  "interface_not_reviewed",
+                  "runtime_not_pinned",
+                  "in_process_not_allowed",
+                  "native_import_route_not_implemented"
+                ],
+                "kind": "native_import"
+              },
+              {
+                "blockers": [
+                  "source_not_pinned",
+                  "dependencies_not_reviewed",
+                  "independent_contract_missing",
+                  "interface_not_reviewed",
+                  "runtime_not_pinned"
+                ],
+                "kind": "process_bridge"
+              },
+              {
+                "blockers": [
+                  "source_not_pinned",
+                  "dependencies_not_reviewed",
+                  "independent_contract_missing",
+                  "interface_not_reviewed",
+                  "runtime_not_pinned",
+                  "ffi_route_not_implemented"
+                ],
+                "kind": "ffi"
+              },
+              {
+                "blockers": [
+                  "source_not_pinned",
+                  "dependencies_not_reviewed",
+                  "independent_contract_missing",
+                  "interface_not_reviewed",
+                  "runtime_not_pinned",
+                  "wasm_runtime_not_implemented"
+                ],
+                "kind": "webassembly"
+              },
+              {
+                "blockers": [
+                  "source_not_pinned",
+                  "dependencies_not_reviewed",
+                  "independent_contract_missing",
+                  "interface_not_reviewed",
+                  "runtime_not_pinned",
+                  "external_api_disallowed_offline",
+                  "api_generator_only_no_general_verified_runner"
+                ],
+                "kind": "api"
+              }
+            ],
+            "selected": null
+          }
+        },
+        "executed_route": "process_bridge",
+        "new_execution_authority_granted": false,
+        "selection_scope": "existing reviewed process constructor; not generic adapter dispatch",
+        "slot": 1
+      }
+    ],
+    "architecture_bound_before_discovery": true,
+    "automatic_license_clearance": false,
+    "candidate_recovery": [
+      {
+        "attempt": 1,
+        "candidate": {
+          "commit": "33f19c7a26a1a71698238278b7d2e3e22f6bb782",
+          "declared_license": "MIT",
+          "description": "PyPI python-serpente@2.0 (release-tag hint): Roman numeral encoder and decoder",
+          "entrypoint": "serpente.py",
+          "language": "Python",
+          "repository": "https://github.com/jcarbaugh/python-serpente.git"
+        },
+        "eligible_count": 1,
+        "outcome": "deterministic_singleton",
+        "slot": 0,
+        "stage": "advisory_candidate_selection"
+      },
+      {
+        "attempt": 1,
+        "candidate": {
+          "commit": "33f19c7a26a1a71698238278b7d2e3e22f6bb782",
+          "declared_license": "MIT",
+          "description": "PyPI python-serpente@2.0 (release-tag hint): Roman numeral encoder and decoder",
+          "entrypoint": "serpente.py",
+          "language": "Python",
+          "repository": "https://github.com/jcarbaugh/python-serpente.git"
+        },
+        "capability_gap": {
+          "bounded_search_complete": false,
+          "component_preflight_verified": true,
+          "decision": "reuse_component_preflight_verified",
+          "dependency_blocked": false,
+          "eligible_remaining": 1,
+          "execution_uncertain": false,
+          "generation_authorized": false,
+          "global_absence_proven": false,
+          "search_uncertain": true,
+          "source_review_blocked": true
+        },
+        "contract_cases_required": 5,
+        "outcome": "passed",
+        "slot": 0,
+        "stage": "independent_component_preflight"
+      },
+      {
+        "attempt": 1,
+        "candidate": {
+          "commit": "a94a9be2783fdd77fa37195e4fabb22fc51e573e",
+          "declared_license": "MIT",
+          "description": "npm is-even@1.0.0 (independently reviewed release-tag source; artifact equivalence unverified): Return true if the given number is even.",
+          "entrypoint": "index.js",
+          "language": "JavaScript",
+          "repository": "https://github.com/i-voted-for-trump/is-even.git"
+        },
+        "eligible_count": 1,
+        "outcome": "deterministic_singleton",
+        "slot": 1,
+        "stage": "advisory_candidate_selection"
+      },
+      {
+        "attempt": 1,
+        "candidate": {
+          "commit": "a94a9be2783fdd77fa37195e4fabb22fc51e573e",
+          "declared_license": "MIT",
+          "description": "npm is-even@1.0.0 (independently reviewed release-tag source; artifact equivalence unverified): Return true if the given number is even.",
+          "entrypoint": "index.js",
+          "language": "JavaScript",
+          "repository": "https://github.com/i-voted-for-trump/is-even.git"
+        },
+        "capability_gap": {
+          "bounded_search_complete": false,
+          "component_preflight_verified": true,
+          "decision": "reuse_component_preflight_verified",
+          "dependency_blocked": false,
+          "eligible_remaining": 1,
+          "execution_uncertain": false,
+          "generation_authorized": false,
+          "global_absence_proven": false,
+          "search_uncertain": true,
+          "source_review_blocked": true
+        },
+        "contract_cases_required": 8,
+        "outcome": "passed",
+        "slot": 1,
+        "stage": "independent_component_preflight"
+      }
+    ],
+    "discovered_pools": [
+      [
+        {
+          "commit": "33f19c7a26a1a71698238278b7d2e3e22f6bb782",
+          "declared_license": "MIT",
+          "description": "PyPI python-serpente@2.0 (release-tag hint): Roman numeral encoder and decoder",
+          "entrypoint": "serpente.py",
+          "language": "Python",
+          "repository": "https://github.com/jcarbaugh/python-serpente.git"
+        }
+      ],
+      [
+        {
+          "commit": "d20482833e861b9a0c5bb3712dfe232efa75c87c",
+          "declared_license": "MIT",
+          "description": "npm is-url@1.2.4: Check whether a string is a URL.",
+          "entrypoint": "index.js",
+          "language": "JavaScript",
+          "repository": "https://github.com/segmentio/is-url.git"
+        },
+        {
+          "commit": "6f5ef8c4b28d9d333f9a796d31ec68377a0c826e",
+          "declared_license": "MIT",
+          "description": "npm is-retry-allowed@3.0.0: Check whether a request can be retried based on the `error.code`",
+          "entrypoint": "index.js",
+          "language": "JavaScript",
+          "repository": "https://github.com/sindresorhus/is-retry-allowed.git"
+        },
+        {
+          "commit": "7aef4a6120c1d45b80414e50742fa22a769aa91d",
+          "declared_license": "MIT",
+          "description": "npm binary-version-check@6.1.0: Check whether a binary version satisfies a semver range",
+          "entrypoint": "index.js",
+          "language": "JavaScript",
+          "repository": "https://github.com/sindresorhus/binary-version-check.git"
+        },
+        {
+          "commit": "ab22a8954764da71b32a46ffabbb7666ed6c38ee",
+          "declared_license": "MIT",
+          "description": "Check whether a browser event matches a hotkey.",
+          "entrypoint": "src/index.js",
+          "language": "JavaScript",
+          "repository": "https://github.com/ianstormtaylor/is-hotkey.git"
+        },
+        {
+          "commit": "6b45983cd76270042cc79527da5c8972f13599ec",
+          "declared_license": "MIT",
+          "description": "npm json-schema-traverse@1.0.0: Traverse JSON Schema passing each schema object to callback",
+          "entrypoint": "index.js",
+          "language": "JavaScript",
+          "repository": "https://github.com/epoberezkin/json-schema-traverse.git"
+        },
+        {
+          "commit": "0e06e7136ecb811dfc790c29539813eb4bce9db3",
+          "declared_license": "MIT",
+          "description": "Split up an integer into even parts that add to the original integer.",
+          "entrypoint": "index.js",
+          "language": "JavaScript",
+          "repository": "https://github.com/Richienb/split-integer.git"
+        },
+        {
+          "commit": "95035cdcd86ca3ea3814902470f6470f54cc687a",
+          "declared_license": "MIT",
+          "description": "Check if an integer is even. ",
+          "entrypoint": "index.js",
+          "language": "JavaScript",
+          "repository": "https://github.com/ahadb/is-even-integer.git"
+        },
+        {
+          "commit": "fcf3498964f4bc62f10520d10ccbf70bf18eb623",
+          "declared_license": "MIT",
+          "description": "check if a number is a positive integer",
+          "entrypoint": "index.js",
+          "language": "JavaScript",
+          "repository": "https://github.com/tjmehta/is-positive-integer.git"
+        },
+        {
+          "commit": "98e8ff1da1a89f93d1397a24d7413ed15421c139",
+          "declared_license": "MIT",
+          "description": "JavaScript/Node.js utility. Returns `true` if the value is a number or string number. Useful for checking regex match results, user input, parsed strings, etc. ",
+          "entrypoint": "index.js",
+          "language": "JavaScript",
+          "repository": "https://github.com/jonschlinkert/is-number.git"
+        },
+        {
+          "commit": "54df6698e557d567ae97ff120941547902f7d9c6",
+          "declared_license": "Apache-2.0",
+          "description": "Test if a value is a number having an integer value.",
+          "entrypoint": "lib/integer.js",
+          "language": "JavaScript",
+          "repository": "https://github.com/stdlib-js/assert-is-integer.git"
+        },
+        {
+          "commit": "a94a9be2783fdd77fa37195e4fabb22fc51e573e",
+          "declared_license": "MIT",
+          "description": "npm is-even@1.0.0 (independently reviewed release-tag source; artifact equivalence unverified): Return true if the given number is even.",
+          "entrypoint": "index.js",
+          "language": "JavaScript",
+          "repository": "https://github.com/i-voted-for-trump/is-even.git"
+        },
+        {
+          "commit": "59deea89141b4aeeb64122e5e15efda485942c00",
+          "declared_license": "MIT",
+          "description": "npm array-buffer-byte-length@1.0.2: Get the byte length of an ArrayBuffer, even in engines without a `.byteLength` method.",
+          "entrypoint": "index.js",
+          "language": "JavaScript",
+          "repository": "https://github.com/inspect-js/array-buffer-byte-length.git"
+        },
+        {
+          "commit": "b0144e940ace8add8f335a8adfbed9284eb419f3",
+          "declared_license": "MIT",
+          "description": "EventEmitter3 - Because there's also a number 2. And we're faster.",
+          "entrypoint": "index.js",
+          "language": "JavaScript",
+          "repository": "https://github.com/primus/eventemitter3.git"
+        },
+        {
+          "commit": "b0144e940ace8add8f335a8adfbed9284eb419f3",
+          "declared_license": "MIT",
+          "description": "EventEmitter3 - Because there's also a number 2. And we're faster.",
+          "entrypoint": "index.mjs",
+          "language": "JavaScript",
+          "repository": "https://github.com/primus/eventemitter3.git"
+        },
+        {
+          "commit": "39313aa1399e8c477aa7cc324676384c3757bbee",
+          "declared_license": "MIT",
+          "description": "A nodejs event emitter implementation with namespaces, wildcards, TTL, works in the browser",
+          "entrypoint": "index.js",
+          "language": "JavaScript",
+          "repository": "https://github.com/EventEmitter2/EventEmitter2.git"
+        },
+        {
+          "commit": "4df3522da98420b646816b3aa97e7d661dc3ef60",
+          "declared_license": "MIT",
+          "description": "npm split-integer@1.0.0: Split up an integer into even parts that add to the original integer.",
+          "entrypoint": "index.js",
+          "language": "JavaScript",
+          "repository": "https://github.com/Richienb/split-integer.git"
+        }
+      ]
+    ],
+    "discovery_diagnostics": [
+      {
+        "adaptive_remaining_global_ms": null,
+        "adaptive_slot_grant_ms": null,
+        "additional_recovery_attempts": 0,
+        "additional_recovery_budget_ms": 0,
+        "additional_recovery_candidates": 0,
+        "additional_recovery_exhausted": false,
+        "approved_candidates": 1,
+        "attempted_queries": [
+          {
+            "description_search": true,
+            "query": "roman numeral encoder decoder"
+          }
+        ],
+        "capability_gap": {
+          "bounded_search_complete": false,
+          "component_preflight_verified": false,
+          "decision": "evaluate_reviewed_candidate",
+          "dependency_blocked": false,
+          "eligible_remaining": 1,
+          "execution_uncertain": false,
+          "generation_authorized": false,
+          "global_absence_proven": false,
+          "search_uncertain": true,
+          "source_review_blocked": true
+        },
+        "contract_search_context": "A Python producer that converts a valid Roman numeral to an integer.",
+        "deferred_routes": [],
+        "distinct_repositories": 1,
+        "eligible_candidates": 1,
+        "github_rejections": {
+          "license_not_allowed_or_missing": 3,
+          "non_python_path": 14,
+          "nonregular_blob": 4,
+          "nonruntime_path": 2,
+          "protocol_not_eligible_or_unavailable": 1
+        },
+        "graph_protocol_rejections": 0,
+        "inferred_purpose": "A Python producer that converts a valid Roman numeral to an integer.",
+        "metadata_budget_exhausted": false,
+        "metadata_budget_ms": 0,
+        "metadata_elapsed_ms": 12276,
+        "npm_rejections": {},
+        "npm_release_tag_review_hints": [],
+        "primary_candidates": 1,
+        "primary_metadata_exhausted": false,
+        "protocol_inspection_cache_hits": 1,
+        "pypi_rejections": {},
+        "queries_attempted": 1,
+        "ranking_evidence": [
+          {
+            "behavior_verified": false,
+            "callable_observations": null,
+            "commit": "33f19c7a26a1a71698238278b7d2e3e22f6bb782",
+            "contract_static_findings": null,
+            "declared_type_shortlist": false,
+            "entrypoint": "serpente.py",
+            "metadata_match_score": 118,
+            "multi_argument_observations": null,
+            "repository": "https://github.com/jcarbaugh/python-serpente.git",
+            "semantic_compatibility": null
+          }
+        ],
+        "ranking_method": "bounded_metadata_term_overlap",
+        "recovery_budget_exhausted": false,
+        "registry_recovered_candidates": 0,
+        "registry_recovery_attempts": 0,
+        "registry_route_budget_exhaustions": 0,
+        "rejected_callable_count": 0,
+        "rejected_callable_evidence": [],
+        "rejected_semantic_evidence": [],
+        "reviewed_description": "Convert a valid Roman numeral to an integer",
+        "route_latency_estimates_ms": {
+          "github_javascript": 5000,
+          "github_python": 8933,
+          "npm": 5000,
+          "pypi": 5000
+        },
+        "search_failures": 0,
+        "search_incomplete": false,
+        "semantic_rejections": 0,
+        "slot": 0,
+        "source_index_attempts": 0,
+        "source_index_candidates": 0,
+        "source_index_exhausted": false,
+        "staged_acquisition": null,
+        "structured_acquisition": false,
+        "uninspected_protocol_candidates": []
+      },
+      {
+        "adaptive_remaining_global_ms": null,
+        "adaptive_slot_grant_ms": null,
+        "additional_recovery_attempts": 0,
+        "additional_recovery_budget_ms": 0,
+        "additional_recovery_candidates": 0,
+        "additional_recovery_exhausted": false,
+        "approved_candidates": 1,
+        "attempted_queries": [
+          {
+            "description_search": false,
+            "query": "check whether"
+          },
+          {
+            "description_search": false,
+            "query": "integer even"
+          },
+          {
+            "description_search": false,
+            "query": "check integer"
+          },
+          {
+            "description_search": false,
+            "query": "even"
+          }
+        ],
+        "capability_gap": {
+          "bounded_search_complete": false,
+          "component_preflight_verified": false,
+          "decision": "evaluate_reviewed_candidate",
+          "dependency_blocked": false,
+          "eligible_remaining": 1,
+          "execution_uncertain": false,
+          "generation_authorized": false,
+          "global_absence_proven": false,
+          "search_uncertain": true,
+          "source_review_blocked": true
+        },
+        "contract_search_context": "A JavaScript consumer that checks whether an integer is even, using the result from the producer.",
+        "deferred_routes": [],
+        "distinct_repositories": 14,
+        "eligible_candidates": 16,
+        "github_rejections": {
+          "license_not_allowed_or_missing": 13,
+          "no_candidate_path": 2,
+          "nonregular_or_oversized_js_source": 1
+        },
+        "graph_protocol_rejections": 2,
+        "inferred_purpose": "A JavaScript consumer that checks whether an integer is even, using the result from the producer.",
+        "metadata_budget_exhausted": false,
+        "metadata_budget_ms": 0,
+        "metadata_elapsed_ms": 107951,
+        "npm_rejections": {
+          "pinned_manifest_identity_mismatch": 1
+        },
+        "npm_release_tag_review_hints": [
+          {
+            "declared_license": "MIT",
+            "entrypoint": "index.js",
+            "execution_authorized": false,
+            "package": "is-even",
+            "registry_commit": "e87c060bb1c3f5353cd49c45afbe98d1a6c22b89",
+            "repository": "https://github.com/i-voted-for-trump/is-even.git",
+            "tag_commit": "a94a9be2783fdd77fa37195e4fabb22fc51e573e",
+            "version": "1.0.0"
+          }
+        ],
+        "primary_candidates": 16,
+        "primary_metadata_exhausted": false,
+        "protocol_inspection_cache_hits": 36,
+        "pypi_rejections": {},
+        "queries_attempted": 4,
+        "ranking_evidence": [
+          {
+            "behavior_verified": false,
+            "callable_observations": null,
+            "commit": "d20482833e861b9a0c5bb3712dfe232efa75c87c",
+            "contract_static_findings": null,
+            "declared_type_shortlist": false,
+            "entrypoint": "index.js",
+            "metadata_match_score": 83,
+            "multi_argument_observations": null,
+            "repository": "https://github.com/segmentio/is-url.git",
+            "semantic_compatibility": null
+          },
+          {
+            "behavior_verified": false,
+            "callable_observations": null,
+            "commit": "6f5ef8c4b28d9d333f9a796d31ec68377a0c826e",
+            "contract_static_findings": null,
+            "declared_type_shortlist": false,
+            "entrypoint": "index.js",
+            "metadata_match_score": 83,
+            "multi_argument_observations": null,
+            "repository": "https://github.com/sindresorhus/is-retry-allowed.git",
+            "semantic_compatibility": null
+          },
+          {
+            "behavior_verified": false,
+            "callable_observations": null,
+            "commit": "7aef4a6120c1d45b80414e50742fa22a769aa91d",
+            "contract_static_findings": null,
+            "declared_type_shortlist": false,
+            "entrypoint": "index.js",
+            "metadata_match_score": 83,
+            "multi_argument_observations": null,
+            "repository": "https://github.com/sindresorhus/binary-version-check.git",
+            "semantic_compatibility": null
+          },
+          {
+            "behavior_verified": false,
+            "callable_observations": null,
+            "commit": "ab22a8954764da71b32a46ffabbb7666ed6c38ee",
+            "contract_static_findings": null,
+            "declared_type_shortlist": false,
+            "entrypoint": "src/index.js",
+            "metadata_match_score": 83,
+            "multi_argument_observations": null,
+            "repository": "https://github.com/ianstormtaylor/is-hotkey.git",
+            "semantic_compatibility": null
+          },
+          {
+            "behavior_verified": false,
+            "callable_observations": null,
+            "commit": "6b45983cd76270042cc79527da5c8972f13599ec",
+            "contract_static_findings": null,
+            "declared_type_shortlist": false,
+            "entrypoint": "index.js",
+            "metadata_match_score": 0,
+            "multi_argument_observations": null,
+            "repository": "https://github.com/epoberezkin/json-schema-traverse.git",
+            "semantic_compatibility": null
+          },
+          {
+            "behavior_verified": false,
+            "callable_observations": null,
+            "commit": "0e06e7136ecb811dfc790c29539813eb4bce9db3",
+            "contract_static_findings": null,
+            "declared_type_shortlist": false,
+            "entrypoint": "index.js",
+            "metadata_match_score": 252,
+            "multi_argument_observations": null,
+            "repository": "https://github.com/Richienb/split-integer.git",
+            "semantic_compatibility": null
+          },
+          {
+            "behavior_verified": false,
+            "callable_observations": null,
+            "commit": "95035cdcd86ca3ea3814902470f6470f54cc687a",
+            "contract_static_findings": null,
+            "declared_type_shortlist": false,
+            "entrypoint": "index.js",
+            "metadata_match_score": 172,
+            "multi_argument_observations": null,
+            "repository": "https://github.com/ahadb/is-even-integer.git",
+            "semantic_compatibility": null
+          },
+          {
+            "behavior_verified": false,
+            "callable_observations": null,
+            "commit": "fcf3498964f4bc62f10520d10ccbf70bf18eb623",
+            "contract_static_findings": null,
+            "declared_type_shortlist": false,
+            "entrypoint": "index.js",
+            "metadata_match_score": 86,
+            "multi_argument_observations": null,
+            "repository": "https://github.com/tjmehta/is-positive-integer.git",
+            "semantic_compatibility": null
+          },
+          {
+            "behavior_verified": false,
+            "callable_observations": null,
+            "commit": "98e8ff1da1a89f93d1397a24d7413ed15421c139",
+            "contract_static_findings": null,
+            "declared_type_shortlist": false,
+            "entrypoint": "index.js",
+            "metadata_match_score": 166,
+            "multi_argument_observations": null,
+            "repository": "https://github.com/jonschlinkert/is-number.git",
+            "semantic_compatibility": null
+          },
+          {
+            "behavior_verified": false,
+            "callable_observations": null,
+            "commit": "54df6698e557d567ae97ff120941547902f7d9c6",
+            "contract_static_findings": null,
+            "declared_type_shortlist": false,
+            "entrypoint": "lib/integer.js",
+            "metadata_match_score": 89,
+            "multi_argument_observations": null,
+            "repository": "https://github.com/stdlib-js/assert-is-integer.git",
+            "semantic_compatibility": null
+          },
+          {
+            "behavior_verified": false,
+            "callable_observations": null,
+            "commit": "a94a9be2783fdd77fa37195e4fabb22fc51e573e",
+            "contract_static_findings": null,
+            "declared_type_shortlist": false,
+            "entrypoint": "index.js",
+            "metadata_match_score": 86,
+            "multi_argument_observations": null,
+            "repository": "https://github.com/i-voted-for-trump/is-even.git",
+            "semantic_compatibility": null
+          },
+          {
+            "behavior_verified": false,
+            "callable_observations": null,
+            "commit": "59deea89141b4aeeb64122e5e15efda485942c00",
+            "contract_static_findings": null,
+            "declared_type_shortlist": false,
+            "entrypoint": "index.js",
+            "metadata_match_score": 83,
+            "multi_argument_observations": null,
+            "repository": "https://github.com/inspect-js/array-buffer-byte-length.git",
+            "semantic_compatibility": null
+          },
+          {
+            "behavior_verified": false,
+            "callable_observations": null,
+            "commit": "b0144e940ace8add8f335a8adfbed9284eb419f3",
+            "contract_static_findings": null,
+            "declared_type_shortlist": false,
+            "entrypoint": "index.js",
+            "metadata_match_score": 0,
+            "multi_argument_observations": null,
+            "repository": "https://github.com/primus/eventemitter3.git",
+            "semantic_compatibility": null
+          },
+          {
+            "behavior_verified": false,
+            "callable_observations": null,
+            "commit": "b0144e940ace8add8f335a8adfbed9284eb419f3",
+            "contract_static_findings": null,
+            "declared_type_shortlist": false,
+            "entrypoint": "index.mjs",
+            "metadata_match_score": 0,
+            "multi_argument_observations": null,
+            "repository": "https://github.com/primus/eventemitter3.git",
+            "semantic_compatibility": null
+          },
+          {
+            "behavior_verified": false,
+            "callable_observations": null,
+            "commit": "39313aa1399e8c477aa7cc324676384c3757bbee",
+            "contract_static_findings": null,
+            "declared_type_shortlist": false,
+            "entrypoint": "index.js",
+            "metadata_match_score": 0,
+            "multi_argument_observations": null,
+            "repository": "https://github.com/EventEmitter2/EventEmitter2.git",
+            "semantic_compatibility": null
+          },
+          {
+            "behavior_verified": false,
+            "callable_observations": null,
+            "commit": "4df3522da98420b646816b3aa97e7d661dc3ef60",
+            "contract_static_findings": null,
+            "declared_type_shortlist": false,
+            "entrypoint": "index.js",
+            "metadata_match_score": 252,
+            "multi_argument_observations": null,
+            "repository": "https://github.com/Richienb/split-integer.git",
+            "semantic_compatibility": null
+          }
+        ],
+        "ranking_method": "bounded_metadata_term_overlap",
+        "recovery_budget_exhausted": false,
+        "registry_recovered_candidates": 1,
+        "registry_recovery_attempts": 2,
+        "registry_route_budget_exhaustions": 0,
+        "rejected_callable_count": 0,
+        "rejected_callable_evidence": [],
+        "rejected_semantic_evidence": [],
+        "reviewed_description": "Check whether an integer is even",
+        "route_latency_estimates_ms": {
+          "github_javascript": 7051,
+          "github_python": 8933,
+          "npm": 13062,
+          "pypi": 5000
+        },
+        "search_failures": 0,
+        "search_incomplete": false,
+        "semantic_rejections": 0,
+        "slot": 1,
+        "source_index_attempts": 0,
+        "source_index_candidates": 0,
+        "source_index_exhausted": false,
+        "staged_acquisition": null,
+        "structured_acquisition": false,
+        "uninspected_protocol_candidates": []
+      }
+    ],
+    "discovery_purposes": [
+      "A Python producer that converts a valid Roman numeral to an integer.",
+      "A JavaScript consumer that checks whether an integer is even, using the result from the producer."
+    ],
+    "exact_source_approvals": [
+      {
+        "commit": "33f19c7a26a1a71698238278b7d2e3e22f6bb782",
+        "entrypoint": "serpente.py",
+        "license_reviewed": true,
+        "repository": "https://github.com/jcarbaugh/python-serpente.git"
+      },
+      {
+        "commit": "a94a9be2783fdd77fa37195e4fabb22fc51e573e",
+        "entrypoint": "index.js",
+        "license_reviewed": true,
+        "repository": "https://github.com/i-voted-for-trump/is-even.git"
+      }
+    ],
+    "manifest_provisioning": [
+      {
+        "behavior_verified": false,
+        "dependency_requirements_inferred_from_static_manifest": true,
+        "ecosystem": "python",
+        "installation_exit_code": 0,
+        "manifest": {
+          "path": "pyproject.toml",
+          "python_requires": ">=3.8,<4.0.0",
+          "sha256": "f6ab37e105c4ca340800ba4b027a8edba5008b34b97c00f589a3897d90e0f4a8",
+          "verified_python_runtime": "3.13.18"
+        },
+        "manifest_requirements": {},
+        "no_runtime_dependencies_declared": true,
+        "runtime_image_id": "sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7"
+      },
+      {
+        "adapter_runtime_field": "node_image_id",
+        "base_image_id": "sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694",
+        "behavior_verified": false,
+        "dependency_requirements_inferred_from_static_manifest": true,
+        "ecosystem": "npm",
+        "installation_exit_code": 0,
+        "manifest": {
+          "path": "package.json",
+          "sha256": "950a1f9b2f6002e46447b4d944f4e93273cddce0a97994512d2c1e4841c59a2c"
+        },
+        "manifest_requirements": {
+          "is-odd": "^0.1.2"
+        },
+        "network_disabled_during_installation": true,
+        "resolution": {
+          "behavior_verified": false,
+          "container_network_disabled_requested": false,
+          "ecosystem": "npm",
+          "evidence": {
+            "archive_bytes_verified": false,
+            "lifecycle_scripts_disabled": true,
+            "lock": {
+              "lockfileVersion": 3,
+              "name": "composer-resolution",
+              "packages": {
+                "": {
+                  "dependencies": {
+                    "is-odd": "^0.1.2"
+                  },
+                  "name": "composer-resolution",
+                  "version": "0.0.0"
+                },
+                "node_modules/is-buffer": {
+                  "integrity": "sha512-NcdALwpXkTm5Zvvbk7owOUSvVvBKDgKP5/ewfXEznmQFfs4ZRmanOeKBTjRVjka3QFoN6XJ+9F3USqfHqTaU5w==",
+                  "license": "MIT",
+                  "resolved": "https://registry.npmjs.org/is-buffer/-/is-buffer-1.1.6.tgz",
+                  "version": "1.1.6"
+                },
+                "node_modules/is-number": {
+                  "dependencies": {
+                    "kind-of": "^3.0.2"
+                  },
+                  "engines": {
+                    "node": ">=0.10.0"
+                  },
+                  "integrity": "sha512-4cboCqIpliH+mAvFNegjZQ4kgKc3ZUhQVr3HvWbSh5q3WH2v82ct+T2Y1hdU5Gdtorx/cLifQjqCbL7bpznLTg==",
+                  "license": "MIT",
+                  "resolved": "https://registry.npmjs.org/is-number/-/is-number-3.0.0.tgz",
+                  "version": "3.0.0"
+                },
+                "node_modules/is-odd": {
+                  "dependencies": {
+                    "is-number": "^3.0.0"
+                  },
+                  "engines": {
+                    "node": ">=0.10.0"
+                  },
+                  "integrity": "sha512-Ri7C2K7o5IrUU9UEI8losXJCCD/UtsaIrkR5sxIcFg4xQ9cRJXlWA5DQvTE0yDc0krvSNLsRGXN11UPS6KyfBw==",
+                  "license": "MIT",
+                  "resolved": "https://registry.npmjs.org/is-odd/-/is-odd-0.1.2.tgz",
+                  "version": "0.1.2"
+                },
+                "node_modules/kind-of": {
+                  "dependencies": {
+                    "is-buffer": "^1.1.5"
+                  },
+                  "engines": {
+                    "node": ">=0.10.0"
+                  },
+                  "integrity": "sha512-NOW9QQXMoZGg/oqnVNoNTTIFEIid1627WCffUBJEdMxYApq7mNE7CpzucIPc+ZQg25Phej7IJSmX3hO+oblOtQ==",
+                  "license": "MIT",
+                  "resolved": "https://registry.npmjs.org/kind-of/-/kind-of-3.2.2.tgz",
+                  "version": "3.2.2"
+                }
+              },
+              "requires": true,
+              "version": "0.0.0"
+            },
+            "lock_sha256": "411dfb63a6a054bca27e6d11325f8c91c5037d075ec3b6659e96e3ef9e5bf169",
+            "manifest": {
+              "dependencies": {
+                "is-odd": "^0.1.2"
+              },
+              "name": "composer-resolution",
+              "private": true,
+              "version": "0.0.0"
+            }
+          },
+          "os_network_isolation_verified": false,
+          "package_count": 4,
+          "packages": [
+            {
+              "archive_sha512": "35c7402f0a579139b966fbdb93ba303944af56f04a0e028fe7f7b07d71339e64057ece194666a739e2814e34558e46b7405a0de9727ef45dd44aa7c7a93694e7",
+              "integrity": "sha512-NcdALwpXkTm5Zvvbk7owOUSvVvBKDgKP5/ewfXEznmQFfs4ZRmanOeKBTjRVjka3QFoN6XJ+9F3USqfHqTaU5w==",
+              "optional": false,
+              "path": "node_modules/is-buffer",
+              "requires": {},
+              "version": "1.1.6"
+            },
+            {
+              "archive_sha512": "e1c6e80aa2299621fe980bc535e823650e2480a73765485056bdc7bd66d2879ab7587daff3672df93d98d61754e4676da2bc7f70b89f423a826cbedba739cb4e",
+              "integrity": "sha512-4cboCqIpliH+mAvFNegjZQ4kgKc3ZUhQVr3HvWbSh5q3WH2v82ct+T2Y1hdU5Gdtorx/cLifQjqCbL7bpznLTg==",
+              "optional": false,
+              "path": "node_modules/is-number",
+              "requires": {
+                "kind-of": "^3.0.2"
+              },
+              "version": "3.0.0"
+            },
+            {
+              "archive_sha512": "462ec2d8aee8e48ad453d50423c968b17242083fd4b6c688ae4479b3121c160e3143d7112579560390d0bd3134c8373492bbd234bb11197375d543d2e8ac9f07",
+              "integrity": "sha512-Ri7C2K7o5IrUU9UEI8losXJCCD/UtsaIrkR5sxIcFg4xQ9cRJXlWA5DQvTE0yDc0krvSNLsRGXN11UPS6KyfBw==",
+              "optional": false,
+              "path": "node_modules/is-odd",
+              "requires": {
+                "is-number": "^3.0.0"
+              },
+              "version": "0.1.2"
+            },
+            {
+              "archive_sha512": "34e5bd4105cca191a0fe8aa754da0d4d320510889dd7adbb5827df50124474cc58029abb98d13b0a9cee7083dcf99420db93e17a3ec8252997de13bea1b94eb5",
+              "integrity": "sha512-NOW9QQXMoZGg/oqnVNoNTTIFEIid1627WCffUBJEdMxYApq7mNE7CpzucIPc+ZQg25Phej7IJSmX3hO+oblOtQ==",
+              "optional": false,
+              "path": "node_modules/kind-of",
+              "requires": {
+                "is-buffer": "^1.1.5"
+              },
+              "version": "3.2.2"
+            }
+          ],
+          "production_ready": false,
+          "requirements": {
+            "is-odd": "^0.1.2"
+          },
+          "resolution_only": true,
+          "schema_version": 1
+        },
+        "runtime_image_id": "sha256:540c4ebe3e8648d08de93885ab9d2ed4b8b3527db7e2f05741908be7e4c875f0",
+        "schema_version": 1,
+        "scope": "reviewed offline wheel/hash or npm lock installation; npm CommonJS NODE_PATH only",
+        "source_license_review_required": true
+      }
+    ],
+    "manual_component_catalog_supplied": false,
+    "protocol_inspection_cache_hits": 39,
+    "reviewed_offline_bundles": [],
+    "selected": [
+      {
+        "commit": "33f19c7a26a1a71698238278b7d2e3e22f6bb782",
+        "declared_license": "MIT",
+        "description": "PyPI python-serpente@2.0 (release-tag hint): Roman numeral encoder and decoder",
+        "entrypoint": "serpente.py",
+        "language": "Python",
+        "repository": "https://github.com/jcarbaugh/python-serpente.git"
+      },
+      {
+        "commit": "a94a9be2783fdd77fa37195e4fabb22fc51e573e",
+        "declared_license": "MIT",
+        "description": "npm is-even@1.0.0 (independently reviewed release-tag source; artifact equivalence unverified): Return true if the given number is even.",
+        "entrypoint": "index.js",
+        "language": "JavaScript",
+        "repository": "https://github.com/i-voted-for-trump/is-even.git"
+      }
+    ]
+  }
+}

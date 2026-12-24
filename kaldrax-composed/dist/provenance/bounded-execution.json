@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "capability_id": "bounded-execution",
+  "capability": "tenacity",
+  "original_repo_url": "https://github.com/jd/tenacity",
+  "commit_sha": "72a0d432ffbd14ef7f5d8d41798a3c296db53cfd",
+  "head_verified": true,
+  "head_matches_authorized": true,
+  "license": "Apache-2.0",
+  "license_file": "LICENSE",
+  "source_archive_format": "tar (git archive HEAD, .git excluded)",
+  "sha256": "224F5C3B17F466306B34A1FCCF6E010CF884B1ED8B90CA6CD857CFBC60987F88",
+  "cache_location": "kaldrax-composed/third_party/bounded-execution (working tree on disk)",
+  "file_identities": [
+    "pyproject.toml",
+    "LICENSE",
+    "README.rst",
+    "tenacity/__init__.py"
+  ],
+  "dependency_closure": {
+    "direct_runtime": [],
+    "direct_optional": [],
+    "test": [
+      "pytest",
+      "tornado>=6.0"
+    ],
+    "doc": [
+      "reno",
+      "sphinx"
+    ],
+    "dev": [
+      "poethepoet",
+      "pytest",
+      "tornado>=6.0",
+      "ruff==0.16.9",
+      "mypy==2.3.1",
+      "sphinx",
+      "reno",
+      "trio"
+    ],
+    "dependency_closure_count": 3
+  },
+  "adapter_module": "adapters.bounded_execution_adapter",
+  "adapter_class": "BoundedExecutionAdapter",
+  "build_evidence": "kaldrax-composed build reproducible (digest 9592f0faa74ce22046c0007c723893df8cde6063efeccc37df5f64da937ff28d); chain complete=True; sqlite_offline=True; not-executed on host (no pip install run)",
+  "test_results": "t10 component tests: 13 passed (fail-closed SHA-256 + interface contract + behavior); acceptance runner: passed E2E",
+  "generated_at": "2026-12-20T14:24:16.311121+00:00"
+}

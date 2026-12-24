@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "platform": "windows",
+  "generated_at": "2026-12-20T14:24:17.829186+00:00",
+  "package_name": "kaldrax-composed",
+  "contents": [
+    "provenance/<capability>.json (x7)",
+    "composition-manifest.json",
+    "security-report.md",
+    "security-scan.json",
+    "performance-report.md",
+    "KALDRAX_BUILD_STATUS.md",
+    "evidence.json (copy of build/evidence.json)"
+  ],
+  "source_trees": [
+    "kaldrax-composed/adapters (composition glue, not packaged as upstream source)",
+    "kaldrax-composed/third_party/<capability> (acquired upstream, read-only cache)"
+  ],
+  "notes": "Upstream source trees are retained as read-only cache; they are not re-built or re-installed during packaging."
+}

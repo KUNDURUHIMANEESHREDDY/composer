@@ -1,0 +1,271 @@
+{
+  "run_id": "a3aa5c1d-2955-4383-a0fe-c2d2d814d475",
+  "capabilities": [
+    {
+      "name": "persistent-memory",
+      "kind": "capability",
+      "status": "blocked",
+      "elapsed_seconds": 4e-06,
+      "actual_output": {},
+      "failure": "stub not implemented",
+      "recovery": "implement SQLite-backed project-scoped memory store",
+      "evidence": [
+        "stub placeholder - later wave"
+      ]
+    },
+    {
+      "name": "bounded-execution",
+      "kind": "capability",
+      "status": "blocked",
+      "elapsed_seconds": 2e-06,
+      "actual_output": {},
+      "failure": "stub not implemented",
+      "recovery": "implement bounded retry loop with separate evaluator",
+      "evidence": [
+        "stub placeholder - later wave"
+      ]
+    },
+    {
+      "name": "agent-coordination",
+      "kind": "capability",
+      "status": "blocked",
+      "elapsed_seconds": 2e-06,
+      "actual_output": {},
+      "failure": "stub not implemented",
+      "recovery": "implement planner/builder/reviewer/evaluator coordination",
+      "evidence": [
+        "stub placeholder - later wave"
+      ]
+    },
+    {
+      "name": "repository-intelligence",
+      "kind": "capability",
+      "status": "blocked",
+      "elapsed_seconds": 3e-06,
+      "actual_output": {},
+      "failure": "stub not implemented",
+      "recovery": "implement read-only dependency graph and impact analysis",
+      "evidence": [
+        "stub placeholder - later wave"
+      ]
+    },
+    {
+      "name": "provider-adapters",
+      "kind": "capability",
+      "status": "blocked",
+      "elapsed_seconds": 1e-06,
+      "actual_output": {},
+      "failure": "stub not implemented",
+      "recovery": "implement provider adapter with timeouts and offline mode",
+      "evidence": [
+        "stub placeholder - later wave"
+      ]
+    },
+    {
+      "name": "local-cli",
+      "kind": "capability",
+      "status": "blocked",
+      "elapsed_seconds": 1e-06,
+      "actual_output": {},
+      "failure": "stub not implemented",
+      "recovery": "implement local CLI surface for offline runs and evidence",
+      "evidence": [
+        "stub placeholder - later wave"
+      ]
+    },
+    {
+      "name": "isolated-workspace",
+      "kind": "capability",
+      "status": "blocked",
+      "elapsed_seconds": 1e-06,
+      "actual_output": {},
+      "failure": "stub not implemented",
+      "recovery": "implement isolated workspace, verification, rollback",
+      "evidence": [
+        "stub placeholder - later wave"
+      ]
+    }
+  ],
+  "scenarios": [
+    {
+      "name": "fresh-project",
+      "kind": "scenario",
+      "status": "blocked",
+      "elapsed_seconds": 2e-06,
+      "actual_output": {},
+      "failure": "stub not implemented",
+      "recovery": "implement scenario with real execution and recorded evidence",
+      "evidence": [
+        "stub placeholder - later wave"
+      ]
+    },
+    {
+      "name": "inspect-repository",
+      "kind": "scenario",
+      "status": "blocked",
+      "elapsed_seconds": 2e-06,
+      "actual_output": {},
+      "failure": "stub not implemented",
+      "recovery": "implement scenario with real execution and recorded evidence",
+      "evidence": [
+        "stub placeholder - later wave"
+      ]
+    },
+    {
+      "name": "create-task",
+      "kind": "scenario",
+      "status": "blocked",
+      "elapsed_seconds": 1e-06,
+      "actual_output": {},
+      "failure": "stub not implemented",
+      "recovery": "implement scenario with real execution and recorded evidence",
+      "evidence": [
+        "stub placeholder - later wave"
+      ]
+    },
+    {
+      "name": "generate-plan",
+      "kind": "scenario",
+      "status": "blocked",
+      "elapsed_seconds": 1e-06,
+      "actual_output": {},
+      "failure": "stub not implemented",
+      "recovery": "implement scenario with real execution and recorded evidence",
+      "evidence": [
+        "stub placeholder - later wave"
+      ]
+    },
+    {
+      "name": "assign-multi-agent",
+      "kind": "scenario",
+      "status": "blocked",
+      "elapsed_seconds": 1e-06,
+      "actual_output": {},
+      "failure": "stub not implemented",
+      "recovery": "implement scenario with real execution and recorded evidence",
+      "evidence": [
+        "stub placeholder - later wave"
+      ]
+    },
+    {
+      "name": "execute-bounded-tasks",
+      "kind": "scenario",
+      "status": "blocked",
+      "elapsed_seconds": 1e-06,
+      "actual_output": {},
+      "failure": "stub not implemented",
+      "recovery": "implement scenario with real execution and recorded evidence",
+      "evidence": [
+        "stub placeholder - later wave"
+      ]
+    },
+    {
+      "name": "evaluate-independently",
+      "kind": "scenario",
+      "status": "blocked",
+      "elapsed_seconds": 1e-06,
+      "actual_output": {},
+      "failure": "stub not implemented",
+      "recovery": "implement scenario with real execution and recorded evidence",
+      "evidence": [
+        "stub placeholder - later wave"
+      ]
+    },
+    {
+      "name": "correct-deliberate-failure",
+      "kind": "scenario",
+      "status": "blocked",
+      "elapsed_seconds": 1e-06,
+      "actual_output": {},
+      "failure": "stub not implemented",
+      "recovery": "implement scenario with real execution and recorded evidence",
+      "evidence": [
+        "stub placeholder - later wave"
+      ]
+    },
+    {
+      "name": "store-retrieve-memory",
+      "kind": "scenario",
+      "status": "blocked",
+      "elapsed_seconds": 1e-06,
+      "actual_output": {},
+      "failure": "stub not implemented",
+      "recovery": "implement scenario with real execution and recorded evidence",
+      "evidence": [
+        "stub placeholder - later wave"
+      ]
+    },
+    {
+      "name": "restart-persistence",
+      "kind": "scenario",
+      "status": "blocked",
+      "elapsed_seconds": 1e-06,
+      "actual_output": {},
+      "failure": "stub not implemented",
+      "recovery": "implement scenario with real execution and recorded evidence",
+      "evidence": [
+        "stub placeholder - later wave"
+      ]
+    },
+    {
+      "name": "inspect-diffs",
+      "kind": "scenario",
+      "status": "blocked",
+      "elapsed_seconds": 1e-06,
+      "actual_output": {},
+      "failure": "stub not implemented",
+      "recovery": "implement scenario with real execution and recorded evidence",
+      "evidence": [
+        "stub placeholder - later wave"
+      ]
+    },
+    {
+      "name": "reject-unauthorized-mods",
+      "kind": "scenario",
+      "status": "blocked",
+      "elapsed_seconds": 1e-06,
+      "actual_output": {},
+      "failure": "stub not implemented",
+      "recovery": "implement scenario with real execution and recorded evidence",
+      "evidence": [
+        "stub placeholder - later wave"
+      ]
+    },
+    {
+      "name": "rollback-candidate",
+      "kind": "scenario",
+      "status": "blocked",
+      "elapsed_seconds": 1e-06,
+      "actual_output": {},
+      "failure": "stub not implemented",
+      "recovery": "implement scenario with real execution and recorded evidence",
+      "evidence": [
+        "stub placeholder - later wave"
+      ]
+    },
+    {
+      "name": "run-via-cli",
+      "kind": "scenario",
+      "status": "blocked",
+      "elapsed_seconds": 1e-06,
+      "actual_output": {},
+      "failure": "stub not implemented",
+      "recovery": "implement scenario with real execution and recorded evidence",
+      "evidence": [
+        "stub placeholder - later wave"
+      ]
+    },
+    {
+      "name": "offline-mode",
+      "kind": "scenario",
+      "status": "blocked",
+      "elapsed_seconds": 1e-06,
+      "actual_output": {},
+      "failure": "stub not implemented",
+      "recovery": "implement scenario with real execution and recorded evidence",
+      "evidence": [
+        "stub placeholder - later wave"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,1572 @@
+{
+  "status": "discovered",
+  "proof": {
+    "result": {
+      "behavior_verified": false,
+      "discovery_diagnostics": [
+        {
+          "approved_candidates": 0,
+          "attempted_queries": [
+            {
+              "description_search": true,
+              "query": "roman numeral encoder decoder"
+            }
+          ],
+          "capability_gap": {
+            "bounded_search_complete": false,
+            "component_preflight_verified": false,
+            "decision": "resolve_discovery_uncertainty",
+            "dependency_blocked": false,
+            "eligible_remaining": 0,
+            "execution_uncertain": false,
+            "generation_authorized": false,
+            "global_absence_proven": false,
+            "search_uncertain": true,
+            "source_review_blocked": true
+          },
+          "contract_search_context": "Convert a valid Roman numeral to an integer",
+          "distinct_repositories": 1,
+          "eligible_candidates": 1,
+          "github_rejections": {
+            "license_not_allowed_or_missing": 3,
+            "non_python_path": 14,
+            "nonregular_blob": 4,
+            "nonruntime_path": 2,
+            "protocol_not_eligible_or_unavailable": 1
+          },
+          "graph_protocol_rejections": 0,
+          "inferred_purpose": "Convert a valid Roman numeral to an integer",
+          "metadata_budget_exhausted": false,
+          "metadata_budget_ms": 20000,
+          "metadata_elapsed_ms": 11257,
+          "npm_rejections": {},
+          "npm_release_tag_review_hints": [],
+          "protocol_inspection_cache_hits": 1,
+          "pypi_rejections": {},
+          "queries_attempted": 1,
+          "ranking_evidence": [
+            {
+              "behavior_verified": false,
+              "callable_observations": [
+                {
+                  "behavior_verified": false,
+                  "callable_name_match_score": 0,
+                  "declared_name": null,
+                  "observed_input": "text",
+                  "observed_output": "integer",
+                  "symbol": "decode",
+                  "type_evidence": "declared_compatible"
+                },
+                {
+                  "behavior_verified": false,
+                  "callable_name_match_score": 0,
+                  "declared_name": null,
+                  "observed_input": "integer",
+                  "observed_output": "text",
+                  "symbol": "encode",
+                  "type_evidence": "contradictory_type"
+                }
+              ],
+              "commit": "33f19c7a26a1a71698238278b7d2e3e22f6bb782",
+              "contract_static_findings": [],
+              "declared_type_shortlist": true,
+              "entrypoint": "serpente.py",
+              "metadata_match_score": 70,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/jcarbaugh/python-serpente.git",
+              "semantic_compatibility": [
+                {
+                  "callable": "encode",
+                  "input_evidence": "declared_or_unknown_semantic_input",
+                  "nullable_projection": false,
+                  "projection": null,
+                  "requires_review": true,
+                  "return_lines": [
+                    30
+                  ],
+                  "status": "input_conflict"
+                },
+                {
+                  "callable": "decode",
+                  "input_evidence": "declared_or_unknown_semantic_input",
+                  "nullable_projection": false,
+                  "projection": null,
+                  "requires_review": true,
+                  "return_lines": [
+                    45
+                  ],
+                  "status": "unknown"
+                }
+              ]
+            }
+          ],
+          "ranking_method": "ast_unary_type_tiers_then_name_or_metadata_evidence",
+          "registry_recovered_candidates": 0,
+          "registry_recovery_attempts": 0,
+          "registry_route_budget_exhaustions": 0,
+          "reviewed_description": "Convert a valid Roman numeral to an integer",
+          "search_failures": 0,
+          "search_incomplete": false,
+          "semantic_rejections": 0,
+          "slot": 0,
+          "source_index_attempts": 0,
+          "source_index_candidates": 0,
+          "source_index_exhausted": false,
+          "staged_acquisition": null,
+          "structured_acquisition": false
+        },
+        {
+          "approved_candidates": 0,
+          "attempted_queries": [
+            {
+              "description_search": false,
+              "query": "checkEven",
+              "staged_acquisition": true
+            },
+            {
+              "description_search": false,
+              "query": "number even"
+            }
+          ],
+          "capability_gap": {
+            "bounded_search_complete": false,
+            "component_preflight_verified": false,
+            "decision": "resolve_discovery_uncertainty",
+            "dependency_blocked": false,
+            "eligible_remaining": 0,
+            "execution_uncertain": false,
+            "generation_authorized": false,
+            "global_absence_proven": false,
+            "search_uncertain": true,
+            "source_review_blocked": true
+          },
+          "contract_search_context": "Check whether an integer is even",
+          "distinct_repositories": 3,
+          "eligible_candidates": 3,
+          "github_rejections": {
+            "entrypoint_metadata_budget": 2,
+            "js_probe_budget": 1,
+            "license_not_allowed_or_missing": 2,
+            "staged_protocol_unavailable_or_ineligible": 1,
+            "staged_repository_policy": 3
+          },
+          "graph_protocol_rejections": 0,
+          "inferred_purpose": "Check whether an integer is even",
+          "metadata_budget_exhausted": true,
+          "metadata_budget_ms": 20000,
+          "metadata_elapsed_ms": 20064,
+          "npm_rejections": {},
+          "npm_release_tag_review_hints": [],
+          "protocol_inspection_cache_hits": 5,
+          "pypi_rejections": {},
+          "queries_attempted": 2,
+          "ranking_evidence": [
+            {
+              "behavior_verified": false,
+              "callable_observations": [],
+              "commit": "d6d288db367af14636f5615d311e0d7d8c48676c",
+              "contract_static_findings": [],
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 30,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/romanzipp/is-odd-or-even.git",
+              "semantic_compatibility": []
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": [],
+              "commit": "9e7d9ad8a1781c8b9bc928283f598eb7f0557ccf",
+              "contract_static_findings": [],
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 27,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/amilabs/eth-bulk-monitor-client-nodejs.git",
+              "semantic_compatibility": []
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": [],
+              "commit": "b0144e940ace8add8f335a8adfbed9284eb419f3",
+              "contract_static_findings": [],
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 0,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/primus/eventemitter3.git",
+              "semantic_compatibility": []
+            }
+          ],
+          "ranking_method": "ast_unary_type_tiers_then_name_or_metadata_evidence",
+          "registry_recovered_candidates": 0,
+          "registry_recovery_attempts": 0,
+          "registry_route_budget_exhaustions": 1,
+          "reviewed_description": "Check whether an integer is even",
+          "search_failures": 2,
+          "search_incomplete": true,
+          "semantic_rejections": 0,
+          "slot": 1,
+          "source_index_attempts": 1,
+          "source_index_candidates": 0,
+          "source_index_exhausted": false,
+          "staged_acquisition": {
+            "candidates": 2,
+            "closure_observations": [
+              {
+                "archive_equivalence_verified": false,
+                "blockers": [
+                  "manifest_external_or_unresolved_dependencies",
+                  "source_risk:MonitorApp.js:possible_external_effect",
+                  "source_risk:MonitorClient.js:possible_external_effect",
+                  "unresolved_dependency:MonitorApp.js:fs",
+                  "unresolved_dependency:MonitorApp.js:os",
+                  "unresolved_dependency:MonitorClient.js:axios",
+                  "unresolved_dependency:MonitorClient.js:bignumber.js",
+                  "unresolved_dependency:MonitorClient.js:events",
+                  "unresolved_dependency:MonitorClient.js:form-data",
+                  "unresolved_dependency:MonitorClient.js:got"
+                ],
+                "commit": "9e7d9ad8a1781c8b9bc928283f598eb7f0557ccf",
+                "entrypoint": "index.js",
+                "files": [
+                  {
+                    "path": "package.json",
+                    "retrieved_utf8_sha256": "6b4cd29fc9e97e310b0dc8d26a326566f2058a309bdc68c1df423e232bbb4b4b"
+                  },
+                  {
+                    "path": "index.js",
+                    "retrieved_utf8_sha256": "bcf15f60526c35b98590b916dacc7647e3fa7eea4d08b8e80cc8deee525a8d62",
+                    "tree_blob": "217e19bf88bce48e16ec0bc258e164fcb669402f"
+                  },
+                  {
+                    "path": "MonitorClient.js",
+                    "retrieved_utf8_sha256": "ef878f864d765be9323a7e47123439f1957bc5b96c51279bb0309d6b4a6070ca",
+                    "tree_blob": "e0087bd0d0713488c6626243e364a0b5e75d5d1e"
+                  },
+                  {
+                    "path": "MonitorApp.js",
+                    "retrieved_utf8_sha256": "ed0c378f6150a64973f09deaac9e059a5bab3fd4e7b4f27ac9ee879e706f0bcc",
+                    "tree_blob": "867c3579fcaf3b4b1748184bc75dfee09c151035"
+                  }
+                ],
+                "full_dependency_closure_verified": false,
+                "qualified": false,
+                "repository": "https://github.com/amilabs/eth-bulk-monitor-client-nodejs.git",
+                "status": "blocked"
+              }
+            ],
+            "collection_elapsed_ms": 5489,
+            "collection_failures": 1,
+            "collection_peak_workers": 3,
+            "collection_routes": [
+              {
+                "elapsed_ms": 4550,
+                "expired": true,
+                "origin": "source",
+                "partial": true,
+                "query": "checkEven",
+                "rows": 0,
+                "success": false
+              },
+              {
+                "elapsed_ms": 760,
+                "expired": false,
+                "origin": "registry",
+                "partial": false,
+                "query": "number even",
+                "rows": 5,
+                "success": true
+              },
+              {
+                "elapsed_ms": 1036,
+                "expired": false,
+                "origin": "repository",
+                "partial": false,
+                "query": "number even",
+                "rows": 10,
+                "success": true
+              },
+              {
+                "elapsed_ms": 938,
+                "expired": false,
+                "origin": "repository",
+                "partial": false,
+                "query": "check even",
+                "rows": 10,
+                "success": true
+              }
+            ],
+            "distinct_repositories": 24,
+            "exact_callable_candidates": 0,
+            "incomplete": true,
+            "inspected_repositories": 9,
+            "inspection_failures": 1,
+            "inspection_waves": 3,
+            "peak_workers": 3,
+            "references": 24,
+            "registry_queries": 1,
+            "registry_references": 4,
+            "release_pinned_candidates": 0,
+            "repository_queries": 2,
+            "source_queries": 1,
+            "source_references": 0,
+            "uninspected_repositories": 15
+          },
+          "structured_acquisition": true
+        }
+      ],
+      "discovery_only": true,
+      "execution_authorized": false,
+      "metadata_cache": {
+        "bytes": 132398,
+        "hits": 11,
+        "misses": 44,
+        "not_found_hits": 0,
+        "stored": 35
+      },
+      "partial": true,
+      "scope": "bounded public metadata and pinned source marker inspection; no source execution",
+      "slots": [
+        {
+          "candidates": [
+            {
+              "commit": "33f19c7a26a1a71698238278b7d2e3e22f6bb782",
+              "declared_license": "MIT",
+              "description": "PyPI python-serpente@2.0 (release-tag hint): Roman numeral encoder and decoder",
+              "entrypoint": "serpente.py",
+              "language": "Python",
+              "repository": "https://github.com/jcarbaugh/python-serpente.git"
+            }
+          ],
+          "description": "Convert a valid Roman numeral to an integer",
+          "protocol_preflight": [
+            {
+              "adapter_assessment": {
+                "evidence_scope": "discovery_metadata_only",
+                "exact_source_license_approval": false,
+                "execution_authorized": false,
+                "existing_supported_route": "process_bridge",
+                "integration_verified": false,
+                "plan": {
+                  "assessments": [
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "in_process_not_allowed",
+                        "native_import_route_not_implemented"
+                      ],
+                      "kind": "native_import"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned"
+                      ],
+                      "kind": "process_bridge"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "ffi_route_not_implemented"
+                      ],
+                      "kind": "ffi"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "wasm_runtime_not_implemented"
+                      ],
+                      "kind": "webassembly"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "external_api_disallowed_offline",
+                        "api_generator_only_no_general_verified_runner"
+                      ],
+                      "kind": "api"
+                    }
+                  ],
+                  "selected": null
+                }
+              },
+              "behavior_verified": false,
+              "commit": "33f19c7a26a1a71698238278b7d2e3e22f6bb782",
+              "entrypoint": "serpente.py",
+              "hint": {
+                "direct_json_process_hint": false,
+                "json_marker": false,
+                "library_export_marker": true,
+                "local_mime_data": [],
+                "multi_argument_declarations": [],
+                "projection_apis": [],
+                "static_behavior": {
+                  "calls": [
+                    "ValueError",
+                    "len"
+                  ],
+                  "flags": [],
+                  "functions": [
+                    {
+                      "assignments": 5,
+                      "branch_count": 0,
+                      "calls": [
+                        "len"
+                      ],
+                      "documentation": "\"\"\"\n    Convert a string representation of a roman numeral to an integer.\n    r: a string representation of a roman numeral\n    \"\"\"",
+                      "name": "decode",
+                      "parameter_text": "(r: str)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 45,
+                          "shape": "identifier"
+                        }
+                      ],
+                      "return_shapes": [
+                        "identifier"
+                      ]
+                    },
+                    {
+                      "assignments": 3,
+                      "branch_count": 1,
+                      "calls": [
+                        "ValueError"
+                      ],
+                      "documentation": "\"\"\"\n    Convert an integer to a string represetation of a roman numeral.\n    n: a positive, non-zero integer\n    \"\"\"",
+                      "name": "encode",
+                      "parameter_text": "(n: int)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 30,
+                          "shape": "identifier"
+                        }
+                      ],
+                      "return_shapes": [
+                        "identifier"
+                      ]
+                    }
+                  ],
+                  "identifiers": [
+                    "__all__",
+                    "decode",
+                    "decoded",
+                    "encode",
+                    "encoded",
+                    "index",
+                    "int",
+                    "len",
+                    "n",
+                    "r",
+                    "roman_numerals",
+                    "str",
+                    "symbol",
+                    "symlen",
+                    "value",
+                    "valueerror"
+                  ],
+                  "imports": [],
+                  "parsed": true,
+                  "relative_json": [],
+                  "truncated": false,
+                  "unresolved_imports": false
+                },
+                "stdin_marker": false,
+                "stdout_marker": false,
+                "unary_apis": [
+                  {
+                    "declared_name": null,
+                    "documentation": "\"\"\"    Convert an integer to a string represetation of a roman numeral.    n: a positive, non-zero integer    \"\"\"",
+                    "implementation_terms": [
+                      "an",
+                      "be",
+                      "convert",
+                      "encoded",
+                      "for",
+                      "if",
+                      "in",
+                      "integer",
+                      "must",
+                      "non",
+                      "numeral",
+                      "of",
+                      "positive",
+                      "raise",
+                      "represetation",
+                      "return",
+                      "roman",
+                      "roman_numerals",
+                      "string",
+                      "symbol",
+                      "to",
+                      "value",
+                      "valueerror",
+                      "while",
+                      "zero"
+                    ],
+                    "input": "integer",
+                    "output": "text",
+                    "path": "serpente.py",
+                    "symbol": "encode"
+                  },
+                  {
+                    "declared_name": null,
+                    "documentation": "\"\"\"    Convert a string representation of a roman numeral to an integer.    r: a string representation of a roman numeral    \"\"\"",
+                    "implementation_terms": [
+                      "an",
+                      "convert",
+                      "decoded",
+                      "for",
+                      "in",
+                      "index",
+                      "integer",
+                      "len",
+                      "numeral",
+                      "of",
+                      "representation",
+                      "return",
+                      "roman",
+                      "roman_numerals",
+                      "string",
+                      "symbol",
+                      "symlen",
+                      "to",
+                      "value",
+                      "while"
+                    ],
+                    "input": "text",
+                    "output": "integer",
+                    "path": "serpente.py",
+                    "symbol": "decode"
+                  }
+                ]
+              },
+              "repository": "https://github.com/jcarbaugh/python-serpente.git"
+            }
+          ],
+          "slot": 0
+        },
+        {
+          "candidates": [
+            {
+              "commit": "d6d288db367af14636f5615d311e0d7d8c48676c",
+              "declared_license": "MIT",
+              "description": "Determines if a given number is odd or even.",
+              "entrypoint": "index.js",
+              "language": "JavaScript",
+              "repository": "https://github.com/romanzipp/is-odd-or-even.git"
+            },
+            {
+              "commit": "9e7d9ad8a1781c8b9bc928283f598eb7f0557ccf",
+              "declared_license": "Apache-2.0",
+              "description": "NodeJS client for Bulk API Monitor. Fast tracking an unlimited number of ERC20 tokens and Ethereum addresses, even millions.",
+              "entrypoint": "index.js",
+              "language": "JavaScript",
+              "repository": "https://github.com/amilabs/eth-bulk-monitor-client-nodejs.git"
+            },
+            {
+              "commit": "b0144e940ace8add8f335a8adfbed9284eb419f3",
+              "declared_license": "MIT",
+              "description": "EventEmitter3 - Because there's also a number 2. And we're faster.",
+              "entrypoint": "index.js",
+              "language": "JavaScript",
+              "repository": "https://github.com/primus/eventemitter3.git"
+            }
+          ],
+          "description": "Check whether an integer is even",
+          "protocol_preflight": [
+            {
+              "adapter_assessment": {
+                "evidence_scope": "discovery_metadata_only",
+                "exact_source_license_approval": false,
+                "execution_authorized": false,
+                "existing_supported_route": "process_bridge",
+                "integration_verified": false,
+                "plan": {
+                  "assessments": [
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "in_process_not_allowed",
+                        "native_import_route_not_implemented"
+                      ],
+                      "kind": "native_import"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned"
+                      ],
+                      "kind": "process_bridge"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "ffi_route_not_implemented"
+                      ],
+                      "kind": "ffi"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "wasm_runtime_not_implemented"
+                      ],
+                      "kind": "webassembly"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "external_api_disallowed_offline",
+                        "api_generator_only_no_general_verified_runner"
+                      ],
+                      "kind": "api"
+                    }
+                  ],
+                  "selected": null
+                }
+              },
+              "behavior_verified": false,
+              "commit": "d6d288db367af14636f5615d311e0d7d8c48676c",
+              "entrypoint": "index.js",
+              "hint": {
+                "direct_json_process_hint": false,
+                "json_marker": false,
+                "library_export_marker": true,
+                "local_mime_data": [],
+                "multi_argument_declarations": [
+                  {
+                    "line": 7,
+                    "parameters": [
+                      "i",
+                      "firstCheckIfNumberIsOddAndThenContinueToEvenCheck"
+                    ],
+                    "required_parameters": 1,
+                    "symbol": "isOddOrEven"
+                  }
+                ],
+                "projection_apis": [],
+                "static_behavior": {
+                  "calls": [
+                    "isEven",
+                    "isOdd",
+                    "require"
+                  ],
+                  "flags": [],
+                  "functions": [
+                    {
+                      "assignments": 0,
+                      "branch_count": 1,
+                      "calls": [
+                        "isEven",
+                        "isOdd"
+                      ],
+                      "documentation": "",
+                      "name": "isOddOrEven",
+                      "parameter_text": "(i, firstCheckIfNumberIsOddAndThenContinueToEvenCheck = true)",
+                      "return_count": 2,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 13,
+                          "shape": "expression"
+                        },
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 10,
+                          "shape": "expression"
+                        }
+                      ],
+                      "return_shapes": [
+                        "expression"
+                      ]
+                    }
+                  ],
+                  "identifiers": [
+                    "exports",
+                    "firstcheckifnumberisoddandthencontinuetoevencheck",
+                    "i",
+                    "iseven",
+                    "isodd",
+                    "isoddoreven",
+                    "module",
+                    "require"
+                  ],
+                  "imports": [
+                    "is-even",
+                    "is-odd"
+                  ],
+                  "parsed": true,
+                  "relative_json": [],
+                  "truncated": false,
+                  "unresolved_imports": false
+                },
+                "stdin_marker": false,
+                "stdout_marker": false,
+                "unary_apis": []
+              },
+              "repository": "https://github.com/romanzipp/is-odd-or-even.git"
+            },
+            {
+              "adapter_assessment": {
+                "evidence_scope": "discovery_metadata_only",
+                "exact_source_license_approval": false,
+                "execution_authorized": false,
+                "existing_supported_route": "process_bridge",
+                "integration_verified": false,
+                "plan": {
+                  "assessments": [
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "in_process_not_allowed",
+                        "native_import_route_not_implemented"
+                      ],
+                      "kind": "native_import"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned"
+                      ],
+                      "kind": "process_bridge"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "ffi_route_not_implemented"
+                      ],
+                      "kind": "ffi"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "wasm_runtime_not_implemented"
+                      ],
+                      "kind": "webassembly"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "external_api_disallowed_offline",
+                        "api_generator_only_no_general_verified_runner"
+                      ],
+                      "kind": "api"
+                    }
+                  ],
+                  "selected": null
+                }
+              },
+              "behavior_verified": false,
+              "commit": "9e7d9ad8a1781c8b9bc928283f598eb7f0557ccf",
+              "entrypoint": "index.js",
+              "hint": {
+                "direct_json_process_hint": false,
+                "json_marker": false,
+                "library_export_marker": true,
+                "local_mime_data": [],
+                "multi_argument_declarations": [],
+                "projection_apis": [],
+                "static_behavior": {
+                  "calls": [
+                    "require"
+                  ],
+                  "flags": [
+                    "local_module_reference"
+                  ],
+                  "functions": [],
+                  "identifiers": [
+                    "exports",
+                    "module",
+                    "monitorapp",
+                    "monitorclient",
+                    "require"
+                  ],
+                  "imports": [
+                    "./MonitorApp",
+                    "./MonitorClient"
+                  ],
+                  "parsed": true,
+                  "relative_json": [],
+                  "truncated": false,
+                  "unresolved_imports": false
+                },
+                "stdin_marker": false,
+                "stdout_marker": false,
+                "unary_apis": []
+              },
+              "repository": "https://github.com/amilabs/eth-bulk-monitor-client-nodejs.git"
+            },
+            {
+              "adapter_assessment": {
+                "evidence_scope": "discovery_metadata_only",
+                "exact_source_license_approval": false,
+                "execution_authorized": false,
+                "existing_supported_route": "process_bridge",
+                "integration_verified": false,
+                "plan": {
+                  "assessments": [
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "in_process_not_allowed",
+                        "native_import_route_not_implemented"
+                      ],
+                      "kind": "native_import"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned"
+                      ],
+                      "kind": "process_bridge"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "ffi_route_not_implemented"
+                      ],
+                      "kind": "ffi"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "wasm_runtime_not_implemented"
+                      ],
+                      "kind": "webassembly"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "external_api_disallowed_offline",
+                        "api_generator_only_no_general_verified_runner"
+                      ],
+                      "kind": "api"
+                    }
+                  ],
+                  "selected": null
+                }
+              },
+              "behavior_verified": false,
+              "commit": "b0144e940ace8add8f335a8adfbed9284eb419f3",
+              "entrypoint": "index.js",
+              "hint": {
+                "direct_json_process_hint": false,
+                "json_marker": false,
+                "library_export_marker": true,
+                "local_mime_data": [],
+                "multi_argument_declarations": [
+                  {
+                    "line": 41,
+                    "parameters": [
+                      "fn",
+                      "context",
+                      "once"
+                    ],
+                    "required_parameters": 3,
+                    "symbol": "EE"
+                  },
+                  {
+                    "line": 58,
+                    "parameters": [
+                      "emitter",
+                      "event",
+                      "fn",
+                      "context",
+                      "once"
+                    ],
+                    "required_parameters": 5,
+                    "symbol": "addListener"
+                  },
+                  {
+                    "line": 80,
+                    "parameters": [
+                      "emitter",
+                      "evt"
+                    ],
+                    "required_parameters": 2,
+                    "symbol": "clearEvent"
+                  },
+                  {
+                    "line": 166,
+                    "parameters": [
+                      "event",
+                      "a1",
+                      "a2",
+                      "a3",
+                      "a4",
+                      "a5"
+                    ],
+                    "required_parameters": 6,
+                    "symbol": "emit"
+                  },
+                  {
+                    "line": 227,
+                    "parameters": [
+                      "event",
+                      "fn",
+                      "context"
+                    ],
+                    "required_parameters": 3,
+                    "symbol": "on"
+                  },
+                  {
+                    "line": 240,
+                    "parameters": [
+                      "event",
+                      "fn",
+                      "context"
+                    ],
+                    "required_parameters": 3,
+                    "symbol": "once"
+                  },
+                  {
+                    "line": 254,
+                    "parameters": [
+                      "event",
+                      "fn",
+                      "context",
+                      "once"
+                    ],
+                    "required_parameters": 4,
+                    "symbol": "removeListener"
+                  }
+                ],
+                "projection_apis": [],
+                "static_behavior": {
+                  "calls": [
+                    "Object.create",
+                    "Object.getOwnPropertySymbols",
+                    "addListener",
+                    "clearEvent",
+                    "emitter._events[evt].push",
+                    "events.push",
+                    "has.call",
+                    "listeners.fn.apply",
+                    "listeners.fn.call",
+                    "listeners[i].fn.apply",
+                    "listeners[i].fn.call",
+                    "name.slice",
+                    "names.concat",
+                    "names.push",
+                    "this.removeListener"
+                  ],
+                  "flags": [],
+                  "functions": [
+                    {
+                      "assignments": 4,
+                      "branch_count": 3,
+                      "calls": [
+                        "clearEvent"
+                      ],
+                      "documentation": "",
+                      "name": "removeAllListeners",
+                      "parameter_text": "(event)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 312,
+                          "shape": "unknown"
+                        }
+                      ],
+                      "return_shapes": [
+                        "unknown"
+                      ]
+                    },
+                    {
+                      "assignments": 6,
+                      "branch_count": 8,
+                      "calls": [
+                        "clearEvent",
+                        "events.push"
+                      ],
+                      "documentation": "",
+                      "name": "removeListener",
+                      "parameter_text": "(event, fn, context, once)",
+                      "return_count": 3,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 291,
+                          "shape": "unknown"
+                        },
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 260,
+                          "shape": "unknown"
+                        },
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 257,
+                          "shape": "unknown"
+                        }
+                      ],
+                      "return_shapes": [
+                        "unknown"
+                      ]
+                    },
+                    {
+                      "assignments": 0,
+                      "branch_count": 0,
+                      "calls": [
+                        "addListener"
+                      ],
+                      "documentation": "",
+                      "name": "once",
+                      "parameter_text": "(event, fn, context)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 241,
+                          "shape": "call_result"
+                        }
+                      ],
+                      "return_shapes": [
+                        "call_result"
+                      ]
+                    },
+                    {
+                      "assignments": 0,
+                      "branch_count": 0,
+                      "calls": [
+                        "addListener"
+                      ],
+                      "documentation": "",
+                      "name": "on",
+                      "parameter_text": "(event, fn, context)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 228,
+                          "shape": "call_result"
+                        }
+                      ],
+                      "return_shapes": [
+                        "call_result"
+                      ]
+                    },
+                    {
+                      "assignments": 14,
+                      "branch_count": 8,
+                      "calls": [
+                        "listeners.fn.apply",
+                        "listeners.fn.call",
+                        "listeners[i].fn.apply",
+                        "listeners[i].fn.call",
+                        "this.removeListener"
+                      ],
+                      "documentation": "",
+                      "name": "emit",
+                      "parameter_text": "(event, a1, a2, a3, a4, a5)",
+                      "return_count": 8,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 215,
+                          "shape": "boolean"
+                        },
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 185,
+                          "shape": "unknown"
+                        },
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 184,
+                          "shape": "unknown"
+                        },
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 183,
+                          "shape": "unknown"
+                        },
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 182,
+                          "shape": "unknown"
+                        },
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 181,
+                          "shape": "unknown"
+                        },
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 180,
+                          "shape": "unknown"
+                        },
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 169,
+                          "shape": "boolean"
+                        }
+                      ],
+                      "return_shapes": [
+                        "boolean",
+                        "unknown"
+                      ]
+                    },
+                    {
+                      "assignments": 2,
+                      "branch_count": 3,
+                      "calls": [],
+                      "documentation": "",
+                      "name": "listenerCount",
+                      "parameter_text": "(event)",
+                      "return_count": 3,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 156,
+                          "shape": "projection"
+                        },
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 155,
+                          "shape": "number"
+                        },
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 154,
+                          "shape": "number"
+                        }
+                      ],
+                      "return_shapes": [
+                        "number",
+                        "projection"
+                      ]
+                    },
+                    {
+                      "assignments": 6,
+                      "branch_count": 3,
+                      "calls": [],
+                      "documentation": "",
+                      "name": "listeners",
+                      "parameter_text": "(event)",
+                      "return_count": 3,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 140,
+                          "shape": "identifier"
+                        },
+                        {
+                          "complete_literal": true,
+                          "element_labels": [
+                            ""
+                          ],
+                          "elements": [
+                            "projection"
+                          ],
+                          "fields": [],
+                          "line": 134,
+                          "shape": "sequence"
+                        },
+                        {
+                          "complete_literal": true,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 133,
+                          "shape": "sequence"
+                        }
+                      ],
+                      "return_shapes": [
+                        "identifier",
+                        "sequence"
+                      ]
+                    },
+                    {
+                      "assignments": 4,
+                      "branch_count": 4,
+                      "calls": [
+                        "Object.getOwnPropertySymbols",
+                        "has.call",
+                        "name.slice",
+                        "names.concat",
+                        "names.push"
+                      ],
+                      "documentation": "",
+                      "name": "eventNames",
+                      "parameter_text": "()",
+                      "return_count": 3,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 119,
+                          "shape": "identifier"
+                        },
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 116,
+                          "shape": "call_result"
+                        },
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 109,
+                          "shape": "identifier"
+                        }
+                      ],
+                      "return_shapes": [
+                        "call_result",
+                        "identifier"
+                      ]
+                    },
+                    {
+                      "assignments": 2,
+                      "branch_count": 0,
+                      "calls": [],
+                      "documentation": "",
+                      "name": "EventEmitter",
+                      "parameter_text": "()",
+                      "return_count": 0,
+                      "return_paths": [],
+                      "return_shapes": []
+                    },
+                    {
+                      "assignments": 1,
+                      "branch_count": 1,
+                      "calls": [],
+                      "documentation": "",
+                      "name": "clearEvent",
+                      "parameter_text": "(emitter, evt)",
+                      "return_count": 0,
+                      "return_paths": [],
+                      "return_shapes": []
+                    },
+                    {
+                      "assignments": 4,
+                      "branch_count": 4,
+                      "calls": [
+                        "emitter._events[evt].push"
+                      ],
+                      "documentation": "",
+                      "name": "addListener",
+                      "parameter_text": "(emitter, event, fn, context, once)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 70,
+                          "shape": "identifier"
+                        }
+                      ],
+                      "return_shapes": [
+                        "identifier"
+                      ]
+                    },
+                    {
+                      "assignments": 3,
+                      "branch_count": 0,
+                      "calls": [],
+                      "documentation": "",
+                      "name": "EE",
+                      "parameter_text": "(fn, context, once)",
+                      "return_count": 0,
+                      "return_paths": [],
+                      "return_shapes": []
+                    },
+                    {
+                      "assignments": 0,
+                      "branch_count": 0,
+                      "calls": [],
+                      "documentation": "",
+                      "name": "Events",
+                      "parameter_text": "()",
+                      "return_count": 0,
+                      "return_paths": [],
+                      "return_shapes": []
+                    }
+                  ],
+                  "identifiers": [
+                    "__proto__",
+                    "_events",
+                    "_eventscount",
+                    "a1",
+                    "a2",
+                    "a3",
+                    "a4",
+                    "a5",
+                    "addlistener",
+                    "apply",
+                    "args",
+                    "arguments",
+                    "array",
+                    "call",
+                    "clearevent",
+                    "concat",
+                    "context",
+                    "create",
+                    "ee",
+                    "emit",
+                    "emitter",
+                    "event",
+                    "eventemitter",
+                    "eventnames",
+                    "events",
+                    "evt",
+                    "exports",
+                    "fn",
+                    "getownpropertysymbols",
+                    "handlers",
+                    "has",
+                    "hasownproperty",
+                    "i",
+                    "j",
+                    "l",
+                    "len",
+                    "length",
+                    "listener",
+                    "listenercount",
+                    "listeners",
+                    "module",
+                    "name",
+                    "names",
+                    "object",
+                    "off",
+                    "on",
+                    "once",
+                    "prefix",
+                    "prefixed",
+                    "prototype",
+                    "push",
+                    "removealllisteners",
+                    "removelistener",
+                    "slice",
+                    "typeerror"
+                  ],
+                  "imports": [],
+                  "parsed": true,
+                  "relative_json": [],
+                  "truncated": false,
+                  "unresolved_imports": false
+                },
+                "stdin_marker": false,
+                "stdout_marker": false,
+                "unary_apis": []
+              },
+              "repository": "https://github.com/primus/eventemitter3.git"
+            }
+          ],
+          "slot": 1
+        }
+      ],
+      "source_license_review_required": true
+    }
+  },
+  "stage_timing": {
+    "scope": "completed native spans; inclusive, nested durations are not additive",
+    "events": [
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 5,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 0,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 1,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 25,
+        "ok": true
+      },
+      {
+        "stage": "discovery",
+        "elapsed_ms": 31323,
+        "ok": true
+      }
+    ]
+  },
+  "authorization_scope": "discovery-only",
+  "independent_release_certified": false,
+  "elapsed_seconds": 31.359,
+  "fixture_sha256": "1a7dbec8f699e5b1fcedb9550b834e6dbaa6d83006ac9fbfb2fc8b65eb8973f2",
+  "component_contract_sha256": "8be5ba862ceb4f1b27c14205723f234cdab1f9ec46e45f1285172d6515530b7e"
+}

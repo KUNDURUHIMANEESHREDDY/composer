@@ -1,0 +1,526 @@
+{
+  "run_id": "a161866d-27da-4c41-abf8-e9c8474d105d",
+  "capabilities": [
+    {
+      "name": "persistent-memory",
+      "kind": "capability",
+      "status": "passed",
+      "elapsed_seconds": 0.021548,
+      "actual_output": {
+        "opened": true,
+        "write_row_count": 1,
+        "read_key": "proj:alpha:kv",
+        "read_value": "payload-1",
+        "persisted_after_restart": true,
+        "last_row_count": 1
+      },
+      "failure": "",
+      "recovery": "",
+      "evidence": [
+        "C:\\Users\\himan\\Downloads\\composer-main\\composer-main\\kaldrax-composed\\third_party\\persistent-memory\\provenance.json",
+        "C:\\Users\\himan\\Downloads\\composer-main\\composer-main\\kaldrax-composed\\third_party\\persistent-memory\\hash-verification.json",
+        "adapter executed with DI-injected upstream handle"
+      ]
+    },
+    {
+      "name": "bounded-execution",
+      "kind": "capability",
+      "status": "passed",
+      "elapsed_seconds": 0.002573,
+      "actual_output": {
+        "corrected_output": "corrected",
+        "corrected_attempts": 3,
+        "corrected_completed": true,
+        "slept_seconds": 1.0,
+        "exhausted_ok": false,
+        "exhausted_is_kaldrax_error": "UpstreamError",
+        "last_attempts": 3
+      },
+      "failure": "",
+      "recovery": "",
+      "evidence": [
+        "C:\\Users\\himan\\Downloads\\composer-main\\composer-main\\kaldrax-composed\\third_party\\bounded-execution\\provenance.json",
+        "C:\\Users\\himan\\Downloads\\composer-main\\composer-main\\kaldrax-composed\\third_party\\bounded-execution\\hash-verification.json",
+        "adapter executed with DI-injected upstream Retrying"
+      ]
+    },
+    {
+      "name": "agent-coordination",
+      "kind": "capability",
+      "status": "passed",
+      "elapsed_seconds": 0.003609,
+      "actual_output": {
+        "roles": {
+          "builder": {
+            "ok": true,
+            "final_output": "builder-output",
+            "iterations": 2,
+            "completed": true,
+            "last_iterations": 2
+          },
+          "reviewer": {
+            "ok": true,
+            "final_output": "reviewer-output",
+            "iterations": 2,
+            "completed": true,
+            "last_iterations": 2
+          },
+          "independent-evaluator": {
+            "ok": true,
+            "final_output": "independent-evaluator-output",
+            "iterations": 2,
+            "completed": true,
+            "last_iterations": 2
+          }
+        },
+        "error_propagated_not_swallowed": true
+      },
+      "failure": "",
+      "recovery": "",
+      "evidence": [
+        "C:\\Users\\himan\\Downloads\\composer-main\\composer-main\\kaldrax-composed\\third_party\\agent-coordination\\provenance.json",
+        "C:\\Users\\himan\\Downloads\\composer-main\\composer-main\\kaldrax-composed\\third_party\\agent-coordination\\hash-verification.json",
+        "adapter executed with DI-injected upstream Orchestrator"
+      ]
+    },
+    {
+      "name": "repository-intelligence",
+      "kind": "capability",
+      "status": "passed",
+      "elapsed_seconds": 0.003154,
+      "actual_output": {
+        "root_type": "source_file",
+        "root_start_byte": 0,
+        "root_end_byte": 20,
+        "child_count": 2,
+        "node_count": 3,
+        "last_root_type": "source_file",
+        "last_node_count": 3,
+        "error_propagated_not_swallowed": true
+      },
+      "failure": "",
+      "recovery": "",
+      "evidence": [
+        "C:\\Users\\himan\\Downloads\\composer-main\\composer-main\\kaldrax-composed\\third_party\\repository-intelligence\\provenance.json",
+        "C:\\Users\\himan\\Downloads\\composer-main\\composer-main\\kaldrax-composed\\third_party\\repository-intelligence\\hash-verification.json",
+        "adapter executed with DI-injected upstream parser"
+      ]
+    },
+    {
+      "name": "provider-adapters",
+      "kind": "capability",
+      "status": "passed",
+      "elapsed_seconds": 0.00336,
+      "actual_output": {
+        "model": "llama3.2:latest",
+        "text": "local response",
+        "captured_model": "llama3.2:latest",
+        "api_key_absent": true,
+        "offline_capable": true,
+        "last_model": "llama3.2:latest",
+        "error_propagated_not_swallowed": true
+      },
+      "failure": "",
+      "recovery": "",
+      "evidence": [
+        "C:\\Users\\himan\\Downloads\\composer-main\\composer-main\\kaldrax-composed\\third_party\\provider-adapters\\provenance.json",
+        "C:\\Users\\himan\\Downloads\\composer-main\\composer-main\\kaldrax-composed\\third_party\\provider-adapters\\hash-verification.json",
+        "adapter executed with DI-injected upstream completion (no credentials)"
+      ]
+    },
+    {
+      "name": "local-cli",
+      "kind": "capability",
+      "status": "passed",
+      "elapsed_seconds": 0.002442,
+      "actual_output": {
+        "exit_code": 0,
+        "stdout": "ran with ('build', '--verbose')",
+        "stderr": "warning: demo",
+        "cli_calls": [
+          [
+            [
+              "build",
+              "--verbose"
+            ],
+            {}
+          ]
+        ],
+        "nonzero_exit_reported": 2,
+        "last_exit_code": 0,
+        "typer_installed": true
+      },
+      "failure": "",
+      "recovery": "",
+      "evidence": [
+        "C:\\Users\\himan\\Downloads\\composer-main\\composer-main\\kaldrax-composed\\third_party\\local-cli\\provenance.json",
+        "C:\\Users\\himan\\Downloads\\composer-main\\composer-main\\kaldrax-composed\\third_party\\local-cli\\hash-verification.json",
+        "adapter executed with DI-injected upstream typer app"
+      ]
+    },
+    {
+      "name": "isolated-workspace",
+      "kind": "capability",
+      "status": "blocked",
+      "elapsed_seconds": 0.002937,
+      "actual_output": {
+        "sha256_verified": true,
+        "interface_contract_ok": true,
+        "docker_daemon_available": false,
+        "tauri_available": false
+      },
+      "failure": " Docker daemon unreachable; no container executed on host.",
+      "recovery": "start Docker daemon or run container steps in an environment with Docker available",
+      "evidence": [
+        "C:\\Users\\himan\\Downloads\\composer-main\\composer-main\\kaldrax-composed\\third_party\\isolated-workspace\\provenance.json",
+        "C:\\Users\\himan\\Downloads\\composer-main\\composer-main\\kaldrax-composed\\third_party\\isolated-workspace\\hash-verification.json",
+        "interface_contract_ok=True",
+        "docker_daemon_available=False",
+        "tauri_available=False"
+      ]
+    }
+  ],
+  "scenarios": [
+    {
+      "name": "fresh-project",
+      "kind": "scenario",
+      "status": "passed",
+      "elapsed_seconds": 0.006418,
+      "actual_output": {
+        "project_dir": "C:\\Users\\himan\\AppData\\Local\\Temp\\kaldrax-fresh-swlk3g71",
+        "project_created": true,
+        "marker_written": true,
+        "capabilities_composed": 7,
+        "composed": [
+          {
+            "capability_id": "persistent-memory",
+            "instance": "PersistentMemoryAdapter"
+          },
+          {
+            "capability_id": "bounded-execution",
+            "instance": "BoundedExecutionAdapter"
+          },
+          {
+            "capability_id": "agent-coordination",
+            "instance": "AgentCoordinationAdapter"
+          },
+          {
+            "capability_id": "repository-intelligence",
+            "instance": "RepositoryIntelligenceAdapter"
+          },
+          {
+            "capability_id": "provider-adapters",
+            "instance": "ProviderAdaptersAdapter"
+          },
+          {
+            "capability_id": "local-cli",
+            "instance": "LocalCLIAdapter"
+          },
+          {
+            "capability_id": "isolated-workspace",
+            "instance": "IsolatedWorkspaceAdapter"
+          }
+        ]
+      },
+      "failure": "",
+      "recovery": "verify all 7 adapters resolve through DI",
+      "evidence": [
+        "real temp project dir + DI composition of all adapters"
+      ]
+    },
+    {
+      "name": "inspect-repository",
+      "kind": "scenario",
+      "status": "passed",
+      "elapsed_seconds": 0.000511,
+      "actual_output": {
+        "source_path": "C:\\Users\\himan\\Downloads\\composer-main\\composer-main\\kaldrax-composed\\third_party\\agent-coordination\\agentloop\\__init__.py",
+        "source_bytes_read": 1434,
+        "language_name": "python",
+        "root_type": "source_file",
+        "node_count": 3,
+        "read_only": true,
+        "last_root_type": "source_file"
+      },
+      "failure": "",
+      "recovery": "check parser normalization of real source",
+      "evidence": [
+        "read-only inspection of third_party source via tree-sitter adapter"
+      ]
+    },
+    {
+      "name": "create-task",
+      "kind": "scenario",
+      "status": "passed",
+      "elapsed_seconds": 4e-05,
+      "actual_output": {
+        "goal": "Implement number-to-words application",
+        "success_criteria": "task record created and assigned",
+        "created": true,
+        "final_output": "task-created",
+        "iterations": 1,
+        "last_iterations": 1
+      },
+      "failure": "",
+      "recovery": "check AgentGoal -> orchestrator.run mapping",
+      "evidence": [
+        "task record created through agent-coordination adapter"
+      ]
+    },
+    {
+      "name": "generate-plan",
+      "kind": "scenario",
+      "status": "passed",
+      "elapsed_seconds": 2.8e-05,
+      "actual_output": {
+        "plan_goal": "Generate execution plan for fresh project",
+        "plan_output": "plan: decompose -> build -> verify",
+        "iterations": 4,
+        "stop_reason": "plan_complete",
+        "completed": true,
+        "last_iterations": 4
+      },
+      "failure": "",
+      "recovery": "check orchestrator goal-to-plan normalization",
+      "evidence": [
+        "execution plan generated via agent-coordination adapter"
+      ]
+    },
+    {
+      "name": "assign-multi-agent",
+      "kind": "scenario",
+      "status": "passed",
+      "elapsed_seconds": 7.2e-05,
+      "actual_output": {
+        "roles": [
+          "builder",
+          "reviewer",
+          "independent-evaluator"
+        ],
+        "assignments": {
+          "builder": {
+            "ok": true,
+            "final_output": "builder-assigned",
+            "iterations": 2
+          },
+          "reviewer": {
+            "ok": true,
+            "final_output": "reviewer-assigned",
+            "iterations": 2
+          },
+          "independent-evaluator": {
+            "ok": true,
+            "final_output": "independent-evaluator-assigned",
+            "iterations": 2
+          }
+        },
+        "all_assigned": true
+      },
+      "failure": "",
+      "recovery": "verify each role resolves through the coordination adapter",
+      "evidence": [
+        "work assigned to builder, reviewer, independent-evaluator roles"
+      ]
+    },
+    {
+      "name": "execute-bounded-tasks",
+      "kind": "scenario",
+      "status": "passed",
+      "elapsed_seconds": 3.2e-05,
+      "actual_output": {
+        "task_output": "task-complete",
+        "attempts": 1,
+        "completed": true,
+        "slept_seconds": 0.0,
+        "call_count": 0,
+        "last_attempts": 1
+      },
+      "failure": "",
+      "recovery": "check RetryPolicy stop_after_attempt cap",
+      "evidence": [
+        "bounded task executed through execution adapter"
+      ]
+    },
+    {
+      "name": "evaluate-independently",
+      "kind": "scenario",
+      "status": "passed",
+      "elapsed_seconds": 2.3e-05,
+      "actual_output": {
+        "evaluator_role": "independent-evaluator",
+        "evaluation_output": "independent-evaluation: pass",
+        "completed": true,
+        "iterations": 3,
+        "stop_reason": "evaluation_complete",
+        "last_iterations": 3
+      },
+      "failure": "",
+      "recovery": "check evaluator role normalization",
+      "evidence": [
+        "changes evaluated independently via agent-coordination adapter"
+      ]
+    },
+    {
+      "name": "correct-deliberate-failure",
+      "kind": "scenario",
+      "status": "passed",
+      "elapsed_seconds": 4.8e-05,
+      "actual_output": {
+        "deliberate_failure_recorded": true,
+        "failure_reason": "UpstreamError",
+        "corrected_output": "corrected-after-feedback",
+        "correction_attempts": 3,
+        "correction_completed": true,
+        "feedback_loop_closed": true
+      },
+      "failure": "",
+      "recovery": "verify bounded-execution retries on deliberate failure and converges",
+      "evidence": [
+        "deliberate failure introduced then corrected through bounded-execution feedback loop"
+      ]
+    },
+    {
+      "name": "store-retrieve-memory",
+      "kind": "scenario",
+      "status": "passed",
+      "elapsed_seconds": 5.1e-05,
+      "actual_output": {
+        "written_key": "approved:mem:1",
+        "written_value": "approved-payload",
+        "write_row_count": 1,
+        "read_key": "approved:mem:1",
+        "read_value": "approved-payload",
+        "roundtrip_ok": true,
+        "last_row_count": 1
+      },
+      "failure": "",
+      "recovery": "check execute_sql and query_row normalization",
+      "evidence": [
+        "approved memory stored then retrieved via persistent-memory adapter"
+      ]
+    },
+    {
+      "name": "restart-persistence",
+      "kind": "scenario",
+      "status": "passed",
+      "elapsed_seconds": 4.1e-05,
+      "actual_output": {
+        "written_before_restart": "survives-restart",
+        "readable_after_restart": true,
+        "read_key": "proj:alpha:kv",
+        "read_value": "survives-restart",
+        "state_isolated": true
+      },
+      "failure": "",
+      "recovery": "verify persistent state survives adapter re-instantiation",
+      "evidence": [
+        "memory persisted across restart simulation (readable after restart)"
+      ]
+    },
+    {
+      "name": "inspect-diffs",
+      "kind": "scenario",
+      "status": "passed",
+      "elapsed_seconds": 0.112726,
+      "actual_output": {
+        "manifest_path": "C:\\Users\\himan\\Downloads\\composer-main\\composer-main\\kaldrax-composed\\composition-manifest.yaml",
+        "manifest_readable": true,
+        "capabilities": [
+          "persistent-memory",
+          "bounded-execution",
+          "agent-coordination",
+          "repository-intelligence",
+          "provider-adapters",
+          "local-cli",
+          "isolated-workspace"
+        ],
+        "capability_count": 7
+      },
+      "failure": "",
+      "recovery": "verify composition-manifest.yaml lists all 7 capabilities",
+      "evidence": [
+        "composition manifest read and capability diffs inspected"
+      ]
+    },
+    {
+      "name": "reject-unauthorized-mods",
+      "kind": "scenario",
+      "status": "passed",
+      "elapsed_seconds": 0.000757,
+      "actual_output": {
+        "provenance_sha256": "6E936452286AB1CDF002C2C9A199424B8098AA232B4C6871AEC124B7E45E0A7F",
+        "tampered_hash_matches_provenance": false,
+        "mismatch_detected": true,
+        "fail_closed_enforced": true,
+        "rejects_unauthorized_mods": true
+      },
+      "failure": "",
+      "recovery": "verify hash-verification fail_closed guards source changes",
+      "evidence": [
+        "SHA-256 mismatch detection verified (fail closed, source tree untouched)"
+      ]
+    },
+    {
+      "name": "rollback-candidate",
+      "kind": "scenario",
+      "status": "passed",
+      "elapsed_seconds": 0.000445,
+      "actual_output": {
+        "capability_id": "persistent-memory",
+        "pinned_commit_sha": "4bb1677afb1cbce971dc95cf396ace6c04bfd3b2",
+        "current_hash_matches_provenance": true,
+        "head_matches_authorized": true,
+        "at_pinned_commit": true,
+        "rollback_verified": true,
+        "source_tree_modified": false
+      },
+      "failure": "",
+      "recovery": "restore source at authorized pinned commit and re-verify SHA-256",
+      "evidence": [
+        "rollback candidate verified against provenance (source tree untouched)"
+      ]
+    },
+    {
+      "name": "run-via-cli",
+      "kind": "scenario",
+      "status": "passed",
+      "elapsed_seconds": 0.110366,
+      "actual_output": {
+        "cli_available": true,
+        "typer_installed": true,
+        "exit_code": 0,
+        "stdout": "cli: build ok\n",
+        "stderr": "",
+        "command_args": [
+          "build"
+        ],
+        "last_exit_code": 0
+      },
+      "failure": "",
+      "recovery": "verify typer CLI surface invocable via local-cli adapter",
+      "evidence": [
+        "workflow executed through typer-based CLI surface"
+      ]
+    },
+    {
+      "name": "offline-mode",
+      "kind": "scenario",
+      "status": "passed",
+      "elapsed_seconds": 7e-05,
+      "actual_output": {
+        "offline_capable": true,
+        "credential_free": true,
+        "model": "llama3.2:latest",
+        "text": "offline local response",
+        "api_key_present": false,
+        "network_required": false,
+        "last_model": "llama3.2:latest"
+      },
+      "failure": "",
+      "recovery": "verify local model completion without credentials",
+      "evidence": [
+        "credential-free offline completion executed (no network)"
+      ]
+    }
+  ]
+}

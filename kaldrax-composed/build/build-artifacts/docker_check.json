@@ -1,0 +1,5 @@
+{
+  "available": false,
+  "version": null,
+  "rollback_fallback": "Docker daemon unreachable; container steps skipped"
+}

@@ -15,6 +15,7 @@ pub use application_layout::{
 };
 mod application_reference;
 mod assisted;
+mod architectural_patterns;
 mod atomic_requirements;
 pub use atomic_requirements::{
     AtomicRequirements, RequirementAtom, RequirementKind, decompose_requirements,
@@ -140,6 +141,12 @@ pub use semantic_inference::{
     DescribedField, SemanticMappingDraft, infer_semantic_fields, infer_semantic_projection,
 };
 
+mod semantic_rank_engine;
+pub use semantic_rank_engine::{
+    semantic_rank, rank_symbols, SemanticProfile, DataFlowProfile, EffectSurfaceProfile,
+    UsagePatternProfile, TaxonomyProfile, RankedScore, DimensionalBreakdown, Symbol, SymbolKind,
+};
+
 mod distributed_relational_publication;
 pub use distributed_relational_publication::{
     DistributedRelationalBuild, DistributedRelationalParticipant,
@@ -247,6 +254,12 @@ pub use portable_scheduler::{
 
 mod capability_codec;
 pub use capability_codec::{node_cv01_script, python_cv01_script};
+
+mod capsule_closure;
+pub use capsule_closure::{
+    compute_transitive_closure, restructure_capsule_with_closure,
+    DependencyClosure, IncludedSourceFile, ClosureStrategy,
+};
 
 mod isolated_worker_adapter;
 pub use isolated_worker_adapter::IsolatedWorkerAdapter;

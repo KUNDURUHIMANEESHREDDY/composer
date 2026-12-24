@@ -1,0 +1,1 @@
+Build a JavaScript producer and a Python consumer. Producer: Parse a base-ten integer string. Consumer: Convert a nonnegative integer to English cardinal words. The consumer depends on the producer and uses its result as its input.

@@ -1,0 +1,10 @@
+{
+  "mode": "discover",
+  "authorization_scope": "discovery-only",
+  "independent_release_certified": false,
+  "completed": 1,
+  "totals": {
+    "discovered": 1
+  },
+  "live_applications_verified": 0
+}

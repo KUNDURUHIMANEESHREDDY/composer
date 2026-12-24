@@ -1,0 +1,279 @@
+{
+  "application_bundle_verified": true,
+  "application_kind": "inferred-polyglot-graph",
+  "architecture_decisions": 136,
+  "architecture_decisions_verified": 0,
+  "architecture_sha256": "1e05c80f1ec7b6888747bedb57f50638bc27bf20d53b9477e72b11c193bbd116",
+  "independent_acceptance_sha256": "c0cf76c368e5011d2399eb43cbbbca80de1793bc181a9322dd048bbe1207273d",
+  "model_sha256": "b0db7f73eb86f81e87886b880a64c187263a2d6192f6df0c5cd7498a8a2cc7ef",
+  "published": true,
+  "relational_bundle_verified": false,
+  "requirement_sha256": "cd1243e6772ea3c07cc6f6c91ad878f1e34e6f3c8ed0a749242948a235733c80",
+  "runtime": {
+    "all_graph_node_outputs_independently_verified": true,
+    "component_count": 2,
+    "evidence_path": "application/.composer/polyglot/evidence.json",
+    "graph_cases_passed": 5,
+    "graph_evidence": {
+      "all_graph_node_outputs_independently_verified": true,
+      "component_contracts_verified": true,
+      "components": [
+        {
+          "capability_id": "discovered-process-0",
+          "capsule_id": "library-728ac2827e9ba7987f2086a0c98a231ddd56b94e5034e546353ac7cf4aefd483",
+          "contract_cases_passed": 3,
+          "entrypoint": "composer_library_process.py",
+          "language": "python",
+          "runtime_image_id": "sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7"
+        },
+        {
+          "capability_id": "discovered-process-1",
+          "capsule_id": "library-1e0b0bc4093a8d5b74f69a241c0557465d6d547f04dfc4f49c43e9298430fcd9",
+          "contract_cases_passed": 6,
+          "entrypoint": "composer_library_process.cjs",
+          "language": "java_script",
+          "runtime_image_id": "sha256:6e2ae200e1a7f7343be47cc7aa3572baacd69c2cf1724121c78d0f608af057a0"
+        }
+      ],
+      "dependency_graph": [
+        {
+          "component": 0,
+          "depends_on": [],
+          "fields": []
+        },
+        {
+          "component": 1,
+          "depends_on": [
+            0
+          ],
+          "fields": [
+            {
+              "field": "number",
+              "predecessor": 0,
+              "target": "number"
+            }
+          ]
+        }
+      ],
+      "kind": "verified_polyglot_graph_bundle",
+      "languages": [
+        "python",
+        "java_script"
+      ],
+      "native_dependency_graph": {
+        "component_scope_preserved": true,
+        "edges": [
+          {
+            "from": "component:0",
+            "kind": "pipeline_order",
+            "to": "component:1"
+          }
+        ],
+        "inactive_native_references": [],
+        "isolated_version_variants": [],
+        "nodes": [
+          {
+            "capability_id": "discovered-process-0",
+            "id": "component:0",
+            "kind": "component"
+          },
+          {
+            "capability_id": "discovered-process-1",
+            "id": "component:1",
+            "kind": "component"
+          }
+        ],
+        "package_edges_normalized": true,
+        "schema_version": 1,
+        "unresolved_native_references": []
+      },
+      "pipeline_cases_passed": 5,
+      "polyglot_verified": true,
+      "process_graph": [
+        {
+          "component": 0,
+          "depends_on": [],
+          "fields": []
+        },
+        {
+          "component": 1,
+          "depends_on": [
+            0
+          ],
+          "fields": [
+            {
+              "field": "number",
+              "predecessor": 0,
+              "target": "number"
+            }
+          ]
+        }
+      ],
+      "published_only_after_every_component_and_pipeline_contract_passed": true,
+      "reviewed_dependency_closures": [],
+      "runtime_family_count": 2,
+      "sandbox": {
+        "capabilities": "all_dropped",
+        "cpus": 1,
+        "memory_mb": 512,
+        "network": "none",
+        "no_new_privileges": true,
+        "pids": 64,
+        "read_only_root": true,
+        "runtime_images": "exact_local_sha256_ids",
+        "timeout_seconds_per_case": 60
+      },
+      "schema_version": 1,
+      "status": "verified_cross_language_graph_contracts",
+      "target_regression_tests_executed": false,
+      "target_source": "\\\\?\\C:\\t\\rp1\\composer-nine-rxaajfvl\\target"
+    },
+    "languages": [
+      "python",
+      "java_script"
+    ],
+    "polyglot_verified": true,
+    "runtime_family_count": 2,
+    "scope": "reviewed scalar JSON interfaces and inferred acyclic process graph"
+  },
+  "scope": "bounded application construction; native architecture plan remains advisory",
+  "unverified_architecture_decisions": [
+    "product-contract-boundary",
+    "product-contract-contract",
+    "product-contract-state",
+    "product-contract-failure",
+    "product-contract-security",
+    "product-contract-observability",
+    "product-contract-performance",
+    "product-contract-acceptance",
+    "architecture-boundaries-boundary",
+    "architecture-boundaries-contract",
+    "architecture-boundaries-state",
+    "architecture-boundaries-failure",
+    "architecture-boundaries-security",
+    "architecture-boundaries-observability",
+    "architecture-boundaries-performance",
+    "architecture-boundaries-acceptance",
+    "configuration-boundary",
+    "configuration-contract",
+    "configuration-state",
+    "configuration-failure",
+    "configuration-security",
+    "configuration-observability",
+    "configuration-performance",
+    "configuration-acceptance",
+    "data-model-boundary",
+    "data-model-contract",
+    "data-model-state",
+    "data-model-failure",
+    "data-model-security",
+    "data-model-observability",
+    "data-model-performance",
+    "data-model-acceptance",
+    "api-boundary-boundary",
+    "api-boundary-contract",
+    "api-boundary-state",
+    "api-boundary-failure",
+    "api-boundary-security",
+    "api-boundary-observability",
+    "api-boundary-performance",
+    "api-boundary-acceptance",
+    "state-management-boundary",
+    "state-management-contract",
+    "state-management-state",
+    "state-management-failure",
+    "state-management-security",
+    "state-management-observability",
+    "state-management-performance",
+    "state-management-acceptance",
+    "error-handling-boundary",
+    "error-handling-contract",
+    "error-handling-state",
+    "error-handling-failure",
+    "error-handling-security",
+    "error-handling-observability",
+    "error-handling-performance",
+    "error-handling-acceptance",
+    "security-boundary",
+    "security-contract",
+    "security-state",
+    "security-failure",
+    "security-security",
+    "security-observability",
+    "security-performance",
+    "security-acceptance",
+    "observability-boundary",
+    "observability-contract",
+    "observability-state",
+    "observability-failure",
+    "observability-security",
+    "observability-observability",
+    "observability-performance",
+    "observability-acceptance",
+    "performance-boundary",
+    "performance-contract",
+    "performance-state",
+    "performance-failure",
+    "performance-security",
+    "performance-observability",
+    "performance-performance",
+    "performance-acceptance",
+    "testing-boundary",
+    "testing-contract",
+    "testing-state",
+    "testing-failure",
+    "testing-security",
+    "testing-observability",
+    "testing-performance",
+    "testing-acceptance",
+    "build-system-boundary",
+    "build-system-contract",
+    "build-system-state",
+    "build-system-failure",
+    "build-system-security",
+    "build-system-observability",
+    "build-system-performance",
+    "build-system-acceptance",
+    "release-boundary",
+    "release-contract",
+    "release-state",
+    "release-failure",
+    "release-security",
+    "release-observability",
+    "release-performance",
+    "release-acceptance",
+    "operations-boundary",
+    "operations-contract",
+    "operations-state",
+    "operations-failure",
+    "operations-security",
+    "operations-observability",
+    "operations-performance",
+    "operations-acceptance",
+    "documentation-boundary",
+    "documentation-contract",
+    "documentation-state",
+    "documentation-failure",
+    "documentation-security",
+    "documentation-observability",
+    "documentation-performance",
+    "documentation-acceptance",
+    "inferred-python-roman-to-integer-producer-boundary",
+    "inferred-python-roman-to-integer-producer-contract",
+    "inferred-python-roman-to-integer-producer-state",
+    "inferred-python-roman-to-integer-producer-failure",
+    "inferred-python-roman-to-integer-producer-security",
+    "inferred-python-roman-to-integer-producer-observability",
+    "inferred-python-roman-to-integer-producer-performance",
+    "inferred-python-roman-to-integer-producer-acceptance",
+    "inferred-javascript-even-check-consumer-boundary",
+    "inferred-javascript-even-check-consumer-contract",
+    "inferred-javascript-even-check-consumer-state",
+    "inferred-javascript-even-check-consumer-failure",
+    "inferred-javascript-even-check-consumer-security",
+    "inferred-javascript-even-check-consumer-observability",
+    "inferred-javascript-even-check-consumer-performance",
+    "inferred-javascript-even-check-consumer-acceptance"
+  ],
+  "whole_architecture_verified": false
+}

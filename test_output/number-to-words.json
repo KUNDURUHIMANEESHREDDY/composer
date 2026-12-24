@@ -1,0 +1,3509 @@
+{
+  "status": "discovered",
+  "proof": {
+    "result": {
+      "behavior_verified": false,
+      "discovery_diagnostics": [
+        {
+          "approved_candidates": 0,
+          "attempted_queries": [
+            {
+              "description_search": false,
+              "query": "parse base"
+            }
+          ],
+          "capability_gap": {
+            "bounded_search_complete": false,
+            "component_preflight_verified": false,
+            "decision": "resolve_discovery_uncertainty",
+            "dependency_blocked": false,
+            "eligible_remaining": 0,
+            "execution_uncertain": false,
+            "generation_authorized": false,
+            "global_absence_proven": false,
+            "search_uncertain": true,
+            "source_review_blocked": true
+          },
+          "contract_search_context": "Parse a base-ten integer string",
+          "distinct_repositories": 2,
+          "eligible_candidates": 2,
+          "github_rejections": {
+            "entrypoint_metadata_budget": 2,
+            "js_probe_budget": 2,
+            "license_not_allowed_or_missing": 1,
+            "protocol_not_eligible_or_unavailable": 1
+          },
+          "graph_protocol_rejections": 0,
+          "inferred_purpose": "Parse a base-ten integer string",
+          "metadata_budget_exhausted": true,
+          "metadata_budget_ms": 20000,
+          "metadata_elapsed_ms": 20047,
+          "npm_rejections": {},
+          "npm_release_tag_review_hints": [],
+          "protocol_inspection_cache_hits": 2,
+          "pypi_rejections": {},
+          "queries_attempted": 1,
+          "ranking_evidence": [
+            {
+              "behavior_verified": false,
+              "callable_observations": [],
+              "commit": "9f1db2802ffbc572e6b447f66126697e33b0055e",
+              "contract_static_findings": [],
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 46,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/jbgutierrez/path-parse.git",
+              "semantic_compatibility": []
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": [],
+              "commit": "1e2d3f06986484d58f350fe8f7ce456b3df935cd",
+              "contract_static_findings": [],
+              "declared_type_shortlist": false,
+              "entrypoint": "src/index.js",
+              "metadata_match_score": 43,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/ustbhuangyi/lyric-parser.git",
+              "semantic_compatibility": []
+            }
+          ],
+          "ranking_method": "ast_unary_type_tiers_then_name_or_metadata_evidence",
+          "registry_recovered_candidates": 0,
+          "registry_recovery_attempts": 0,
+          "registry_route_budget_exhaustions": 1,
+          "reviewed_description": "Parse a base-ten integer string",
+          "search_failures": 0,
+          "search_incomplete": true,
+          "semantic_rejections": 0,
+          "slot": 0,
+          "source_index_attempts": 0,
+          "source_index_candidates": 0,
+          "source_index_exhausted": false,
+          "staged_acquisition": null,
+          "structured_acquisition": false
+        },
+        {
+          "approved_candidates": 0,
+          "attempted_queries": [
+            {
+              "description_search": false,
+              "query": "convert_words",
+              "staged_acquisition": true
+            },
+            {
+              "description_search": true,
+              "query": "numbers words english"
+            }
+          ],
+          "capability_gap": {
+            "bounded_search_complete": false,
+            "component_preflight_verified": false,
+            "decision": "resolve_discovery_uncertainty",
+            "dependency_blocked": false,
+            "eligible_remaining": 0,
+            "execution_uncertain": false,
+            "generation_authorized": false,
+            "global_absence_proven": false,
+            "search_uncertain": true,
+            "source_review_blocked": true
+          },
+          "contract_search_context": "Convert a nonnegative integer to English cardinal words",
+          "distinct_repositories": 3,
+          "eligible_candidates": 7,
+          "github_rejections": {
+            "entrypoint_metadata_budget": 1,
+            "license_not_allowed_or_missing": 2,
+            "non_python_path": 86,
+            "nonregular_blob": 23,
+            "nonruntime_path": 5,
+            "probe_budget": 3,
+            "protocol_not_eligible_or_unavailable": 4,
+            "registry_metadata_unavailable": 2,
+            "release_entrypoint_unresolved": 3,
+            "source_size": 6,
+            "staged_protocol_unavailable_or_ineligible": 1,
+            "unsafe_entry_path": 6
+          },
+          "graph_protocol_rejections": 0,
+          "inferred_purpose": "Convert a nonnegative integer to English cardinal words",
+          "metadata_budget_exhausted": true,
+          "metadata_budget_ms": 20000,
+          "metadata_elapsed_ms": 20069,
+          "npm_rejections": {},
+          "npm_release_tag_review_hints": [],
+          "protocol_inspection_cache_hits": 11,
+          "pypi_rejections": {},
+          "queries_attempted": 2,
+          "ranking_evidence": [
+            {
+              "behavior_verified": false,
+              "callable_observations": [
+                {
+                  "behavior_verified": false,
+                  "callable_name_match_score": 44,
+                  "declared_name": null,
+                  "observed_input": "unknown",
+                  "observed_output": "text",
+                  "symbol": "words",
+                  "type_evidence": "unknown_type"
+                },
+                {
+                  "behavior_verified": false,
+                  "callable_name_match_score": 0,
+                  "declared_name": null,
+                  "observed_input": "unknown",
+                  "observed_output": "text",
+                  "symbol": "ordinal",
+                  "type_evidence": "unknown_type"
+                }
+              ],
+              "commit": "4114de87d9bd8265984a419edaed1acb0a59e209",
+              "contract_static_findings": [],
+              "declared_type_shortlist": false,
+              "entrypoint": "src/spelledout/api.py",
+              "metadata_match_score": 86,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/RealAoss/spelledout.git",
+              "semantic_compatibility": [
+                {
+                  "callable": "words",
+                  "input_evidence": "declared_or_unknown_semantic_input",
+                  "nullable_projection": false,
+                  "projection": null,
+                  "requires_review": true,
+                  "return_lines": [
+                    28
+                  ],
+                  "status": "unknown"
+                },
+                {
+                  "callable": "ordinal",
+                  "input_evidence": "declared_or_unknown_semantic_input",
+                  "nullable_projection": false,
+                  "projection": null,
+                  "requires_review": true,
+                  "return_lines": [
+                    42
+                  ],
+                  "status": "unknown"
+                }
+              ]
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": [
+                {
+                  "behavior_verified": false,
+                  "callable_name_match_score": 44,
+                  "declared_name": null,
+                  "observed_input": "unknown",
+                  "observed_output": "unknown",
+                  "symbol": "fraction_to_words",
+                  "type_evidence": "unknown_type"
+                },
+                {
+                  "behavior_verified": false,
+                  "callable_name_match_score": 0,
+                  "declared_name": null,
+                  "observed_input": "unknown",
+                  "observed_output": "unknown",
+                  "symbol": "input_sanitizer",
+                  "type_evidence": "unknown_type"
+                },
+                {
+                  "behavior_verified": false,
+                  "callable_name_match_score": 0,
+                  "declared_name": null,
+                  "observed_input": "unknown",
+                  "observed_output": "unknown",
+                  "symbol": "generate_segments",
+                  "type_evidence": "unknown_type"
+                },
+                {
+                  "behavior_verified": false,
+                  "callable_name_match_score": 0,
+                  "declared_name": null,
+                  "observed_input": "unknown",
+                  "observed_output": "unknown",
+                  "symbol": "float_int_extraction",
+                  "type_evidence": "unknown_type"
+                },
+                {
+                  "behavior_verified": false,
+                  "callable_name_match_score": 0,
+                  "declared_name": null,
+                  "observed_input": "unknown",
+                  "observed_output": "unknown",
+                  "symbol": "whole_part_word_gen",
+                  "type_evidence": "unknown_type"
+                }
+              ],
+              "commit": "1be5c9650008fa9ccc7f54a27621dd51265f0a62",
+              "contract_static_findings": [],
+              "declared_type_shortlist": false,
+              "entrypoint": "number_to_bengali/utils.py",
+              "metadata_match_score": 43,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/banglakit/number-to-bengali-word.git",
+              "semantic_compatibility": [
+                {
+                  "callable": "input_sanitizer",
+                  "input_evidence": "declared_or_unknown_semantic_input",
+                  "nullable_projection": false,
+                  "projection": null,
+                  "requires_review": true,
+                  "return_lines": [
+                    19,
+                    17,
+                    16
+                  ],
+                  "status": "unknown"
+                },
+                {
+                  "callable": "generate_segments",
+                  "input_evidence": "declared_or_unknown_semantic_input",
+                  "nullable_projection": false,
+                  "projection": null,
+                  "requires_review": true,
+                  "return_lines": [
+                    37
+                  ],
+                  "status": "unknown"
+                },
+                {
+                  "callable": "float_int_extraction",
+                  "input_evidence": "declared_or_unknown_semantic_input",
+                  "nullable_projection": false,
+                  "projection": null,
+                  "requires_review": true,
+                  "return_lines": [
+                    49,
+                    47
+                  ],
+                  "status": "output_conflict"
+                },
+                {
+                  "callable": "whole_part_word_gen",
+                  "input_evidence": "declared_or_unknown_semantic_input",
+                  "nullable_projection": false,
+                  "projection": null,
+                  "requires_review": true,
+                  "return_lines": [
+                    62
+                  ],
+                  "status": "unknown"
+                },
+                {
+                  "callable": "fraction_to_words",
+                  "input_evidence": "declared_or_unknown_semantic_input",
+                  "nullable_projection": false,
+                  "projection": null,
+                  "requires_review": true,
+                  "return_lines": [
+                    72
+                  ],
+                  "status": "unknown"
+                }
+              ]
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": [
+                {
+                  "behavior_verified": false,
+                  "callable_name_match_score": 0,
+                  "declared_name": null,
+                  "observed_input": "unknown",
+                  "observed_output": "unknown",
+                  "symbol": "number_formation",
+                  "type_evidence": "unknown_type"
+                },
+                {
+                  "behavior_verified": false,
+                  "callable_name_match_score": 0,
+                  "declared_name": null,
+                  "observed_input": "unknown",
+                  "observed_output": "unknown",
+                  "symbol": "get_decimal_sum",
+                  "type_evidence": "unknown_type"
+                },
+                {
+                  "behavior_verified": false,
+                  "callable_name_match_score": 0,
+                  "declared_name": null,
+                  "observed_input": "unknown",
+                  "observed_output": "unknown",
+                  "symbol": "word_to_num",
+                  "type_evidence": "unknown_type"
+                }
+              ],
+              "commit": "33aac8a1d71ef1dffd4435fe6e9f998154bcb051",
+              "contract_static_findings": [],
+              "declared_type_shortlist": false,
+              "entrypoint": "word2number/w2n.py",
+              "metadata_match_score": 43,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/akshaynagpal/w2n.git",
+              "semantic_compatibility": [
+                {
+                  "callable": "number_formation",
+                  "input_evidence": "declared_or_unknown_semantic_input",
+                  "nullable_projection": false,
+                  "projection": null,
+                  "requires_review": true,
+                  "return_lines": [
+                    104,
+                    102,
+                    100,
+                    97,
+                    95
+                  ],
+                  "status": "unknown"
+                },
+                {
+                  "callable": "get_decimal_sum",
+                  "input_evidence": "declared_or_unknown_semantic_input",
+                  "nullable_projection": false,
+                  "projection": null,
+                  "requires_review": true,
+                  "return_lines": [
+                    122,
+                    118
+                  ],
+                  "status": "output_conflict"
+                },
+                {
+                  "callable": "word_to_num",
+                  "input_evidence": "declared_or_unknown_semantic_input",
+                  "nullable_projection": false,
+                  "projection": null,
+                  "requires_review": true,
+                  "return_lines": [
+                    217,
+                    140
+                  ],
+                  "status": "unknown"
+                }
+              ]
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": [
+                {
+                  "behavior_verified": false,
+                  "callable_name_match_score": 0,
+                  "declared_name": null,
+                  "observed_input": "unknown",
+                  "observed_output": "unknown",
+                  "symbol": "to_bn_word",
+                  "type_evidence": "unknown_type"
+                }
+              ],
+              "commit": "1be5c9650008fa9ccc7f54a27621dd51265f0a62",
+              "contract_static_findings": [],
+              "declared_type_shortlist": false,
+              "entrypoint": "number_to_bengali/main.py",
+              "metadata_match_score": 43,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/banglakit/number-to-bengali-word.git",
+              "semantic_compatibility": [
+                {
+                  "callable": "to_bn_word",
+                  "input_evidence": "declared_or_unknown_semantic_input",
+                  "nullable_projection": false,
+                  "projection": null,
+                  "requires_review": true,
+                  "return_lines": [
+                    25,
+                    23,
+                    21
+                  ],
+                  "status": "unknown"
+                }
+              ]
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": [],
+              "commit": "4114de87d9bd8265984a419edaed1acb0a59e209",
+              "contract_static_findings": [],
+              "declared_type_shortlist": false,
+              "entrypoint": "src/spelledout/currency.py",
+              "metadata_match_score": 86,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/RealAoss/spelledout.git",
+              "semantic_compatibility": []
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": [],
+              "commit": "4114de87d9bd8265984a419edaed1acb0a59e209",
+              "contract_static_findings": [],
+              "declared_type_shortlist": false,
+              "entrypoint": "src/spelledout/errors.py",
+              "metadata_match_score": 86,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/RealAoss/spelledout.git",
+              "semantic_compatibility": []
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": [],
+              "commit": "33aac8a1d71ef1dffd4435fe6e9f998154bcb051",
+              "contract_static_findings": [],
+              "declared_type_shortlist": false,
+              "entrypoint": "unit_testing.py",
+              "metadata_match_score": 43,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/akshaynagpal/w2n.git",
+              "semantic_compatibility": []
+            }
+          ],
+          "ranking_method": "ast_unary_type_tiers_then_name_or_metadata_evidence",
+          "registry_recovered_candidates": 0,
+          "registry_recovery_attempts": 0,
+          "registry_route_budget_exhaustions": 0,
+          "reviewed_description": "Convert a nonnegative integer to English cardinal words",
+          "search_failures": 2,
+          "search_incomplete": true,
+          "semantic_rejections": 0,
+          "slot": 1,
+          "source_index_attempts": 1,
+          "source_index_candidates": 0,
+          "source_index_exhausted": false,
+          "staged_acquisition": {
+            "candidates": 4,
+            "closure_observations": [
+              {
+                "archive_equivalence_verified": false,
+                "blockers": [
+                  "manifest_missing",
+                  "package_initializer_unverified:number_to_bengali/__init__.py"
+                ],
+                "commit": "1be5c9650008fa9ccc7f54a27621dd51265f0a62",
+                "entrypoint": "number_to_bengali/utils.py",
+                "files": [
+                  {
+                    "path": "number_to_bengali/utils.py",
+                    "retrieved_utf8_sha256": "15a6c002121b95f12dc3a1987653c45740c128a9f235300efe5158bd715d36e0",
+                    "tree_blob": "6b791acdf0edfac59aa647cb6b468844921b6981"
+                  },
+                  {
+                    "path": "number_to_bengali/bengali_words.py",
+                    "retrieved_utf8_sha256": "f7cb2645d47ec637b932644b1b64fd7d095ecab39256ba0a510c39d7726887d7",
+                    "tree_blob": "adfade0cf613d72635cf0732ef90887783f95cd7"
+                  }
+                ],
+                "full_dependency_closure_verified": false,
+                "qualified": false,
+                "repository": "https://github.com/banglakit/number-to-bengali-word.git",
+                "status": "blocked"
+              }
+            ],
+            "collection_elapsed_ms": 5607,
+            "collection_failures": 1,
+            "collection_peak_workers": 3,
+            "collection_routes": [
+              {
+                "elapsed_ms": 4544,
+                "expired": true,
+                "origin": "source",
+                "partial": true,
+                "query": "convert_words",
+                "rows": 0,
+                "success": false
+              },
+              {
+                "elapsed_ms": 919,
+                "expired": false,
+                "origin": "registry",
+                "partial": false,
+                "query": "number words",
+                "rows": 0,
+                "success": true
+              },
+              {
+                "elapsed_ms": 1051,
+                "expired": false,
+                "origin": "repository",
+                "partial": false,
+                "query": "number words",
+                "rows": 10,
+                "success": true
+              },
+              {
+                "elapsed_ms": 1062,
+                "expired": false,
+                "origin": "repository",
+                "partial": false,
+                "query": "convert words",
+                "rows": 10,
+                "success": true
+              }
+            ],
+            "distinct_repositories": 17,
+            "exact_callable_candidates": 0,
+            "incomplete": true,
+            "inspected_repositories": 4,
+            "inspection_failures": 1,
+            "inspection_waves": 2,
+            "peak_workers": 3,
+            "references": 19,
+            "registry_queries": 1,
+            "registry_references": 0,
+            "release_pinned_candidates": 0,
+            "repository_queries": 2,
+            "source_queries": 1,
+            "source_references": 0,
+            "uninspected_repositories": 13
+          },
+          "structured_acquisition": true
+        }
+      ],
+      "discovery_only": true,
+      "execution_authorized": false,
+      "metadata_cache": {
+        "bytes": 150186,
+        "hits": 12,
+        "misses": 50,
+        "not_found_hits": 0,
+        "stored": 40
+      },
+      "partial": true,
+      "scope": "bounded public metadata and pinned source marker inspection; no source execution",
+      "slots": [
+        {
+          "candidates": [
+            {
+              "commit": "9f1db2802ffbc572e6b447f66126697e33b0055e",
+              "declared_license": "MIT",
+              "description": "npm path-parse@1.0.7: Node.js path.parse() ponyfill",
+              "entrypoint": "index.js",
+              "language": "JavaScript",
+              "repository": "https://github.com/jbgutierrez/path-parse.git"
+            },
+            {
+              "commit": "1e2d3f06986484d58f350fe8f7ce456b3df935cd",
+              "declared_license": "MIT",
+              "description": "lyric-parser base on javascript",
+              "entrypoint": "src/index.js",
+              "language": "JavaScript",
+              "repository": "https://github.com/ustbhuangyi/lyric-parser.git"
+            }
+          ],
+          "description": "Parse a base-ten integer string",
+          "protocol_preflight": [
+            {
+              "adapter_assessment": {
+                "evidence_scope": "discovery_metadata_only",
+                "exact_source_license_approval": false,
+                "execution_authorized": false,
+                "existing_supported_route": "process_bridge",
+                "integration_verified": false,
+                "plan": {
+                  "assessments": [
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "in_process_not_allowed",
+                        "native_import_route_not_implemented"
+                      ],
+                      "kind": "native_import"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned"
+                      ],
+                      "kind": "process_bridge"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "ffi_route_not_implemented"
+                      ],
+                      "kind": "ffi"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "wasm_runtime_not_implemented"
+                      ],
+                      "kind": "webassembly"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "external_api_disallowed_offline",
+                        "api_generator_only_no_general_verified_runner"
+                      ],
+                      "kind": "api"
+                    }
+                  ],
+                  "selected": null
+                }
+              },
+              "behavior_verified": false,
+              "commit": "9f1db2802ffbc572e6b447f66126697e33b0055e",
+              "entrypoint": "index.js",
+              "hint": {
+                "direct_json_process_hint": false,
+                "json_marker": false,
+                "library_export_marker": true,
+                "local_mime_data": [],
+                "multi_argument_declarations": [],
+                "projection_apis": [],
+                "static_behavior": {
+                  "calls": [
+                    "allParts[0].slice",
+                    "posixSplitPath",
+                    "splitPathRe.exec",
+                    "splitPathRe.exec(filename).slice",
+                    "splitWindowsRe.exec",
+                    "splitWindowsRe.exec(filename).slice",
+                    "win32SplitPath"
+                  ],
+                  "flags": [
+                    "possible_external_effect",
+                    "possible_trailing_character_removal"
+                  ],
+                  "functions": [
+                    {
+                      "assignments": 1,
+                      "branch_count": 2,
+                      "calls": [
+                        "allParts[0].slice",
+                        "posixSplitPath"
+                      ],
+                      "documentation": "",
+                      "name": "posix.parse",
+                      "parameter_text": "(pathString)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": true,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [
+                            "base",
+                            "dir",
+                            "ext",
+                            "name",
+                            "root"
+                          ],
+                          "line": 59,
+                          "shape": "object"
+                        }
+                      ],
+                      "return_shapes": [
+                        "object"
+                      ]
+                    },
+                    {
+                      "assignments": 0,
+                      "branch_count": 0,
+                      "calls": [
+                        "splitPathRe.exec",
+                        "splitPathRe.exec(filename).slice"
+                      ],
+                      "documentation": "",
+                      "name": "posixSplitPath",
+                      "parameter_text": "(filename)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 44,
+                          "shape": "call_result"
+                        }
+                      ],
+                      "return_shapes": [
+                        "call_result"
+                      ]
+                    },
+                    {
+                      "assignments": 1,
+                      "branch_count": 3,
+                      "calls": [
+                        "allParts[0].slice",
+                        "win32SplitPath"
+                      ],
+                      "documentation": "",
+                      "name": "win32.parse",
+                      "parameter_text": "(pathString)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": true,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [
+                            "base",
+                            "dir",
+                            "ext",
+                            "name",
+                            "root"
+                          ],
+                          "line": 25,
+                          "shape": "object"
+                        }
+                      ],
+                      "return_shapes": [
+                        "object"
+                      ]
+                    },
+                    {
+                      "assignments": 0,
+                      "branch_count": 0,
+                      "calls": [
+                        "splitWindowsRe.exec",
+                        "splitWindowsRe.exec(filename).slice"
+                      ],
+                      "documentation": "",
+                      "name": "win32SplitPath",
+                      "parameter_text": "(filename)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 12,
+                          "shape": "call_result"
+                        }
+                      ],
+                      "return_shapes": [
+                        "call_result"
+                      ]
+                    }
+                  ],
+                  "identifiers": [
+                    "allparts",
+                    "base",
+                    "dir",
+                    "exec",
+                    "exports",
+                    "ext",
+                    "filename",
+                    "iswindows",
+                    "length",
+                    "module",
+                    "name",
+                    "parse",
+                    "pathstring",
+                    "platform",
+                    "posix",
+                    "posixsplitpath",
+                    "process",
+                    "root",
+                    "slice",
+                    "splitpathre",
+                    "splitwindowsre",
+                    "typeerror",
+                    "win32",
+                    "win32splitpath"
+                  ],
+                  "imports": [],
+                  "parsed": true,
+                  "relative_json": [],
+                  "truncated": false,
+                  "unresolved_imports": false
+                },
+                "stdin_marker": false,
+                "stdout_marker": false,
+                "unary_apis": []
+              },
+              "repository": "https://github.com/jbgutierrez/path-parse.git"
+            },
+            {
+              "adapter_assessment": {
+                "evidence_scope": "discovery_metadata_only",
+                "exact_source_license_approval": false,
+                "execution_authorized": false,
+                "existing_supported_route": "process_bridge",
+                "integration_verified": false,
+                "plan": {
+                  "assessments": [
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "in_process_not_allowed",
+                        "native_import_route_not_implemented"
+                      ],
+                      "kind": "native_import"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned"
+                      ],
+                      "kind": "process_bridge"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "ffi_route_not_implemented"
+                      ],
+                      "kind": "ffi"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "wasm_runtime_not_implemented"
+                      ],
+                      "kind": "webassembly"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "external_api_disallowed_offline",
+                        "api_generator_only_no_general_verified_runner"
+                      ],
+                      "kind": "api"
+                    }
+                  ],
+                  "selected": null
+                }
+              },
+              "behavior_verified": false,
+              "commit": "1e2d3f06986484d58f350fe8f7ce456b3df935cd",
+              "entrypoint": "src/index.js",
+              "hint": {
+                "direct_json_process_hint": false,
+                "json_marker": false,
+                "library_export_marker": true,
+                "local_mime_data": [],
+                "multi_argument_declarations": [],
+                "projection_apis": [],
+                "static_behavior": {
+                  "calls": [
+                    "clearTimeout",
+                    "line.replace",
+                    "line.replace(timeExp, '').trim",
+                    "parseInt",
+                    "setTimeout",
+                    "this._callHandler",
+                    "this._findCurNum",
+                    "this._init",
+                    "this._initLines",
+                    "this._initTag",
+                    "this._playRest",
+                    "this.handler",
+                    "this.lines.push",
+                    "this.lines.sort",
+                    "this.lrc.match",
+                    "this.lrc.split",
+                    "this.play",
+                    "this.stop",
+                    "timeExp.exec"
+                  ],
+                  "flags": [
+                    "ordering_transform",
+                    "possible_external_effect"
+                  ],
+                  "functions": [
+                    {
+                      "assignments": 0,
+                      "branch_count": 0,
+                      "calls": [
+                        "this.play"
+                      ],
+                      "documentation": "",
+                      "name": "seek",
+                      "parameter_text": "(offset)",
+                      "return_count": 0,
+                      "return_paths": [],
+                      "return_shapes": []
+                    },
+                    {
+                      "assignments": 1,
+                      "branch_count": 0,
+                      "calls": [
+                        "clearTimeout"
+                      ],
+                      "documentation": "",
+                      "name": "stop",
+                      "parameter_text": "()",
+                      "return_count": 0,
+                      "return_paths": [],
+                      "return_shapes": []
+                    },
+                    {
+                      "assignments": 4,
+                      "branch_count": 1,
+                      "calls": [
+                        "this.play",
+                        "this.stop"
+                      ],
+                      "documentation": "",
+                      "name": "togglePlay",
+                      "parameter_text": "()",
+                      "return_count": 0,
+                      "return_paths": [],
+                      "return_shapes": []
+                    },
+                    {
+                      "assignments": 3,
+                      "branch_count": 3,
+                      "calls": [
+                        "clearTimeout",
+                        "this._callHandler",
+                        "this._findCurNum",
+                        "this._playRest"
+                      ],
+                      "documentation": "",
+                      "name": "play",
+                      "parameter_text": "(startTime = 0, skipLast)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 97,
+                          "shape": "nullish"
+                        }
+                      ],
+                      "return_shapes": [
+                        "nullish"
+                      ]
+                    },
+                    {
+                      "assignments": 3,
+                      "branch_count": 0,
+                      "calls": [
+                        "setTimeout"
+                      ],
+                      "documentation": "",
+                      "name": "_playRest",
+                      "parameter_text": "()",
+                      "return_count": 0,
+                      "return_paths": [],
+                      "return_shapes": []
+                    },
+                    {
+                      "assignments": 0,
+                      "branch_count": 1,
+                      "calls": [
+                        "this._callHandler",
+                        "this._playRest"
+                      ],
+                      "documentation": "",
+                      "name": "<anonymous>",
+                      "parameter_text": "()",
+                      "return_count": 0,
+                      "return_paths": [],
+                      "return_shapes": []
+                    },
+                    {
+                      "assignments": 0,
+                      "branch_count": 1,
+                      "calls": [
+                        "this.handler"
+                      ],
+                      "documentation": "",
+                      "name": "_callHandler",
+                      "parameter_text": "(i)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 75,
+                          "shape": "nullish"
+                        }
+                      ],
+                      "return_shapes": [
+                        "nullish"
+                      ]
+                    },
+                    {
+                      "assignments": 1,
+                      "branch_count": 1,
+                      "calls": [],
+                      "documentation": "",
+                      "name": "_findCurNum",
+                      "parameter_text": "(time)",
+                      "return_count": 2,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 70,
+                          "shape": "expression"
+                        },
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 67,
+                          "shape": "identifier"
+                        }
+                      ],
+                      "return_shapes": [
+                        "expression",
+                        "identifier"
+                      ]
+                    },
+                    {
+                      "assignments": 6,
+                      "branch_count": 2,
+                      "calls": [
+                        "line.replace",
+                        "line.replace(timeExp, '').trim",
+                        "parseInt",
+                        "this.lines.push",
+                        "this.lines.sort",
+                        "this.lrc.split",
+                        "timeExp.exec"
+                      ],
+                      "documentation": "",
+                      "name": "_initLines",
+                      "parameter_text": "()",
+                      "return_count": 0,
+                      "return_paths": [],
+                      "return_shapes": []
+                    },
+                    {
+                      "assignments": 0,
+                      "branch_count": 0,
+                      "calls": [],
+                      "documentation": "",
+                      "name": "<anonymous>",
+                      "parameter_text": "(a, b)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 60,
+                          "shape": "expression"
+                        }
+                      ],
+                      "return_shapes": [
+                        "expression"
+                      ]
+                    },
+                    {
+                      "assignments": 2,
+                      "branch_count": 0,
+                      "calls": [
+                        "this.lrc.match"
+                      ],
+                      "documentation": "",
+                      "name": "_initTag",
+                      "parameter_text": "()",
+                      "return_count": 0,
+                      "return_paths": [],
+                      "return_shapes": []
+                    },
+                    {
+                      "assignments": 0,
+                      "branch_count": 0,
+                      "calls": [
+                        "this._initLines",
+                        "this._initTag"
+                      ],
+                      "documentation": "",
+                      "name": "_init",
+                      "parameter_text": "()",
+                      "return_count": 0,
+                      "return_paths": [],
+                      "return_shapes": []
+                    },
+                    {
+                      "assignments": 6,
+                      "branch_count": 0,
+                      "calls": [
+                        "this._init"
+                      ],
+                      "documentation": "",
+                      "name": "constructor",
+                      "parameter_text": "(lrc, hanlder = noop)",
+                      "return_count": 0,
+                      "return_paths": [],
+                      "return_shapes": []
+                    },
+                    {
+                      "assignments": 0,
+                      "branch_count": 0,
+                      "calls": [],
+                      "documentation": "",
+                      "name": "noop",
+                      "parameter_text": "()",
+                      "return_count": 0,
+                      "return_paths": [],
+                      "return_shapes": []
+                    }
+                  ],
+                  "identifiers": [
+                    "_callhandler",
+                    "_findcurnum",
+                    "_init",
+                    "_initlines",
+                    "_inittag",
+                    "_playrest",
+                    "a",
+                    "album",
+                    "artist",
+                    "b",
+                    "by",
+                    "cleartimeout",
+                    "constructor",
+                    "curline",
+                    "curnum",
+                    "date",
+                    "delay",
+                    "exec",
+                    "handler",
+                    "hanlder",
+                    "i",
+                    "length",
+                    "line",
+                    "linenum",
+                    "lines",
+                    "lrc",
+                    "lyric",
+                    "match",
+                    "matches",
+                    "noop",
+                    "now",
+                    "offset",
+                    "parseint",
+                    "pausestamp",
+                    "play",
+                    "push",
+                    "regexp",
+                    "replace",
+                    "result",
+                    "seek",
+                    "settimeout",
+                    "skiplast",
+                    "sort",
+                    "split",
+                    "startstamp",
+                    "starttime",
+                    "state",
+                    "state_pause",
+                    "state_playing",
+                    "stop",
+                    "tag",
+                    "tagregmap",
+                    "tags",
+                    "time",
+                    "timeexp",
+                    "timer",
+                    "title",
+                    "toggleplay",
+                    "trim",
+                    "txt"
+                  ],
+                  "imports": [],
+                  "parsed": true,
+                  "relative_json": [],
+                  "truncated": false,
+                  "unresolved_imports": false
+                },
+                "stdin_marker": false,
+                "stdout_marker": false,
+                "unary_apis": []
+              },
+              "repository": "https://github.com/ustbhuangyi/lyric-parser.git"
+            }
+          ],
+          "slot": 0
+        },
+        {
+          "candidates": [
+            {
+              "commit": "4114de87d9bd8265984a419edaed1acb0a59e209",
+              "declared_license": "MIT",
+              "description": "Numbers and money amounts to words and back, in English and Arabic, with correct grammar: write amounts in words, read them back, and check that a cheque's figure and words agree. Pure Python, zero dependencies.",
+              "entrypoint": "src/spelledout/api.py",
+              "language": "Python",
+              "repository": "https://github.com/RealAoss/spelledout.git"
+            },
+            {
+              "commit": "1be5c9650008fa9ccc7f54a27621dd51265f0a62",
+              "declared_license": "MIT",
+              "description": "A python package to convert numbers to bengali words. ",
+              "entrypoint": "number_to_bengali/utils.py",
+              "language": "Python",
+              "repository": "https://github.com/banglakit/number-to-bengali-word.git"
+            },
+            {
+              "commit": "33aac8a1d71ef1dffd4435fe6e9f998154bcb051",
+              "declared_license": "MIT",
+              "description": "Convert number words (eg. twenty one) to numeric digits (21)",
+              "entrypoint": "word2number/w2n.py",
+              "language": "Python",
+              "repository": "https://github.com/akshaynagpal/w2n.git"
+            },
+            {
+              "commit": "1be5c9650008fa9ccc7f54a27621dd51265f0a62",
+              "declared_license": "MIT",
+              "description": "A python package to convert numbers to bengali words. ",
+              "entrypoint": "number_to_bengali/main.py",
+              "language": "Python",
+              "repository": "https://github.com/banglakit/number-to-bengali-word.git"
+            },
+            {
+              "commit": "4114de87d9bd8265984a419edaed1acb0a59e209",
+              "declared_license": "MIT",
+              "description": "Numbers and money amounts to words and back, in English and Arabic, with correct grammar: write amounts in words, read them back, and check that a cheque's figure and words agree. Pure Python, zero dependencies.",
+              "entrypoint": "src/spelledout/currency.py",
+              "language": "Python",
+              "repository": "https://github.com/RealAoss/spelledout.git"
+            },
+            {
+              "commit": "4114de87d9bd8265984a419edaed1acb0a59e209",
+              "declared_license": "MIT",
+              "description": "Numbers and money amounts to words and back, in English and Arabic, with correct grammar: write amounts in words, read them back, and check that a cheque's figure and words agree. Pure Python, zero dependencies.",
+              "entrypoint": "src/spelledout/errors.py",
+              "language": "Python",
+              "repository": "https://github.com/RealAoss/spelledout.git"
+            },
+            {
+              "commit": "33aac8a1d71ef1dffd4435fe6e9f998154bcb051",
+              "declared_license": "MIT",
+              "description": "Convert number words (eg. twenty one) to numeric digits (21)",
+              "entrypoint": "unit_testing.py",
+              "language": "Python",
+              "repository": "https://github.com/akshaynagpal/w2n.git"
+            }
+          ],
+          "description": "Convert a nonnegative integer to English cardinal words",
+          "protocol_preflight": [
+            {
+              "adapter_assessment": {
+                "evidence_scope": "discovery_metadata_only",
+                "exact_source_license_approval": false,
+                "execution_authorized": false,
+                "existing_supported_route": "process_bridge",
+                "integration_verified": false,
+                "plan": {
+                  "assessments": [
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "in_process_not_allowed",
+                        "native_import_route_not_implemented"
+                      ],
+                      "kind": "native_import"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned"
+                      ],
+                      "kind": "process_bridge"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "ffi_route_not_implemented"
+                      ],
+                      "kind": "ffi"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "wasm_runtime_not_implemented"
+                      ],
+                      "kind": "webassembly"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "external_api_disallowed_offline",
+                        "api_generator_only_no_general_verified_runner"
+                      ],
+                      "kind": "api"
+                    }
+                  ],
+                  "selected": null
+                }
+              },
+              "behavior_verified": false,
+              "commit": "4114de87d9bd8265984a419edaed1acb0a59e209",
+              "entrypoint": "src/spelledout/api.py",
+              "hint": {
+                "direct_json_process_hint": false,
+                "json_marker": false,
+                "library_export_marker": true,
+                "local_mime_data": [],
+                "multi_argument_declarations": [],
+                "projection_apis": [],
+                "static_behavior": {
+                  "calls": [
+                    "SpelledOutError",
+                    "_lang.available",
+                    "_lang.available().items",
+                    "_lang.get",
+                    "bool",
+                    "dict",
+                    "isinstance",
+                    "language.check_range",
+                    "language.money_to_words",
+                    "language.ordinal",
+                    "language.to_words",
+                    "split_amount",
+                    "to_exact"
+                  ],
+                  "flags": [],
+                  "functions": [
+                    {
+                      "assignments": 0,
+                      "branch_count": 0,
+                      "calls": [
+                        "dict"
+                      ],
+                      "documentation": "\"\"\"``{ISO code: Currency}`` of the supported currencies.\"\"\"",
+                      "name": "currencies",
+                      "parameter_text": "()",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 73,
+                          "shape": "call_result"
+                        }
+                      ],
+                      "return_shapes": [
+                        "call_result"
+                      ]
+                    },
+                    {
+                      "assignments": 0,
+                      "branch_count": 0,
+                      "calls": [
+                        "_lang.available",
+                        "_lang.available().items"
+                      ],
+                      "documentation": "\"\"\"``{code: English name}`` of the available languages.\"\"\"",
+                      "name": "languages",
+                      "parameter_text": "()",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 68,
+                          "shape": "unknown"
+                        }
+                      ],
+                      "return_shapes": [
+                        "unknown"
+                      ]
+                    },
+                    {
+                      "assignments": 2,
+                      "branch_count": 0,
+                      "calls": [
+                        "_lang.get",
+                        "bool",
+                        "language.money_to_words",
+                        "split_amount",
+                        "to_exact"
+                      ],
+                      "documentation": "",
+                      "name": "money",
+                      "parameter_text": "(amount, currency=\"USD\", lang=\"en\", *, rounding=None, only=False, **options)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 63,
+                          "shape": "call_result"
+                        }
+                      ],
+                      "return_shapes": [
+                        "call_result"
+                      ]
+                    },
+                    {
+                      "assignments": 2,
+                      "branch_count": 1,
+                      "calls": [
+                        "SpelledOutError",
+                        "_lang.get",
+                        "isinstance",
+                        "language.check_range",
+                        "language.ordinal",
+                        "to_exact"
+                      ],
+                      "documentation": "\"\"\"Write an ordinal: ``ordinal(21)`` is ``'twenty-first'``.\n\n    ``number`` must be a whole number, zero or above (Arabic: 1 to 99, with\n    ``gender`` and ``case`` options; the result carries the definite article).\n    \"\"\"",
+                      "name": "ordinal",
+                      "parameter_text": "(number, lang=\"en\", **options)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 42,
+                          "shape": "call_result"
+                        }
+                      ],
+                      "return_shapes": [
+                        "call_result"
+                      ]
+                    },
+                    {
+                      "assignments": 1,
+                      "branch_count": 0,
+                      "calls": [
+                        "_lang.get",
+                        "language.to_words",
+                        "to_exact"
+                      ],
+                      "documentation": "",
+                      "name": "words",
+                      "parameter_text": "(number, lang=\"en\", **options)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 28,
+                          "shape": "call_result"
+                        }
+                      ],
+                      "return_shapes": [
+                        "call_result"
+                      ]
+                    }
+                  ],
+                  "identifiers": [
+                    "_lang",
+                    "amount",
+                    "annotations",
+                    "available",
+                    "bool",
+                    "check_range",
+                    "code",
+                    "cur",
+                    "currencies",
+                    "currency",
+                    "dict",
+                    "errors",
+                    "get",
+                    "int",
+                    "isinstance",
+                    "items",
+                    "lang",
+                    "language",
+                    "languages",
+                    "main",
+                    "money",
+                    "money_to_words",
+                    "n",
+                    "name",
+                    "number",
+                    "numfmt",
+                    "only",
+                    "options",
+                    "ordinal",
+                    "rounding",
+                    "spelledouterror",
+                    "split_amount",
+                    "str",
+                    "sub",
+                    "to_exact",
+                    "to_words",
+                    "words"
+                  ],
+                  "imports": [
+                    ".currency",
+                    ".errors",
+                    ".numfmt"
+                  ],
+                  "parsed": true,
+                  "relative_json": [],
+                  "truncated": false,
+                  "unresolved_imports": true
+                },
+                "stdin_marker": false,
+                "stdout_marker": false,
+                "unary_apis": [
+                  {
+                    "declared_name": null,
+                    "documentation": "\"\"\"Write a number out in words.    >>> words(1250)    'one thousand two hundred fifty'    >>> words(\"-3.14\")    'minus three point one four'    >>> words(101, style=\"uk\")    'one hundred and one'    ``number`` may be an ``int``, a ``Decimal",
+                    "implementation_terms": [
+                      "101",
+                      "1250",
+                      "14",
+                      "_lang",
+                      "accusative",
+                      "an",
+                      "and",
+                      "arabic",
+                      "be",
+                      "case",
+                      "counted",
+                      "decimal",
+                      "digits",
+                      "english",
+                      "fifty",
+                      "float",
+                      "four",
+                      "gender",
+                      "genitive",
+                      "get",
+                      "hundred",
+                      "in",
+                      "indian",
+                      "int",
+                      "its",
+                      "lang",
+                      "language",
+                      "may",
+                      "minus",
+                      "nominative",
+                      "number",
+                      "of",
+                      "one",
+                      "options",
+                      "or",
+                      "out",
+                      "point",
+                      "read",
+                      "repr",
+                      "return",
+                      "string",
+                      "style",
+                      "system",
+                      "takes",
+                      "the",
+                      "thing",
+                      "thousand",
+                      "three",
+                      "through",
+                      "to_exact",
+                      "to_words",
+                      "two",
+                      "uk",
+                      "us",
+                      "western",
+                      "words",
+                      "write"
+                    ],
+                    "input": "unknown",
+                    "output": "text",
+                    "path": "src/spelledout/api.py",
+                    "symbol": "words"
+                  },
+                  {
+                    "declared_name": null,
+                    "documentation": "\"\"\"Write an ordinal: ``ordinal(21)`` is ``'twenty-first'``.    ``number`` must be a whole number, zero or above (Arabic: 1 to 99, with    ``gender`` and ``case`` options; the result carries the definite article).    \"\"\"",
+                    "implementation_terms": [
+                      "21",
+                      "99",
+                      "_lang",
+                      "above",
+                      "an",
+                      "and",
+                      "arabic",
+                      "article",
+                      "be",
+                      "carries",
+                      "case",
+                      "check_range",
+                      "definite",
+                      "first",
+                      "gender",
+                      "get",
+                      "got",
+                      "if",
+                      "int",
+                      "is",
+                      "isinstance",
+                      "lang",
+                      "language",
+                      "must",
+                      "needs",
+                      "negative",
+                      "not",
+                      "number",
+                      "options",
+                      "or",
+                      "ordinal",
+                      "raise",
+                      "result",
+                      "return",
+                      "spelledouterror",
+                      "that",
+                      "the",
+                      "to",
+                      "to_exact",
+                      "twenty",
+                      "whole",
+                      "with",
+                      "write",
+                      "zero"
+                    ],
+                    "input": "unknown",
+                    "output": "text",
+                    "path": "src/spelledout/api.py",
+                    "symbol": "ordinal"
+                  }
+                ]
+              },
+              "repository": "https://github.com/RealAoss/spelledout.git"
+            },
+            {
+              "adapter_assessment": {
+                "evidence_scope": "discovery_metadata_only",
+                "exact_source_license_approval": false,
+                "execution_authorized": false,
+                "existing_supported_route": "process_bridge",
+                "integration_verified": false,
+                "plan": {
+                  "assessments": [
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "in_process_not_allowed",
+                        "native_import_route_not_implemented"
+                      ],
+                      "kind": "native_import"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned"
+                      ],
+                      "kind": "process_bridge"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "ffi_route_not_implemented"
+                      ],
+                      "kind": "ffi"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "wasm_runtime_not_implemented"
+                      ],
+                      "kind": "webassembly"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "external_api_disallowed_offline",
+                        "api_generator_only_no_general_verified_runner"
+                      ],
+                      "kind": "api"
+                    }
+                  ],
+                  "selected": null
+                }
+              },
+              "behavior_verified": false,
+              "commit": "1be5c9650008fa9ccc7f54a27621dd51265f0a62",
+              "entrypoint": "number_to_bengali/utils.py",
+              "hint": {
+                "direct_json_process_hint": false,
+                "json_marker": false,
+                "library_export_marker": true,
+                "local_mime_data": [],
+                "multi_argument_declarations": [],
+                "projection_apis": [],
+                "static_behavior": {
+                  "calls": [
+                    "_number.split",
+                    "dict",
+                    "float",
+                    "int",
+                    "isinstance",
+                    "math.floor",
+                    "str",
+                    "tuple"
+                  ],
+                  "flags": [],
+                  "functions": [
+                    {
+                      "assignments": 2,
+                      "branch_count": 0,
+                      "calls": [
+                        "str"
+                      ],
+                      "documentation": "\"\"\"\n    Generating bengali words for the part after the decimal point\n    \"\"\"",
+                      "name": "fraction_to_words",
+                      "parameter_text": "(fraction)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 72,
+                          "shape": "projection"
+                        }
+                      ],
+                      "return_shapes": [
+                        "projection"
+                      ]
+                    },
+                    {
+                      "assignments": 2,
+                      "branch_count": 1,
+                      "calls": [
+                        "str"
+                      ],
+                      "documentation": "\"\"\"\n    Generating the bengali word for the whole part of the number\n    \"\"\"",
+                      "name": "whole_part_word_gen",
+                      "parameter_text": "(segments)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 62,
+                          "shape": "projection"
+                        }
+                      ],
+                      "return_shapes": [
+                        "projection"
+                      ]
+                    },
+                    {
+                      "assignments": 1,
+                      "branch_count": 1,
+                      "calls": [
+                        "_number.split",
+                        "int",
+                        "str",
+                        "tuple"
+                      ],
+                      "documentation": "\"\"\"\n    Extracting the float and int part from the passed number. The first return\n    is the part before the decimal point and the rest is the fraction.\n    \"\"\"",
+                      "name": "float_int_extraction",
+                      "parameter_text": "(number)",
+                      "return_count": 2,
+                      "return_paths": [
+                        {
+                          "complete_literal": true,
+                          "element_labels": [
+                            "number",
+                            ""
+                          ],
+                          "elements": [
+                            "identifier",
+                            "nullish"
+                          ],
+                          "fields": [],
+                          "line": 49,
+                          "shape": "sequence"
+                        },
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 47,
+                          "shape": "call_result"
+                        }
+                      ],
+                      "return_shapes": [
+                        "call_result",
+                        "sequence"
+                      ]
+                    },
+                    {
+                      "assignments": 10,
+                      "branch_count": 0,
+                      "calls": [
+                        "dict",
+                        "math.floor"
+                      ],
+                      "documentation": "\"\"\"\n    Generating the unit segments such as koti, lokkho\n    \"\"\"",
+                      "name": "generate_segments",
+                      "parameter_text": "(number)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 37,
+                          "shape": "identifier"
+                        }
+                      ],
+                      "return_shapes": [
+                        "identifier"
+                      ]
+                    },
+                    {
+                      "assignments": 2,
+                      "branch_count": 3,
+                      "calls": [
+                        "float",
+                        "int",
+                        "isinstance"
+                      ],
+                      "documentation": "",
+                      "name": "input_sanitizer",
+                      "parameter_text": "(number)",
+                      "return_count": 3,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 19,
+                          "shape": "nullish"
+                        },
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 17,
+                          "shape": "identifier"
+                        },
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 16,
+                          "shape": "nullish"
+                        }
+                      ],
+                      "return_shapes": [
+                        "identifier",
+                        "nullish"
+                      ]
+                    }
+                  ],
+                  "identifiers": [
+                    "_number",
+                    "bengali_words",
+                    "dict",
+                    "digit",
+                    "float",
+                    "float_int_extraction",
+                    "floor",
+                    "fraction",
+                    "fraction_to_words",
+                    "generate_segments",
+                    "generated_words",
+                    "input_sanitizer",
+                    "int",
+                    "isinstance",
+                    "math",
+                    "number",
+                    "numeric_words",
+                    "segment",
+                    "segments",
+                    "split",
+                    "str",
+                    "tuple",
+                    "units",
+                    "valueerror",
+                    "whole_part_word_gen",
+                    "x"
+                  ],
+                  "imports": [
+                    ".bengali_words",
+                    "math"
+                  ],
+                  "parsed": true,
+                  "relative_json": [],
+                  "truncated": false,
+                  "unresolved_imports": false
+                },
+                "stdin_marker": false,
+                "stdout_marker": false,
+                "unary_apis": [
+                  {
+                    "declared_name": null,
+                    "documentation": "",
+                    "implementation_terms": [
+                      "else",
+                      "except",
+                      "float",
+                      "if",
+                      "in",
+                      "int",
+                      "isinstance",
+                      "none",
+                      "number",
+                      "or",
+                      "return",
+                      "str",
+                      "try",
+                      "valueerror"
+                    ],
+                    "input": "unknown",
+                    "output": "unknown",
+                    "path": "number_to_bengali/utils.py",
+                    "symbol": "input_sanitizer"
+                  },
+                  {
+                    "declared_name": null,
+                    "documentation": "\"\"\"    Generating the unit segments such as koti, lokkho    \"\"\"",
+                    "implementation_terms": [
+                      "100",
+                      "1000",
+                      "100000",
+                      "10000000",
+                      "as",
+                      "dict",
+                      "ekok",
+                      "floor",
+                      "generating",
+                      "hazar",
+                      "koti",
+                      "lokkho",
+                      "math",
+                      "number",
+                      "return",
+                      "segments",
+                      "sotok",
+                      "such",
+                      "the",
+                      "unit"
+                    ],
+                    "input": "unknown",
+                    "output": "unknown",
+                    "path": "number_to_bengali/utils.py",
+                    "symbol": "generate_segments"
+                  },
+                  {
+                    "declared_name": null,
+                    "documentation": "\"\"\"    Extracting the float and int part from the passed number. The first return    is the part before the decimal point and the rest is the fraction.    \"\"\"",
+                    "implementation_terms": [
+                      "_number",
+                      "and",
+                      "before",
+                      "decimal",
+                      "else",
+                      "extracting",
+                      "first",
+                      "float",
+                      "for",
+                      "fraction",
+                      "from",
+                      "if",
+                      "in",
+                      "int",
+                      "is",
+                      "none",
+                      "number",
+                      "part",
+                      "passed",
+                      "point",
+                      "rest",
+                      "return",
+                      "split",
+                      "str",
+                      "the",
+                      "tuple"
+                    ],
+                    "input": "unknown",
+                    "output": "unknown",
+                    "path": "number_to_bengali/utils.py",
+                    "symbol": "float_int_extraction"
+                  },
+                  {
+                    "declared_name": null,
+                    "documentation": "\"\"\"    Generating the bengali word for the whole part of the number    \"\"\"",
+                    "implementation_terms": [
+                      "bengali",
+                      "for",
+                      "generated_words",
+                      "generating",
+                      "if",
+                      "in",
+                      "number",
+                      "numeric_words",
+                      "of",
+                      "part",
+                      "return",
+                      "segment",
+                      "segments",
+                      "str",
+                      "the",
+                      "units",
+                      "whole",
+                      "word"
+                    ],
+                    "input": "unknown",
+                    "output": "unknown",
+                    "path": "number_to_bengali/utils.py",
+                    "symbol": "whole_part_word_gen"
+                  },
+                  {
+                    "declared_name": null,
+                    "documentation": "\"\"\"    Generating bengali words for the part after the decimal point    \"\"\"",
+                    "implementation_terms": [
+                      "after",
+                      "bengali",
+                      "decimal",
+                      "digit",
+                      "for",
+                      "fraction",
+                      "generated_words",
+                      "generating",
+                      "in",
+                      "numeric_words",
+                      "part",
+                      "point",
+                      "return",
+                      "str",
+                      "the",
+                      "words"
+                    ],
+                    "input": "unknown",
+                    "output": "unknown",
+                    "path": "number_to_bengali/utils.py",
+                    "symbol": "fraction_to_words"
+                  }
+                ]
+              },
+              "repository": "https://github.com/banglakit/number-to-bengali-word.git"
+            },
+            {
+              "adapter_assessment": {
+                "evidence_scope": "discovery_metadata_only",
+                "exact_source_license_approval": false,
+                "execution_authorized": false,
+                "existing_supported_route": "process_bridge",
+                "integration_verified": false,
+                "plan": {
+                  "assessments": [
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "in_process_not_allowed",
+                        "native_import_route_not_implemented"
+                      ],
+                      "kind": "native_import"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned"
+                      ],
+                      "kind": "process_bridge"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "ffi_route_not_implemented"
+                      ],
+                      "kind": "ffi"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "wasm_runtime_not_implemented"
+                      ],
+                      "kind": "webassembly"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "external_api_disallowed_offline",
+                        "api_generator_only_no_general_verified_runner"
+                      ],
+                      "kind": "api"
+                    }
+                  ],
+                  "selected": null
+                }
+              },
+              "behavior_verified": false,
+              "commit": "33aac8a1d71ef1dffd4435fe6e9f998154bcb051",
+              "entrypoint": "word2number/w2n.py",
+              "hint": {
+                "direct_json_process_hint": false,
+                "json_marker": false,
+                "library_export_marker": true,
+                "local_mime_data": [],
+                "multi_argument_declarations": [],
+                "projection_apis": [],
+                "static_behavior": {
+                  "calls": [
+                    "''.join",
+                    "ValueError",
+                    "clean_numbers.append",
+                    "clean_numbers.count",
+                    "clean_numbers.index",
+                    "decimal_number_str.append",
+                    "float",
+                    "get_decimal_sum",
+                    "int",
+                    "len",
+                    "map",
+                    "number_formation",
+                    "number_sentence.isdigit",
+                    "number_sentence.lower",
+                    "number_sentence.replace",
+                    "number_sentence.strip",
+                    "number_sentence.strip().split",
+                    "numbers.append",
+                    "type"
+                  ],
+                  "flags": [],
+                  "functions": [
+                    {
+                      "assignments": 29,
+                      "branch_count": 19,
+                      "calls": [
+                        "ValueError",
+                        "clean_numbers.append",
+                        "clean_numbers.count",
+                        "clean_numbers.index",
+                        "get_decimal_sum",
+                        "int",
+                        "len",
+                        "number_formation",
+                        "number_sentence.isdigit",
+                        "number_sentence.lower",
+                        "number_sentence.replace",
+                        "number_sentence.strip",
+                        "number_sentence.strip().split",
+                        "type"
+                      ],
+                      "documentation": "",
+                      "name": "word_to_num",
+                      "parameter_text": "(number_sentence)",
+                      "return_count": 2,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 217,
+                          "shape": "identifier"
+                        },
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 140,
+                          "shape": "call_result"
+                        }
+                      ],
+                      "return_shapes": [
+                        "call_result",
+                        "identifier"
+                      ]
+                    },
+                    {
+                      "assignments": 2,
+                      "branch_count": 1,
+                      "calls": [
+                        "''.join",
+                        "decimal_number_str.append",
+                        "float",
+                        "map"
+                      ],
+                      "documentation": "",
+                      "name": "get_decimal_sum",
+                      "parameter_text": "(decimal_digit_words)",
+                      "return_count": 2,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 122,
+                          "shape": "call_result"
+                        },
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 118,
+                          "shape": "number"
+                        }
+                      ],
+                      "return_shapes": [
+                        "call_result",
+                        "number"
+                      ]
+                    },
+                    {
+                      "assignments": 1,
+                      "branch_count": 2,
+                      "calls": [
+                        "len",
+                        "numbers.append"
+                      ],
+                      "documentation": "",
+                      "name": "number_formation",
+                      "parameter_text": "(number_words)",
+                      "return_count": 5,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 104,
+                          "shape": "projection"
+                        },
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 102,
+                          "shape": "expression"
+                        },
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 100,
+                          "shape": "expression"
+                        },
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 97,
+                          "shape": "expression"
+                        },
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 95,
+                          "shape": "expression"
+                        }
+                      ],
+                      "return_shapes": [
+                        "expression",
+                        "projection"
+                      ]
+                    }
+                  ],
+                  "identifiers": [
+                    "american_number_system",
+                    "append",
+                    "billion_index",
+                    "billion_multiplier",
+                    "clean_decimal_numbers",
+                    "clean_numbers",
+                    "count",
+                    "dec_word",
+                    "decimal_digit_words",
+                    "decimal_number_str",
+                    "decimal_sum",
+                    "decimal_words",
+                    "final_decimal_string",
+                    "float",
+                    "get_decimal_sum",
+                    "hundreds",
+                    "index",
+                    "int",
+                    "isdigit",
+                    "join",
+                    "len",
+                    "lower",
+                    "map",
+                    "million_index",
+                    "million_multiplier",
+                    "number_formation",
+                    "number_sentence",
+                    "number_word",
+                    "number_words",
+                    "numbers",
+                    "print_function",
+                    "replace",
+                    "split",
+                    "split_words",
+                    "str",
+                    "strip",
+                    "thousand_index",
+                    "thousand_multiplier",
+                    "total_sum",
+                    "type",
+                    "valueerror",
+                    "word",
+                    "word_to_num"
+                  ],
+                  "imports": [],
+                  "parsed": true,
+                  "relative_json": [],
+                  "truncated": false,
+                  "unresolved_imports": false
+                },
+                "stdin_marker": false,
+                "stdout_marker": false,
+                "unary_apis": [
+                  {
+                    "declared_name": null,
+                    "documentation": "",
+                    "implementation_terms": [
+                      "100",
+                      "american_number_system",
+                      "append",
+                      "elif",
+                      "else",
+                      "for",
+                      "if",
+                      "in",
+                      "len",
+                      "number_word",
+                      "number_words",
+                      "numbers",
+                      "return"
+                    ],
+                    "input": "unknown",
+                    "output": "unknown",
+                    "path": "word2number/w2n.py",
+                    "symbol": "number_formation"
+                  },
+                  {
+                    "declared_name": null,
+                    "documentation": "",
+                    "implementation_terms": [
+                      "american_number_system",
+                      "append",
+                      "dec_word",
+                      "decimal_digit_words",
+                      "decimal_number_str",
+                      "decimal_words",
+                      "else",
+                      "final_decimal_string",
+                      "float",
+                      "for",
+                      "if",
+                      "in",
+                      "join",
+                      "map",
+                      "not",
+                      "return",
+                      "str"
+                    ],
+                    "input": "unknown",
+                    "output": "unknown",
+                    "path": "word2number/w2n.py",
+                    "symbol": "get_decimal_sum"
+                  },
+                  {
+                    "declared_name": null,
+                    "documentation": "",
+                    "implementation_terms": [
+                      "1000",
+                      "1000000",
+                      "1000000000",
+                      "adding",
+                      "american_number_system",
+                      "and",
+                      "append",
+                      "be",
+                      "better",
+                      "billion",
+                      "billion_index",
+                      "billion_multiplier",
+                      "clean_decimal_numbers",
+                      "clean_numbers",
+                      "converting",
+                      "count",
+                      "decimal",
+                      "decimal_sum",
+                      "eg",
+                      "elif",
+                      "else",
+                      "enter",
+                      "enters",
+                      "error",
+                      "etc",
+                      "exists",
+                      "extra",
+                      "for",
+                      "forty",
+                      "found",
+                      "get_decimal_sum",
+                      "hack",
+                      "hundreds",
+                      "if",
+                      "in",
+                      "index",
+                      "input",
+                      "int",
+                      "into",
+                      "invalid",
+                      "is",
+                      "isdigit",
+                      "len",
+                      "lower",
+                      "lowercase",
+                      "malformed",
+                      "message",
+                      "million",
+                      "million_index",
+                      "million_multiplier",
+                      "nine",
+                      "no",
+                      "not",
+                      "now",
+                      "number",
+                      "number_formation",
+                      "number_sentence",
+                      "of",
+                      "or",
+                      "part",
+                      "please",
+                      "point",
+                      "raise",
+                      "redundant",
+                      "removing",
+                      "replace",
+                      "return",
+                      "returned",
+                      "sentence",
+                      "separate",
+                      "spaces",
+                      "split",
+                      "split_words",
+                      "storing",
+                      "str",
+                      "string",
+                      "strip",
+                      "the",
+                      "thousand",
+                      "thousand_index",
+                      "thousand_multiplier",
+                      "three",
+                      "to",
+                      "todo",
+                      "total_sum",
+                      "twenty",
+                      "twice",
+                      "two",
+                      "type",
+                      "user",
+                      "valid",
+                      "valueerror",
+                      "way",
+                      "word",
+                      "words"
+                    ],
+                    "input": "unknown",
+                    "output": "unknown",
+                    "path": "word2number/w2n.py",
+                    "symbol": "word_to_num"
+                  }
+                ]
+              },
+              "repository": "https://github.com/akshaynagpal/w2n.git"
+            },
+            {
+              "adapter_assessment": {
+                "evidence_scope": "discovery_metadata_only",
+                "exact_source_license_approval": false,
+                "execution_authorized": false,
+                "existing_supported_route": "process_bridge",
+                "integration_verified": false,
+                "plan": {
+                  "assessments": [
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "in_process_not_allowed",
+                        "native_import_route_not_implemented"
+                      ],
+                      "kind": "native_import"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned"
+                      ],
+                      "kind": "process_bridge"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "ffi_route_not_implemented"
+                      ],
+                      "kind": "ffi"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "wasm_runtime_not_implemented"
+                      ],
+                      "kind": "webassembly"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "external_api_disallowed_offline",
+                        "api_generator_only_no_general_verified_runner"
+                      ],
+                      "kind": "api"
+                    }
+                  ],
+                  "selected": null
+                }
+              },
+              "behavior_verified": false,
+              "commit": "1be5c9650008fa9ccc7f54a27621dd51265f0a62",
+              "entrypoint": "number_to_bengali/main.py",
+              "hint": {
+                "direct_json_process_hint": false,
+                "json_marker": false,
+                "library_export_marker": true,
+                "local_mime_data": [],
+                "multi_argument_declarations": [],
+                "projection_apis": [],
+                "static_behavior": {
+                  "calls": [
+                    "float_int_extraction",
+                    "fraction_to_words",
+                    "generate_segments",
+                    "input_sanitizer",
+                    "whole_part_word_gen"
+                  ],
+                  "flags": [],
+                  "functions": [
+                    {
+                      "assignments": 5,
+                      "branch_count": 2,
+                      "calls": [
+                        "float_int_extraction",
+                        "fraction_to_words",
+                        "generate_segments",
+                        "input_sanitizer",
+                        "whole_part_word_gen"
+                      ],
+                      "documentation": "\"\"\"\n    Takes a number and outputs the word form in Bengali for that number.\n    \"\"\"",
+                      "name": "to_bn_word",
+                      "parameter_text": "(number)",
+                      "return_count": 3,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 25,
+                          "shape": "identifier"
+                        },
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 23,
+                          "shape": "expression"
+                        },
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 21,
+                          "shape": "expression"
+                        }
+                      ],
+                      "return_shapes": [
+                        "expression",
+                        "identifier"
+                      ]
+                    }
+                  ],
+                  "identifiers": [
+                    "float_int_extraction",
+                    "fraction",
+                    "fraction_to_words",
+                    "generate_segments",
+                    "generated_words",
+                    "input_sanitizer",
+                    "number",
+                    "to_bn_word",
+                    "utils",
+                    "whole",
+                    "whole_part_word_gen",
+                    "whole_segments"
+                  ],
+                  "imports": [
+                    ".utils"
+                  ],
+                  "parsed": true,
+                  "relative_json": [],
+                  "truncated": false,
+                  "unresolved_imports": false
+                },
+                "stdin_marker": false,
+                "stdout_marker": false,
+                "unary_apis": [
+                  {
+                    "declared_name": null,
+                    "documentation": "\"\"\"    Takes a number and outputs the word form in Bengali for that number.    \"\"\"",
+                    "implementation_terms": [
+                      "and",
+                      "bengali",
+                      "else",
+                      "float_int_extraction",
+                      "for",
+                      "form",
+                      "fraction",
+                      "fraction_to_words",
+                      "generate_segments",
+                      "generated_words",
+                      "if",
+                      "in",
+                      "input_sanitizer",
+                      "number",
+                      "outputs",
+                      "return",
+                      "takes",
+                      "that",
+                      "the",
+                      "whole",
+                      "whole_part_word_gen",
+                      "whole_segments",
+                      "word"
+                    ],
+                    "input": "unknown",
+                    "output": "unknown",
+                    "path": "number_to_bengali/main.py",
+                    "symbol": "to_bn_word"
+                  }
+                ]
+              },
+              "repository": "https://github.com/banglakit/number-to-bengali-word.git"
+            },
+            {
+              "adapter_assessment": {
+                "evidence_scope": "discovery_metadata_only",
+                "exact_source_license_approval": false,
+                "execution_authorized": false,
+                "existing_supported_route": "process_bridge",
+                "integration_verified": false,
+                "plan": {
+                  "assessments": [
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "in_process_not_allowed",
+                        "native_import_route_not_implemented"
+                      ],
+                      "kind": "native_import"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned"
+                      ],
+                      "kind": "process_bridge"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "ffi_route_not_implemented"
+                      ],
+                      "kind": "ffi"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "wasm_runtime_not_implemented"
+                      ],
+                      "kind": "webassembly"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "external_api_disallowed_offline",
+                        "api_generator_only_no_general_verified_runner"
+                      ],
+                      "kind": "api"
+                    }
+                  ],
+                  "selected": null
+                }
+              },
+              "behavior_verified": false,
+              "commit": "4114de87d9bd8265984a419edaed1acb0a59e209",
+              "entrypoint": "src/spelledout/currency.py",
+              "hint": {
+                "direct_json_process_hint": false,
+                "json_marker": false,
+                "library_export_marker": true,
+                "local_mime_data": [],
+                "multi_argument_declarations": [
+                  {
+                    "line": 92,
+                    "parameters": [
+                      "value",
+                      "code",
+                      "rounding"
+                    ],
+                    "required_parameters": 2,
+                    "symbol": "split_amount"
+                  }
+                ],
+                "projection_apis": [],
+                "static_behavior": {
+                  "calls": [
+                    "Currency",
+                    "Fraction",
+                    "SpelledOutError",
+                    "_table",
+                    "dataclass",
+                    "divmod",
+                    "f.strip",
+                    "get_currency",
+                    "int",
+                    "len",
+                    "line.split",
+                    "rows.strip",
+                    "rows.strip().splitlines",
+                    "str",
+                    "str(code).strip",
+                    "str(code).strip().upper"
+                  ],
+                  "flags": [],
+                  "functions": [
+                    {
+                      "assignments": 12,
+                      "branch_count": 6,
+                      "calls": [
+                        "Fraction",
+                        "SpelledOutError",
+                        "divmod",
+                        "get_currency"
+                      ],
+                      "documentation": "",
+                      "name": "split_amount",
+                      "parameter_text": "(value, code, rounding=None)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": true,
+                          "element_labels": [
+                            "main",
+                            "sub",
+                            "cur"
+                          ],
+                          "elements": [
+                            "identifier",
+                            "identifier",
+                            "identifier"
+                          ],
+                          "fields": [],
+                          "line": 125,
+                          "shape": "sequence"
+                        }
+                      ],
+                      "return_shapes": [
+                        "sequence"
+                      ]
+                    },
+                    {
+                      "assignments": 1,
+                      "branch_count": 1,
+                      "calls": [
+                        "SpelledOutError",
+                        "str",
+                        "str(code).strip",
+                        "str(code).strip().upper"
+                      ],
+                      "documentation": "",
+                      "name": "get_currency",
+                      "parameter_text": "(code)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 89,
+                          "shape": "projection"
+                        }
+                      ],
+                      "return_shapes": [
+                        "projection"
+                      ]
+                    },
+                    {
+                      "assignments": 5,
+                      "branch_count": 2,
+                      "calls": [
+                        "Currency",
+                        "f.strip",
+                        "int",
+                        "len",
+                        "line.split",
+                        "rows.strip",
+                        "rows.strip().splitlines",
+                        "str"
+                      ],
+                      "documentation": "",
+                      "name": "_table",
+                      "parameter_text": "(rows: str)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 35,
+                          "shape": "identifier"
+                        }
+                      ],
+                      "return_shapes": [
+                        "identifier"
+                      ]
+                    }
+                  ],
+                  "identifiers": [
+                    "_table",
+                    "annotations",
+                    "code",
+                    "cur",
+                    "currencies",
+                    "currency",
+                    "dataclass",
+                    "dataclasses",
+                    "denominator",
+                    "dict",
+                    "divmod",
+                    "errors",
+                    "exponent",
+                    "f",
+                    "fraction",
+                    "fractions",
+                    "frozen",
+                    "get_currency",
+                    "int",
+                    "key",
+                    "len",
+                    "limit",
+                    "line",
+                    "main",
+                    "name",
+                    "numerator",
+                    "out",
+                    "ratio",
+                    "rem",
+                    "rounding",
+                    "rows",
+                    "scaled",
+                    "spelledouterror",
+                    "split",
+                    "split_amount",
+                    "splitlines",
+                    "str",
+                    "strip",
+                    "sub",
+                    "twice",
+                    "up",
+                    "upper",
+                    "value",
+                    "whole"
+                  ],
+                  "imports": [
+                    ".errors",
+                    "dataclasses",
+                    "fractions"
+                  ],
+                  "parsed": true,
+                  "relative_json": [],
+                  "truncated": false,
+                  "unresolved_imports": false
+                },
+                "stdin_marker": false,
+                "stdout_marker": false,
+                "unary_apis": []
+              },
+              "repository": "https://github.com/RealAoss/spelledout.git"
+            },
+            {
+              "adapter_assessment": {
+                "evidence_scope": "discovery_metadata_only",
+                "exact_source_license_approval": false,
+                "execution_authorized": false,
+                "existing_supported_route": "process_bridge",
+                "integration_verified": false,
+                "plan": {
+                  "assessments": [
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "in_process_not_allowed",
+                        "native_import_route_not_implemented"
+                      ],
+                      "kind": "native_import"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned"
+                      ],
+                      "kind": "process_bridge"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "ffi_route_not_implemented"
+                      ],
+                      "kind": "ffi"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "wasm_runtime_not_implemented"
+                      ],
+                      "kind": "webassembly"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "external_api_disallowed_offline",
+                        "api_generator_only_no_general_verified_runner"
+                      ],
+                      "kind": "api"
+                    }
+                  ],
+                  "selected": null
+                }
+              },
+              "behavior_verified": false,
+              "commit": "4114de87d9bd8265984a419edaed1acb0a59e209",
+              "entrypoint": "src/spelledout/errors.py",
+              "hint": {
+                "direct_json_process_hint": false,
+                "json_marker": false,
+                "library_export_marker": true,
+                "local_mime_data": [],
+                "multi_argument_declarations": [],
+                "projection_apis": [],
+                "static_behavior": {
+                  "calls": [
+                    "dict",
+                    "super",
+                    "super().__init__"
+                  ],
+                  "flags": [],
+                  "functions": [
+                    {
+                      "assignments": 1,
+                      "branch_count": 0,
+                      "calls": [
+                        "dict",
+                        "super",
+                        "super().__init__"
+                      ],
+                      "documentation": "",
+                      "name": "__init__",
+                      "parameter_text": "(self, message, readings, word=None, position=None, index=None)",
+                      "return_count": 0,
+                      "return_paths": [],
+                      "return_shapes": []
+                    },
+                    {
+                      "assignments": 3,
+                      "branch_count": 0,
+                      "calls": [
+                        "super",
+                        "super().__init__"
+                      ],
+                      "documentation": "",
+                      "name": "__init__",
+                      "parameter_text": "(self, message, word=None, position=None, index=None)",
+                      "return_count": 0,
+                      "return_paths": [],
+                      "return_shapes": []
+                    }
+                  ],
+                  "identifiers": [
+                    "__init__",
+                    "ambiguousamounterror",
+                    "dict",
+                    "index",
+                    "message",
+                    "parseerror",
+                    "position",
+                    "readings",
+                    "self",
+                    "spelledouterror",
+                    "super",
+                    "valueerror",
+                    "word"
+                  ],
+                  "imports": [],
+                  "parsed": true,
+                  "relative_json": [],
+                  "truncated": false,
+                  "unresolved_imports": false
+                },
+                "stdin_marker": false,
+                "stdout_marker": false,
+                "unary_apis": []
+              },
+              "repository": "https://github.com/RealAoss/spelledout.git"
+            },
+            {
+              "adapter_assessment": {
+                "evidence_scope": "discovery_metadata_only",
+                "exact_source_license_approval": false,
+                "execution_authorized": false,
+                "existing_supported_route": "process_bridge",
+                "integration_verified": false,
+                "plan": {
+                  "assessments": [
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "in_process_not_allowed",
+                        "native_import_route_not_implemented"
+                      ],
+                      "kind": "native_import"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned"
+                      ],
+                      "kind": "process_bridge"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "ffi_route_not_implemented"
+                      ],
+                      "kind": "ffi"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "wasm_runtime_not_implemented"
+                      ],
+                      "kind": "webassembly"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "external_api_disallowed_offline",
+                        "api_generator_only_no_general_verified_runner"
+                      ],
+                      "kind": "api"
+                    }
+                  ],
+                  "selected": null
+                }
+              },
+              "behavior_verified": false,
+              "commit": "33aac8a1d71ef1dffd4435fe6e9f998154bcb051",
+              "entrypoint": "unit_testing.py",
+              "hint": {
+                "direct_json_process_hint": false,
+                "json_marker": false,
+                "library_export_marker": true,
+                "local_mime_data": [],
+                "multi_argument_declarations": [],
+                "projection_apis": [],
+                "static_behavior": {
+                  "calls": [
+                    "self.assertEqual",
+                    "self.assertRaises",
+                    "unittest.main",
+                    "w2n.word_to_num"
+                  ],
+                  "flags": [],
+                  "functions": [
+                    {
+                      "assignments": 0,
+                      "branch_count": 0,
+                      "calls": [
+                        "self.assertRaises"
+                      ],
+                      "documentation": "",
+                      "name": "test_negatives",
+                      "parameter_text": "(self)",
+                      "return_count": 0,
+                      "return_paths": [],
+                      "return_shapes": []
+                    },
+                    {
+                      "assignments": 0,
+                      "branch_count": 0,
+                      "calls": [
+                        "self.assertEqual",
+                        "w2n.word_to_num"
+                      ],
+                      "documentation": "",
+                      "name": "test_positives",
+                      "parameter_text": "(self)",
+                      "return_count": 0,
+                      "return_paths": [],
+                      "return_shapes": []
+                    }
+                  ],
+                  "identifiers": [
+                    "__name__",
+                    "assertequal",
+                    "assertraises",
+                    "main",
+                    "self",
+                    "test_negatives",
+                    "test_positives",
+                    "testcase",
+                    "testw2n",
+                    "unittest",
+                    "valueerror",
+                    "w2n",
+                    "word2number",
+                    "word_to_num"
+                  ],
+                  "imports": [
+                    "unittest",
+                    "word2number"
+                  ],
+                  "parsed": true,
+                  "relative_json": [],
+                  "truncated": false,
+                  "unresolved_imports": false
+                },
+                "stdin_marker": false,
+                "stdout_marker": false,
+                "unary_apis": []
+              },
+              "repository": "https://github.com/akshaynagpal/w2n.git"
+            }
+          ],
+          "slot": 1
+        }
+      ],
+      "source_license_review_required": true
+    }
+  },
+  "stage_timing": {
+    "scope": "completed native spans; inclusive, nested durations are not additive",
+    "events": [
+      {
+        "stage": "model_api",
+        "elapsed_ms": 67,
+        "ok": false
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 23,
+        "ok": false
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 6,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 10,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 8,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 24,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 3,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 14,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 8,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 14,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 2,
+        "ok": true
+      },
+      {
+        "stage": "discovery",
+        "elapsed_ms": 40213,
+        "ok": true
+      }
+    ]
+  },
+  "authorization_scope": "discovery-only",
+  "independent_release_certified": false,
+  "elapsed_seconds": 40.281,
+  "fixture_sha256": "305885f81b9e012bbc5196a1d34b7407f976861cd9a7939083f557b32063a33d",
+  "component_contract_sha256": "06c28740422ff6e4da66c80160c4b0721f1ba87f419fd4b4f93d1cc59a2d96cb"
+}

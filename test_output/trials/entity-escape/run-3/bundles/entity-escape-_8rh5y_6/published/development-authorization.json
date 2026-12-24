@@ -1,0 +1,12 @@
+{
+  "scope": "owner-authorized-development",
+  "owner": "composer-owner",
+  "date": "2026-12-19",
+  "authorization_sha256": "462a02ae344c534be028c17935001b0c0b5392704686ca11685b3fe99ebb6cbc",
+  "reviews_sha256": "749e99e5adf3655af4e37a813f652a680b021c742c803d829289755149c76137",
+  "cache_sha256": {
+    "python_cache": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "npm_cache": "6f06da308e2801fa128a8cd239e6bbc7a12134bf5c77e8d4b8252aa5429d7663"
+  },
+  "independent_release_certified": false
+}

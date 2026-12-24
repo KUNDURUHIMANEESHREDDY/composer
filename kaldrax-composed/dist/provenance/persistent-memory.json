@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "capability_id": "persistent-memory",
+  "capability": "rusqlite",
+  "original_repo_url": "https://github.com/rusqlite/rusqlite",
+  "commit_sha": "4bb1677afb1cbce971dc95cf396ace6c04bfd3b2",
+  "head_verified": true,
+  "head_matches_authorized": true,
+  "license": "MIT",
+  "license_file": "LICENSE",
+  "source_archive_format": "tar (git archive HEAD, .git excluded)",
+  "sha256": "6E936452286AB1CDF002C2C9A199424B8098AA232B4C6871AEC124B7E45E0A7F",
+  "cache_location": "kaldrax-composed/third_party/persistent-memory (working tree on disk)",
+  "file_identities": [
+    "Cargo.toml",
+    "LICENSE",
+    "README.md",
+    "libsqlite3-sys/Cargo.toml",
+    "rusqlite-macros/Cargo.toml"
+  ],
+  "dependency_closure": {
+    "direct_runtime": [
+      "bitflags 2.6.0",
+      "fallible-iterator 0.3",
+      "fallible-streaming-iterator 0.1",
+      "smallvec 1.6.1",
+      "libsqlite3-sys 0.41.0 (path: libsqlite3-sys, bundled SQLite offline build)"
+    ],
+    "direct_optional": [
+      "jiff 1.0",
+      "time 0.3.52",
+      "chrono 0.4.42",
+      "serde_json 1.0.45",
+      "csv 1.1",
+      "url 2.1",
+      "uuid 1.28",
+      "hashlink 0.12",
+      "rusqlite-macros 0.4.4 (path)"
+    ],
+    "dev": [
+      "doc-comment 0.3",
+      "tempfile 3.1.0",
+      "regex 1.5.5",
+      "uuid 1.28",
+      "unicase 2.6.0",
+      "self_cell 1.1.0",
+      "bencher 0.1"
+    ],
+    "bundled_sqlite_offline_build": true,
+    "dependency_closure_count": 16
+  },
+  "adapter_module": "adapters.persistent_memory_adapter",
+  "adapter_class": "PersistentMemoryAdapter",
+  "build_evidence": "kaldrax-composed build reproducible (digest 9592f0faa74ce22046c0007c723893df8cde6063efeccc37df5f64da937ff28d); chain complete=True; sqlite_offline=True; not-executed on host (no cargo build run)",
+  "test_results": "t10 component tests: 16 passed (fail-closed SHA-256 + interface contract + behavior); acceptance runner: passed E2E",
+  "generated_at": "2026-12-20T14:24:16.307679+00:00"
+}

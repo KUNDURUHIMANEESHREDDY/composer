@@ -780,6 +780,31 @@ enum Command {
         /// Discovered graph request JSON (max 2 MiB).
         request: PathBuf,
     },
+    /// Extract a feature capsule from a public Git repository: clone, analyze,
+    /// recommend seed symbols, and optionally build a capsule from the top match.
+    Extract {
+        /// HTTPS URL of a public GitHub repository.
+        repository_url: String,
+        /// Stable capability identifier, e.g. authentication.
+        #[arg(long)]
+        capability_id: String,
+        /// Human-readable capability requirement.
+        #[arg(long)]
+        description: String,
+        /// Optional specific seed symbol ID to extract (from a prior recommend).
+        /// If omitted, the top-ranked recommendation is used.
+        #[arg(long)]
+        seed_symbol: Option<String>,
+        /// Parent directory for isolated repository checkouts.
+        #[arg(long, default_value = ".composer/sources")]
+        workspace: PathBuf,
+        /// New output directory for the capsule; existing directories are never overwritten.
+        #[arg(long)]
+        output: PathBuf,
+        /// Maximum number of ranked seed candidates to report.
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
 }
 
 // Keep the large command-dispatch future off the small Windows main stack.
@@ -2138,6 +2163,72 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             let report = construct_discovered_polyglot_graph(&composition_model, &request)
                 .map_err(|e| e.to_string())?;
             println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        Command::Extract {
+            repository_url,
+            capability_id,
+            description,
+            seed_symbol,
+            workspace,
+            output,
+            limit,
+        } => {
+            // Step 1: Clone the repository into an isolated workspace.
+            let inspection = composer_repository::acquire_and_inspect(&repository_url, &workspace)?;
+
+            // Step 2: Analyze the acquired source with Tree-sitter.
+            let graph = analyze_repository(&inspection.checkout_path)?;
+
+            // Step 3: Rank candidate seed symbols for the requested capability.
+            let candidates = recommend_feature_seeds(&graph, &capability_id, &description, limit);
+
+            // Pick the user-specified seed, or fall back to the top recommendation.
+            let seed_id = seed_symbol.or_else(|| {
+                candidates
+                    .first()
+                    .map(|candidate| candidate.symbol_id.clone())
+            });
+
+            // Print the extraction report: inspection, analysis, and candidates.
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "repository": {
+                        "url": inspection.repository_url,
+                        "owner": inspection.owner,
+                        "name": inspection.name,
+                        "commit_sha": inspection.commit_sha,
+                        "tree_sha": inspection.tree_sha,
+                        "checkout_path": inspection.checkout_path,
+                        "manifest_files": inspection.manifest_files,
+                        "detected_languages": inspection.detected_languages,
+                    },
+                    "analysis": {
+                        "files_analyzed": graph.summary.files_analyzed,
+                        "symbols_found": graph.summary.symbols_found,
+                        "imports_found": graph.summary.imports_found,
+                        "local_imports_resolved": graph.summary.local_imports_resolved,
+                        "unresolved_imports": graph.summary.unresolved_imports,
+                    },
+                    "candidates": candidates,
+                }))?
+            );
+
+            // Step 4: Build a feature capsule from the selected seed symbol.
+            if let Some(seed_id) = seed_id {
+                let result = create_feature_capsule(
+                    &graph,
+                    &CapsuleOptions {
+                        capability_id,
+                        description,
+                        seed_symbol_ids: vec![seed_id],
+                        output_dir: output,
+                    },
+                )?;
+                println!("{}", serde_json::to_string_pretty(&result.manifest)?);
+            } else {
+                return Err("no feature candidates found; cannot create capsule".into());
+            }
         }
     }
 

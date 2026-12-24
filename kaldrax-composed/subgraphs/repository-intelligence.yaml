@@ -1,0 +1,36 @@
+subgraph: repository-intelligence
+plan_id: kaldrax-composed-build
+task_id: t8
+wave: 7
+capability: repository-intelligence (tree-sitter)
+commit_sha: dd909459af39a0dabdbbf3762626f5bbd10bd7bb
+adapter_module: adapters.repository_intelligence_adapter
+adapter_class: RepositoryIntelligenceAdapter
+upstream_interface_spec:
+  ts_parser_new: "() -> TSParser *"
+  ts_parser_delete: "(TSParser *) -> void"
+  ts_parser_set_language: "(TSParser *, const TSLanguage *) -> bool"
+  ts_parser_parse_string: "(TSParser *, const TSTree *, const char *, uint32_t) -> TSTree *"
+  ts_tree_root_node: "(const TSTree *) -> TSNode"
+  ts_node_type: "(const TSNode) -> const char *"
+  ts_node_start_byte: "(const TSNode) -> uint32_t"
+  ts_node_end_byte: "(const TSNode) -> uint32_t"
+  ts_node_child_count: "(const TSNode) -> uint32_t"
+  ts_node_child: "(const TSNode, uint32_t) -> TSNode"
+  language_version: "TREE_SITTER_LANGUAGE_VERSION = 15"
+role: repository-intelligence
+contracts:
+  - method: parse
+    input_schema: {source: "str", language_name: "str"}
+    output_schema: {root_type: "str", root_start_byte: "int", root_end_byte: "int", child_count: "int", node_count: "int"}
+boundary:
+  kind: single capability, isolated StateStore namespace
+  enforced_by: state_management.StateStore / CapabilityState
+  namespace: repository-intelligence
+integration_contracts:
+  - from: agent-coordinator
+    to: repository-intelligence
+    contract_kind: agent-result/parse-source
+  - from: repository-intelligence
+    to: builder
+    contract_kind: parse-result/completion-request

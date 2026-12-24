@@ -1,0 +1,73 @@
+subgraph: build-execution-plane
+plan_id: kaldrax-composed-build
+task_id: t8
+wave: 7
+capabilities:
+  - capability_id: provider-adapters
+    upstream_name: litellm
+    commit_sha: 92e8285a7e92fdfb300419b406d6c397b00ceebd
+    adapter_module: adapters.provider_adapters_adapter
+    adapter_class: ProviderAdaptersAdapter
+    role: builder
+  - capability_id: bounded-execution
+    upstream_name: tenacity
+    commit_sha: 72a0d432ffbd14ef7f5d8d41798a3c296db53cfd
+    adapter_module: adapters.bounded_execution_adapter
+    adapter_class: BoundedExecutionAdapter
+    role: execution-engine-retry
+  - capability_id: local-cli
+    upstream_name: typer
+    commit_sha: 22c3b597b15ea3d154108adaff709ac3de299fcb
+    adapter_module: adapters.local_cli_adapter
+    adapter_class: LocalCLIAdapter
+    role: execution-engine-cli
+  - capability_id: isolated-workspace
+    upstream_name: docker-py
+    commit_sha: 5eb575b01de0dee1e72294b4f70e02056eef331c
+    adapter_module: adapters.isolated_workspace_adapter
+    adapter_class: IsolatedWorkspaceAdapter
+    role: execution-engine-container
+contracts:
+  - adapter_module: adapters.provider_adapters_adapter
+    adapter_class: ProviderAdaptersAdapter
+    method: complete
+    input_schema: {model: "str", messages: "list[dict]", temperature: "float|null", max_tokens: "int|null", stream: "bool"}
+    output_schema: {text: "str", model: "str", raw: "any"}
+  - adapter_module: adapters.bounded_execution_adapter
+    adapter_class: BoundedExecutionAdapter
+    method: run
+    input_schema: {fn: "callable", policy: "RetryPolicy"}
+    output_schema: {output: "any", attempts: "int", slept_seconds: "float", completed: "bool"}
+  - adapter_module: adapters.local_cli_adapter
+    adapter_class: LocalCLIAdapter
+    method: run_command
+    input_schema: {app: "typer.Typer", args: "tuple[str, ...]"}
+    output_schema: {exit_code: "int", stdout: "str", stderr: "str"}
+  - adapter_module: adapters.isolated_workspace_adapter
+    adapter_class: IsolatedWorkspaceAdapter
+    method: run_container
+    input_schema: {image: "str", command: "tuple[str, ...]", environment: "dict[str, str]"}
+    output_schema: {container_id: "str", status: "str", logs: "str"}
+boundary:
+  kind: shared execution plane, per-capability StateStore namespaces
+  enforced_by: state_management.StateStore / CapabilityState
+  namespaces:
+    - provider-adapters
+    - bounded-execution
+    - local-cli
+    - isolated-workspace
+integration_contracts:
+  - from: repository-intelligence
+    to: builder
+    contract_kind: parse-result/completion-request
+  - from: builder
+    to: execution-engine
+    contract_kind: completion-response/retry-policy
+  - from: execution-engine
+    to: independent-evaluator
+    contract_kind: execution-result/agent-goal
+retry_limits:
+  max_attempts: 3
+  wait_fixed_seconds: 1.0
+  retry_on: [Exception]
+  reraise: false

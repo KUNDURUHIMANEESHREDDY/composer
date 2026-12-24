@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "plan_id": "kaldrax-composed-build",
+  "task_id": "t9",
+  "wave": 8,
+  "artifact_dir": "kaldrax-composed/build",
+  "built_at": "2026-12-20T12:47:45.386532+00:00",
+  "reproducible": true,
+  "reproducible_digest": "9592f0faa74ce22046c0007c723893df8cde6063efeccc37df5f64da937ff28d",
+  "digests": {
+    "sha256:evidence_snapshot": "9592f0faa74ce22046c0007c723893df8cde6063efeccc37df5f64da937ff28d"
+  },
+  "environment": {
+    "os": "windows",
+    "platform": "win32",
+    "python": "3.11.9 (tags/v3.11.9:de54cf5, Apr  2 2024, 10:12:12) [MSC v.1938 64 bit (AMD64)]",
+    "root": "C:\\Users\\himan\\Downloads\\composer-main\\composer-main\\kaldrax-composed",
+    "build_dir": "C:\\Users\\himan\\Downloads\\composer-main\\composer-main\\kaldrax-composed\\build"
+  },
+  "runtimes": {
+    "python": {
+      "available": true,
+      "version": "Python 3.11.9",
+      "rollback_fallback": null
+    },
+    "cargo": {
+      "available": true,
+      "version": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+      "rollback_fallback": null
+    },
+    "rustc": {
+      "available": true,
+      "version": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+      "rollback_fallback": null
+    },
+    "tauri": {
+      "available": false,
+      "version": "not found",
+      "rollback_fallback": "tauri unavailable; tauri-dependent steps skipped"
+    },
+    "docker": {
+      "available": true,
+      "version": "Docker version 29.10.1, build c48360f",
+      "rollback_fallback": null
+    },
+    "docker_daemon": {
+      "available": false,
+      "version": null,
+      "rollback_fallback": "Docker daemon unreachable; container steps skipped"
+    }
+  },
+  "capabilities": {
+    "python_runtime_wired": true,
+    "rust_integration": "not_applicable",
+    "tauri_desktop": "not_applicable",
+    "sqlite_persistence": true,
+    "docker_isolation": false
+  },
+  "build": {
+    "container_wiring_valid": true,
+    "chain_complete": true,
+    "sqlite_offline": true,
+    "docker_daemon_reachable": false
+  },
+  "artifacts": [
+    "build/preflight.json",
+    "build/evidence.json",
+    "build/BUILD_REPORT.md",
+    "build/run_kaldrax.py",
+    "build/build-artifacts/container_wiring.json",
+    "build/build-artifacts/chain_run.json",
+    "build/build-artifacts/sqlite_check.json",
+    "build/build-artifacts/docker_check.json"
+  ]
+}

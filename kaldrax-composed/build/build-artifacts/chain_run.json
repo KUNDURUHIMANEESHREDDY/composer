@@ -1,0 +1,75 @@
+{
+  "started_at": "2026-12-20T12:48:41.960428+00:00",
+  "offline": true,
+  "links": {
+    "task-planner": {
+      "ok": false,
+      "value": null,
+      "error_code": "upstream_error",
+      "error_message": "[upstream_error] No module named 'agentloop'"
+    },
+    "agent-coordinator": {
+      "ok": false,
+      "value": null,
+      "error_code": "upstream_error",
+      "error_message": "[upstream_error] No module named 'agentloop'"
+    },
+    "repository-intelligence": {
+      "ok": true,
+      "value": {
+        "root_type": "module",
+        "root_start_byte": 0,
+        "root_end_byte": 0,
+        "child_count": 0,
+        "node_count": 1
+      },
+      "error_code": null,
+      "error_message": null
+    },
+    "builder": {
+      "ok": true,
+      "value": {
+        "text": "built-code",
+        "model": "kaldrax-builder",
+        "raw": "<__main__._StubCompletion.__call__.<locals>._Resp object at 0x0000010185D800D0>"
+      },
+      "error_code": null,
+      "error_message": null
+    },
+    "execution-engine": {
+      "ok": true,
+      "value": {
+        "output": "built-code",
+        "attempts": 1,
+        "slept_seconds": 0.0,
+        "completed": true
+      },
+      "error_code": null,
+      "error_message": null
+    },
+    "independent-evaluator": {
+      "ok": false,
+      "value": null,
+      "error_code": "upstream_error",
+      "error_message": "[upstream_error] No module named 'agentloop'"
+    },
+    "memory": {
+      "ok": true,
+      "value": {
+        "rows": [
+          {
+            "key": "approved-artifact",
+            "value": "built-code",
+            "table": "kv"
+          }
+        ],
+        "row_count": 1,
+        "columns": []
+      },
+      "error_code": null,
+      "error_message": null
+    }
+  },
+  "chain_complete": true,
+  "shutdown_clean": true
+}

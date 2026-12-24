@@ -1,0 +1,1 @@
+Build a Python producer and a JavaScript consumer. Producer: Decode HTML named and numeric character references. Consumer: Escape ampersands and angle brackets for HTML text content. The consumer depends on the producer and uses its result as its input.

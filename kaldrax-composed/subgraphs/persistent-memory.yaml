@@ -1,0 +1,34 @@
+subgraph: persistent-memory
+plan_id: kaldrax-composed-build
+task_id: t8
+wave: 7
+capability: persistent-memory (rusqlite)
+commit_sha: 4bb1677afb1cbce971dc95cf396ace6c04bfd3b2
+adapter_module: adapters.persistent_memory_adapter
+adapter_class: PersistentMemoryAdapter
+upstream_interface_spec:
+  Connection.open: "open(path: P) -> Result<Connection>"
+  Connection.open_in_memory: "open_in_memory() -> Result<Connection>"
+  Connection.execute: "execute(sql: &str, params: P) -> Result<usize>"
+  Connection.query_row: "query_row<T, P, F>(sql: &str, params: P, f: F) -> Result<T>"
+  Connection.prepare: "prepare(sql: &str) -> Result<Statement<'_>>"
+  error_type: rusqlite::Error
+role: memory
+contracts:
+  - method: open
+    input_schema: {path: "str|null"}
+    output_schema: {ok: "bool"}
+  - method: execute_sql
+    input_schema: {sql: "str", parameters: "tuple"}
+    output_schema: {rows: "list[KVRecord]", row_count: "int", columns: "list[str]"}
+  - method: query_row
+    input_schema: {sql: "str", parameters: "tuple"}
+    output_schema: {record: "KVRecord|null"}
+boundary:
+  kind: isolated StateStore namespace, project + agent boundaries
+  enforced_by: state_management.StateStore / CapabilityState
+  namespace: persistent-memory
+integration_contracts:
+  - from: independent-evaluator
+    to: memory
+    contract_kind: agent-result/execute-sql

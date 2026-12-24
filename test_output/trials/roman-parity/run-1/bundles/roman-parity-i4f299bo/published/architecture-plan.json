@@ -1,0 +1,3138 @@
+{
+  "schema_version": 1,
+  "revision": 1,
+  "status": "planned",
+  "requirement": "Build a Python producer and a JavaScript consumer. Producer: Convert a valid Roman numeral to an integer. Consumer: Check whether an integer is even. The consumer depends on the producer and uses its result as its input.",
+  "project": {
+    "name": "Composed Application",
+    "description": "Build a Python producer and a JavaScript consumer. Producer: Convert a valid Roman numeral to an integer. Consumer: Check whether an integer is even. The consumer depends on the producer and uses its result as its input.",
+    "capabilities": [
+      {
+        "id": "application-foundation",
+        "description": "A coherent application architecture with independently verifiable boundaries.",
+        "priority": "critical"
+      }
+    ],
+    "constraints": {
+      "preferred_languages": []
+    }
+  },
+  "inferred_archetypes": [
+    "general_application"
+  ],
+  "subsystems": [
+    {
+      "id": "product-contract",
+      "title": "Product contract",
+      "purpose": "Translate the high-level requirement into user-visible outcomes, non-goals and measurable success.",
+      "depends_on": [],
+      "risk": "high"
+    },
+    {
+      "id": "architecture-boundaries",
+      "title": "Architecture boundaries",
+      "purpose": "Define process, module and service boundaries that constrain later implementation choices.",
+      "depends_on": [
+        "product-contract"
+      ],
+      "risk": "high"
+    },
+    {
+      "id": "configuration",
+      "title": "Configuration",
+      "purpose": "Own configuration sources, precedence, validation and environment-specific values.",
+      "depends_on": [
+        "architecture-boundaries"
+      ],
+      "risk": "medium"
+    },
+    {
+      "id": "data-model",
+      "title": "Data model",
+      "purpose": "Define durable and transient data shapes, identity, migrations and retention.",
+      "depends_on": [
+        "architecture-boundaries"
+      ],
+      "risk": "high"
+    },
+    {
+      "id": "api-boundary",
+      "title": "API boundary",
+      "purpose": "Define internal/external request contracts and compatibility rules.",
+      "depends_on": [
+        "architecture-boundaries",
+        "data-model"
+      ],
+      "risk": "high"
+    },
+    {
+      "id": "state-management",
+      "title": "State management",
+      "purpose": "Coordinate application state, concurrency, persistence and lifecycle.",
+      "depends_on": [
+        "data-model",
+        "configuration"
+      ],
+      "risk": "high"
+    },
+    {
+      "id": "error-handling",
+      "title": "Error handling",
+      "purpose": "Classify failures and provide bounded recovery and escalation semantics.",
+      "depends_on": [
+        "api-boundary",
+        "state-management"
+      ],
+      "risk": "high"
+    },
+    {
+      "id": "security",
+      "title": "Application security",
+      "purpose": "Establish trust boundaries, secret handling, permissions and abuse resistance.",
+      "depends_on": [
+        "architecture-boundaries",
+        "configuration"
+      ],
+      "risk": "critical"
+    },
+    {
+      "id": "observability",
+      "title": "Observability",
+      "purpose": "Provide logs, traces, metrics and evidence for implementation and live behavior.",
+      "depends_on": [
+        "error-handling",
+        "security"
+      ],
+      "risk": "high"
+    },
+    {
+      "id": "performance",
+      "title": "Performance",
+      "purpose": "Establish measurable latency, throughput, memory and startup budgets.",
+      "depends_on": [
+        "state-management",
+        "observability"
+      ],
+      "risk": "high"
+    },
+    {
+      "id": "testing",
+      "title": "Testing strategy",
+      "purpose": "Define unit, integration, system, negative and recovery acceptance layers.",
+      "depends_on": [
+        "api-boundary",
+        "error-handling",
+        "security",
+        "inferred-javascript-even-check-consumer",
+        "inferred-python-roman-to-integer-producer"
+      ],
+      "risk": "high"
+    },
+    {
+      "id": "build-system",
+      "title": "Build system",
+      "purpose": "Make builds reproducible, pinned and diagnosable across supported environments.",
+      "depends_on": [
+        "configuration",
+        "testing"
+      ],
+      "risk": "high"
+    },
+    {
+      "id": "release",
+      "title": "Release",
+      "purpose": "Define artifact production, versioning, provenance, signing and rollback.",
+      "depends_on": [
+        "build-system",
+        "security",
+        "observability"
+      ],
+      "risk": "high"
+    },
+    {
+      "id": "operations",
+      "title": "Operations",
+      "purpose": "Define deployment/runtime health, recovery, support evidence and operational limits.",
+      "depends_on": [
+        "release",
+        "observability"
+      ],
+      "risk": "high"
+    },
+    {
+      "id": "documentation",
+      "title": "Engineering documentation",
+      "purpose": "Keep architecture decisions, contracts, runbooks and acceptance evidence reproducible.",
+      "depends_on": [
+        "product-contract",
+        "testing"
+      ],
+      "risk": "medium"
+    },
+    {
+      "id": "inferred-python-roman-to-integer-producer",
+      "title": "python roman to integer producer",
+      "purpose": "A Python producer that converts a valid Roman numeral to an integer.",
+      "depends_on": [
+        "architecture-boundaries",
+        "security"
+      ],
+      "risk": "high"
+    },
+    {
+      "id": "inferred-javascript-even-check-consumer",
+      "title": "javascript even check consumer",
+      "purpose": "A JavaScript consumer that checks whether an integer is even, using the result from the producer.",
+      "depends_on": [
+        "inferred-python-roman-to-integer-producer",
+        "architecture-boundaries",
+        "security"
+      ],
+      "risk": "high"
+    }
+  ],
+  "decisions": [
+    {
+      "id": "product-contract-boundary",
+      "subsystem": "product-contract",
+      "category": "boundary",
+      "title": "Product contract: Responsibility boundary",
+      "rationale": "Translate the high-level requirement into user-visible outcomes, non-goals and measurable success. Make ownership, non-goals and hand-off points explicit before implementation choices can couple the subsystem to its neighbors.",
+      "dependencies": [],
+      "acceptance_criteria": [
+        "Owned responsibilities and explicit non-goals are documented.",
+        "Every upstream and downstream hand-off has one accountable subsystem."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "product-contract-contract",
+      "subsystem": "product-contract",
+      "category": "interface",
+      "title": "Product contract: Interface and compatibility contract",
+      "rationale": "Translate the high-level requirement into user-visible outcomes, non-goals and measurable success. Stable inputs, outputs, versioning and compatibility rules are required before independently implemented pieces can be composed safely.",
+      "dependencies": [
+        "product-contract-boundary"
+      ],
+      "acceptance_criteria": [
+        "Inputs, outputs, error semantics and versioning rules are machine-checkable.",
+        "Compatibility behavior is defined for one supported and one rejected case."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "product-contract-state",
+      "subsystem": "product-contract",
+      "category": "state",
+      "title": "Product contract: State ownership and lifecycle",
+      "rationale": "Translate the high-level requirement into user-visible outcomes, non-goals and measurable success. State must have one owner, persistence policy and lifecycle so retries, concurrency and restarts do not create contradictory sources of truth.",
+      "dependencies": [
+        "product-contract-boundary",
+        "product-contract-contract"
+      ],
+      "acceptance_criteria": [
+        "State owner, lifetime and persistence boundary are explicit.",
+        "Concurrent update and restart behavior have deterministic outcomes."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "product-contract-failure",
+      "subsystem": "product-contract",
+      "category": "failure_recovery",
+      "title": "Product contract: Failure classification and recovery",
+      "rationale": "Translate the high-level requirement into user-visible outcomes, non-goals and measurable success. Expected failures need bounded retries, rollback and escalation rules so autonomous execution changes strategy rather than looping.",
+      "dependencies": [
+        "product-contract-contract",
+        "product-contract-state"
+      ],
+      "acceptance_criteria": [
+        "Expected failure classes map to bounded recovery actions.",
+        "Repeated identical failure is detected and escalated instead of retried forever."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "product-contract-security",
+      "subsystem": "product-contract",
+      "category": "security",
+      "title": "Product contract: Security and trust boundary",
+      "rationale": "Translate the high-level requirement into user-visible outcomes, non-goals and measurable success. Untrusted inputs, credentials, permissions and privileged actions must be separated before implementation or tool execution begins.",
+      "dependencies": [
+        "product-contract-boundary",
+        "product-contract-contract"
+      ],
+      "acceptance_criteria": [
+        "Trusted and untrusted inputs are identified with explicit validation boundaries.",
+        "Secrets and privileged actions have least-privilege storage and execution rules."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "product-contract-observability",
+      "subsystem": "product-contract",
+      "category": "observability",
+      "title": "Product contract: Observability and evidence",
+      "rationale": "Translate the high-level requirement into user-visible outcomes, non-goals and measurable success. The subsystem needs structured evidence that distinguishes build success, runtime behavior and end-user task completion.",
+      "dependencies": [
+        "product-contract-contract",
+        "product-contract-failure"
+      ],
+      "acceptance_criteria": [
+        "Logs and metrics identify the subsystem, operation and failure class.",
+        "Acceptance evidence can distinguish successful construction from successful live behavior."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "product-contract-performance",
+      "subsystem": "product-contract",
+      "category": "performance",
+      "title": "Product contract: Performance and resource budget",
+      "rationale": "Translate the high-level requirement into user-visible outcomes, non-goals and measurable success. Latency, memory, CPU, storage and startup budgets prevent locally correct choices from making the composed application unusable.",
+      "dependencies": [
+        "product-contract-contract",
+        "product-contract-observability",
+        "product-contract-state"
+      ],
+      "acceptance_criteria": [
+        "At least one measurable latency or throughput budget is defined.",
+        "Memory/CPU/storage constraints have a reproducible measurement method."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "product-contract-acceptance",
+      "subsystem": "product-contract",
+      "category": "verification",
+      "title": "Product contract: Independent acceptance gate",
+      "rationale": "Translate the high-level requirement into user-visible outcomes, non-goals and measurable success. A subsystem is not complete until independent tests verify behavior, failure handling and integration with its declared dependencies.",
+      "dependencies": [
+        "product-contract-failure",
+        "product-contract-observability",
+        "product-contract-performance",
+        "product-contract-security",
+        "product-contract-state"
+      ],
+      "acceptance_criteria": [
+        "Positive, negative and recovery cases are independently executable.",
+        "The gate fails closed and records evidence before downstream decisions are considered complete."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "architecture-boundaries-boundary",
+      "subsystem": "architecture-boundaries",
+      "category": "boundary",
+      "title": "Architecture boundaries: Responsibility boundary",
+      "rationale": "Define process, module and service boundaries that constrain later implementation choices. Make ownership, non-goals and hand-off points explicit before implementation choices can couple the subsystem to its neighbors.",
+      "dependencies": [
+        "product-contract-boundary"
+      ],
+      "acceptance_criteria": [
+        "Owned responsibilities and explicit non-goals are documented.",
+        "Every upstream and downstream hand-off has one accountable subsystem."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "architecture-boundaries-contract",
+      "subsystem": "architecture-boundaries",
+      "category": "interface",
+      "title": "Architecture boundaries: Interface and compatibility contract",
+      "rationale": "Define process, module and service boundaries that constrain later implementation choices. Stable inputs, outputs, versioning and compatibility rules are required before independently implemented pieces can be composed safely.",
+      "dependencies": [
+        "architecture-boundaries-boundary",
+        "product-contract-contract"
+      ],
+      "acceptance_criteria": [
+        "Inputs, outputs, error semantics and versioning rules are machine-checkable.",
+        "Compatibility behavior is defined for one supported and one rejected case."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "architecture-boundaries-state",
+      "subsystem": "architecture-boundaries",
+      "category": "state",
+      "title": "Architecture boundaries: State ownership and lifecycle",
+      "rationale": "Define process, module and service boundaries that constrain later implementation choices. State must have one owner, persistence policy and lifecycle so retries, concurrency and restarts do not create contradictory sources of truth.",
+      "dependencies": [
+        "architecture-boundaries-boundary",
+        "architecture-boundaries-contract"
+      ],
+      "acceptance_criteria": [
+        "State owner, lifetime and persistence boundary are explicit.",
+        "Concurrent update and restart behavior have deterministic outcomes."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "architecture-boundaries-failure",
+      "subsystem": "architecture-boundaries",
+      "category": "failure_recovery",
+      "title": "Architecture boundaries: Failure classification and recovery",
+      "rationale": "Define process, module and service boundaries that constrain later implementation choices. Expected failures need bounded retries, rollback and escalation rules so autonomous execution changes strategy rather than looping.",
+      "dependencies": [
+        "architecture-boundaries-contract",
+        "architecture-boundaries-state"
+      ],
+      "acceptance_criteria": [
+        "Expected failure classes map to bounded recovery actions.",
+        "Repeated identical failure is detected and escalated instead of retried forever."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "architecture-boundaries-security",
+      "subsystem": "architecture-boundaries",
+      "category": "security",
+      "title": "Architecture boundaries: Security and trust boundary",
+      "rationale": "Define process, module and service boundaries that constrain later implementation choices. Untrusted inputs, credentials, permissions and privileged actions must be separated before implementation or tool execution begins.",
+      "dependencies": [
+        "architecture-boundaries-boundary",
+        "architecture-boundaries-contract"
+      ],
+      "acceptance_criteria": [
+        "Trusted and untrusted inputs are identified with explicit validation boundaries.",
+        "Secrets and privileged actions have least-privilege storage and execution rules."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "architecture-boundaries-observability",
+      "subsystem": "architecture-boundaries",
+      "category": "observability",
+      "title": "Architecture boundaries: Observability and evidence",
+      "rationale": "Define process, module and service boundaries that constrain later implementation choices. The subsystem needs structured evidence that distinguishes build success, runtime behavior and end-user task completion.",
+      "dependencies": [
+        "architecture-boundaries-contract",
+        "architecture-boundaries-failure"
+      ],
+      "acceptance_criteria": [
+        "Logs and metrics identify the subsystem, operation and failure class.",
+        "Acceptance evidence can distinguish successful construction from successful live behavior."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "architecture-boundaries-performance",
+      "subsystem": "architecture-boundaries",
+      "category": "performance",
+      "title": "Architecture boundaries: Performance and resource budget",
+      "rationale": "Define process, module and service boundaries that constrain later implementation choices. Latency, memory, CPU, storage and startup budgets prevent locally correct choices from making the composed application unusable.",
+      "dependencies": [
+        "architecture-boundaries-contract",
+        "architecture-boundaries-observability",
+        "architecture-boundaries-state"
+      ],
+      "acceptance_criteria": [
+        "At least one measurable latency or throughput budget is defined.",
+        "Memory/CPU/storage constraints have a reproducible measurement method."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "architecture-boundaries-acceptance",
+      "subsystem": "architecture-boundaries",
+      "category": "verification",
+      "title": "Architecture boundaries: Independent acceptance gate",
+      "rationale": "Define process, module and service boundaries that constrain later implementation choices. A subsystem is not complete until independent tests verify behavior, failure handling and integration with its declared dependencies.",
+      "dependencies": [
+        "architecture-boundaries-failure",
+        "architecture-boundaries-observability",
+        "architecture-boundaries-performance",
+        "architecture-boundaries-security",
+        "architecture-boundaries-state",
+        "product-contract-acceptance"
+      ],
+      "acceptance_criteria": [
+        "Positive, negative and recovery cases are independently executable.",
+        "The gate fails closed and records evidence before downstream decisions are considered complete."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "configuration-boundary",
+      "subsystem": "configuration",
+      "category": "boundary",
+      "title": "Configuration: Responsibility boundary",
+      "rationale": "Own configuration sources, precedence, validation and environment-specific values. Make ownership, non-goals and hand-off points explicit before implementation choices can couple the subsystem to its neighbors.",
+      "dependencies": [
+        "architecture-boundaries-boundary"
+      ],
+      "acceptance_criteria": [
+        "Owned responsibilities and explicit non-goals are documented.",
+        "Every upstream and downstream hand-off has one accountable subsystem."
+      ],
+      "risk": "medium",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "configuration-contract",
+      "subsystem": "configuration",
+      "category": "interface",
+      "title": "Configuration: Interface and compatibility contract",
+      "rationale": "Own configuration sources, precedence, validation and environment-specific values. Stable inputs, outputs, versioning and compatibility rules are required before independently implemented pieces can be composed safely.",
+      "dependencies": [
+        "architecture-boundaries-contract",
+        "configuration-boundary"
+      ],
+      "acceptance_criteria": [
+        "Inputs, outputs, error semantics and versioning rules are machine-checkable.",
+        "Compatibility behavior is defined for one supported and one rejected case."
+      ],
+      "risk": "medium",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "configuration-state",
+      "subsystem": "configuration",
+      "category": "state",
+      "title": "Configuration: State ownership and lifecycle",
+      "rationale": "Own configuration sources, precedence, validation and environment-specific values. State must have one owner, persistence policy and lifecycle so retries, concurrency and restarts do not create contradictory sources of truth.",
+      "dependencies": [
+        "configuration-boundary",
+        "configuration-contract"
+      ],
+      "acceptance_criteria": [
+        "State owner, lifetime and persistence boundary are explicit.",
+        "Concurrent update and restart behavior have deterministic outcomes."
+      ],
+      "risk": "medium",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "configuration-failure",
+      "subsystem": "configuration",
+      "category": "failure_recovery",
+      "title": "Configuration: Failure classification and recovery",
+      "rationale": "Own configuration sources, precedence, validation and environment-specific values. Expected failures need bounded retries, rollback and escalation rules so autonomous execution changes strategy rather than looping.",
+      "dependencies": [
+        "configuration-contract",
+        "configuration-state"
+      ],
+      "acceptance_criteria": [
+        "Expected failure classes map to bounded recovery actions.",
+        "Repeated identical failure is detected and escalated instead of retried forever."
+      ],
+      "risk": "medium",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "configuration-security",
+      "subsystem": "configuration",
+      "category": "security",
+      "title": "Configuration: Security and trust boundary",
+      "rationale": "Own configuration sources, precedence, validation and environment-specific values. Untrusted inputs, credentials, permissions and privileged actions must be separated before implementation or tool execution begins.",
+      "dependencies": [
+        "configuration-boundary",
+        "configuration-contract"
+      ],
+      "acceptance_criteria": [
+        "Trusted and untrusted inputs are identified with explicit validation boundaries.",
+        "Secrets and privileged actions have least-privilege storage and execution rules."
+      ],
+      "risk": "medium",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "configuration-observability",
+      "subsystem": "configuration",
+      "category": "observability",
+      "title": "Configuration: Observability and evidence",
+      "rationale": "Own configuration sources, precedence, validation and environment-specific values. The subsystem needs structured evidence that distinguishes build success, runtime behavior and end-user task completion.",
+      "dependencies": [
+        "configuration-contract",
+        "configuration-failure"
+      ],
+      "acceptance_criteria": [
+        "Logs and metrics identify the subsystem, operation and failure class.",
+        "Acceptance evidence can distinguish successful construction from successful live behavior."
+      ],
+      "risk": "medium",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "configuration-performance",
+      "subsystem": "configuration",
+      "category": "performance",
+      "title": "Configuration: Performance and resource budget",
+      "rationale": "Own configuration sources, precedence, validation and environment-specific values. Latency, memory, CPU, storage and startup budgets prevent locally correct choices from making the composed application unusable.",
+      "dependencies": [
+        "configuration-contract",
+        "configuration-observability",
+        "configuration-state"
+      ],
+      "acceptance_criteria": [
+        "At least one measurable latency or throughput budget is defined.",
+        "Memory/CPU/storage constraints have a reproducible measurement method."
+      ],
+      "risk": "medium",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "configuration-acceptance",
+      "subsystem": "configuration",
+      "category": "verification",
+      "title": "Configuration: Independent acceptance gate",
+      "rationale": "Own configuration sources, precedence, validation and environment-specific values. A subsystem is not complete until independent tests verify behavior, failure handling and integration with its declared dependencies.",
+      "dependencies": [
+        "architecture-boundaries-acceptance",
+        "configuration-failure",
+        "configuration-observability",
+        "configuration-performance",
+        "configuration-security",
+        "configuration-state"
+      ],
+      "acceptance_criteria": [
+        "Positive, negative and recovery cases are independently executable.",
+        "The gate fails closed and records evidence before downstream decisions are considered complete."
+      ],
+      "risk": "medium",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "data-model-boundary",
+      "subsystem": "data-model",
+      "category": "boundary",
+      "title": "Data model: Responsibility boundary",
+      "rationale": "Define durable and transient data shapes, identity, migrations and retention. Make ownership, non-goals and hand-off points explicit before implementation choices can couple the subsystem to its neighbors.",
+      "dependencies": [
+        "architecture-boundaries-boundary"
+      ],
+      "acceptance_criteria": [
+        "Owned responsibilities and explicit non-goals are documented.",
+        "Every upstream and downstream hand-off has one accountable subsystem."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "data-model-contract",
+      "subsystem": "data-model",
+      "category": "interface",
+      "title": "Data model: Interface and compatibility contract",
+      "rationale": "Define durable and transient data shapes, identity, migrations and retention. Stable inputs, outputs, versioning and compatibility rules are required before independently implemented pieces can be composed safely.",
+      "dependencies": [
+        "architecture-boundaries-contract",
+        "data-model-boundary"
+      ],
+      "acceptance_criteria": [
+        "Inputs, outputs, error semantics and versioning rules are machine-checkable.",
+        "Compatibility behavior is defined for one supported and one rejected case."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "data-model-state",
+      "subsystem": "data-model",
+      "category": "state",
+      "title": "Data model: State ownership and lifecycle",
+      "rationale": "Define durable and transient data shapes, identity, migrations and retention. State must have one owner, persistence policy and lifecycle so retries, concurrency and restarts do not create contradictory sources of truth.",
+      "dependencies": [
+        "data-model-boundary",
+        "data-model-contract"
+      ],
+      "acceptance_criteria": [
+        "State owner, lifetime and persistence boundary are explicit.",
+        "Concurrent update and restart behavior have deterministic outcomes."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "data-model-failure",
+      "subsystem": "data-model",
+      "category": "failure_recovery",
+      "title": "Data model: Failure classification and recovery",
+      "rationale": "Define durable and transient data shapes, identity, migrations and retention. Expected failures need bounded retries, rollback and escalation rules so autonomous execution changes strategy rather than looping.",
+      "dependencies": [
+        "data-model-contract",
+        "data-model-state"
+      ],
+      "acceptance_criteria": [
+        "Expected failure classes map to bounded recovery actions.",
+        "Repeated identical failure is detected and escalated instead of retried forever."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "data-model-security",
+      "subsystem": "data-model",
+      "category": "security",
+      "title": "Data model: Security and trust boundary",
+      "rationale": "Define durable and transient data shapes, identity, migrations and retention. Untrusted inputs, credentials, permissions and privileged actions must be separated before implementation or tool execution begins.",
+      "dependencies": [
+        "data-model-boundary",
+        "data-model-contract"
+      ],
+      "acceptance_criteria": [
+        "Trusted and untrusted inputs are identified with explicit validation boundaries.",
+        "Secrets and privileged actions have least-privilege storage and execution rules."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "data-model-observability",
+      "subsystem": "data-model",
+      "category": "observability",
+      "title": "Data model: Observability and evidence",
+      "rationale": "Define durable and transient data shapes, identity, migrations and retention. The subsystem needs structured evidence that distinguishes build success, runtime behavior and end-user task completion.",
+      "dependencies": [
+        "data-model-contract",
+        "data-model-failure"
+      ],
+      "acceptance_criteria": [
+        "Logs and metrics identify the subsystem, operation and failure class.",
+        "Acceptance evidence can distinguish successful construction from successful live behavior."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "data-model-performance",
+      "subsystem": "data-model",
+      "category": "performance",
+      "title": "Data model: Performance and resource budget",
+      "rationale": "Define durable and transient data shapes, identity, migrations and retention. Latency, memory, CPU, storage and startup budgets prevent locally correct choices from making the composed application unusable.",
+      "dependencies": [
+        "data-model-contract",
+        "data-model-observability",
+        "data-model-state"
+      ],
+      "acceptance_criteria": [
+        "At least one measurable latency or throughput budget is defined.",
+        "Memory/CPU/storage constraints have a reproducible measurement method."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "data-model-acceptance",
+      "subsystem": "data-model",
+      "category": "verification",
+      "title": "Data model: Independent acceptance gate",
+      "rationale": "Define durable and transient data shapes, identity, migrations and retention. A subsystem is not complete until independent tests verify behavior, failure handling and integration with its declared dependencies.",
+      "dependencies": [
+        "architecture-boundaries-acceptance",
+        "data-model-failure",
+        "data-model-observability",
+        "data-model-performance",
+        "data-model-security",
+        "data-model-state"
+      ],
+      "acceptance_criteria": [
+        "Positive, negative and recovery cases are independently executable.",
+        "The gate fails closed and records evidence before downstream decisions are considered complete."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "api-boundary-boundary",
+      "subsystem": "api-boundary",
+      "category": "boundary",
+      "title": "API boundary: Responsibility boundary",
+      "rationale": "Define internal/external request contracts and compatibility rules. Make ownership, non-goals and hand-off points explicit before implementation choices can couple the subsystem to its neighbors.",
+      "dependencies": [
+        "architecture-boundaries-boundary",
+        "data-model-boundary"
+      ],
+      "acceptance_criteria": [
+        "Owned responsibilities and explicit non-goals are documented.",
+        "Every upstream and downstream hand-off has one accountable subsystem."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "api-boundary-contract",
+      "subsystem": "api-boundary",
+      "category": "interface",
+      "title": "API boundary: Interface and compatibility contract",
+      "rationale": "Define internal/external request contracts and compatibility rules. Stable inputs, outputs, versioning and compatibility rules are required before independently implemented pieces can be composed safely.",
+      "dependencies": [
+        "api-boundary-boundary",
+        "architecture-boundaries-contract",
+        "data-model-contract"
+      ],
+      "acceptance_criteria": [
+        "Inputs, outputs, error semantics and versioning rules are machine-checkable.",
+        "Compatibility behavior is defined for one supported and one rejected case."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "api-boundary-state",
+      "subsystem": "api-boundary",
+      "category": "state",
+      "title": "API boundary: State ownership and lifecycle",
+      "rationale": "Define internal/external request contracts and compatibility rules. State must have one owner, persistence policy and lifecycle so retries, concurrency and restarts do not create contradictory sources of truth.",
+      "dependencies": [
+        "api-boundary-boundary",
+        "api-boundary-contract"
+      ],
+      "acceptance_criteria": [
+        "State owner, lifetime and persistence boundary are explicit.",
+        "Concurrent update and restart behavior have deterministic outcomes."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "api-boundary-failure",
+      "subsystem": "api-boundary",
+      "category": "failure_recovery",
+      "title": "API boundary: Failure classification and recovery",
+      "rationale": "Define internal/external request contracts and compatibility rules. Expected failures need bounded retries, rollback and escalation rules so autonomous execution changes strategy rather than looping.",
+      "dependencies": [
+        "api-boundary-contract",
+        "api-boundary-state"
+      ],
+      "acceptance_criteria": [
+        "Expected failure classes map to bounded recovery actions.",
+        "Repeated identical failure is detected and escalated instead of retried forever."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "api-boundary-security",
+      "subsystem": "api-boundary",
+      "category": "security",
+      "title": "API boundary: Security and trust boundary",
+      "rationale": "Define internal/external request contracts and compatibility rules. Untrusted inputs, credentials, permissions and privileged actions must be separated before implementation or tool execution begins.",
+      "dependencies": [
+        "api-boundary-boundary",
+        "api-boundary-contract"
+      ],
+      "acceptance_criteria": [
+        "Trusted and untrusted inputs are identified with explicit validation boundaries.",
+        "Secrets and privileged actions have least-privilege storage and execution rules."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "api-boundary-observability",
+      "subsystem": "api-boundary",
+      "category": "observability",
+      "title": "API boundary: Observability and evidence",
+      "rationale": "Define internal/external request contracts and compatibility rules. The subsystem needs structured evidence that distinguishes build success, runtime behavior and end-user task completion.",
+      "dependencies": [
+        "api-boundary-contract",
+        "api-boundary-failure"
+      ],
+      "acceptance_criteria": [
+        "Logs and metrics identify the subsystem, operation and failure class.",
+        "Acceptance evidence can distinguish successful construction from successful live behavior."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "api-boundary-performance",
+      "subsystem": "api-boundary",
+      "category": "performance",
+      "title": "API boundary: Performance and resource budget",
+      "rationale": "Define internal/external request contracts and compatibility rules. Latency, memory, CPU, storage and startup budgets prevent locally correct choices from making the composed application unusable.",
+      "dependencies": [
+        "api-boundary-contract",
+        "api-boundary-observability",
+        "api-boundary-state"
+      ],
+      "acceptance_criteria": [
+        "At least one measurable latency or throughput budget is defined.",
+        "Memory/CPU/storage constraints have a reproducible measurement method."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "api-boundary-acceptance",
+      "subsystem": "api-boundary",
+      "category": "verification",
+      "title": "API boundary: Independent acceptance gate",
+      "rationale": "Define internal/external request contracts and compatibility rules. A subsystem is not complete until independent tests verify behavior, failure handling and integration with its declared dependencies.",
+      "dependencies": [
+        "api-boundary-failure",
+        "api-boundary-observability",
+        "api-boundary-performance",
+        "api-boundary-security",
+        "api-boundary-state",
+        "architecture-boundaries-acceptance",
+        "data-model-acceptance"
+      ],
+      "acceptance_criteria": [
+        "Positive, negative and recovery cases are independently executable.",
+        "The gate fails closed and records evidence before downstream decisions are considered complete."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "state-management-boundary",
+      "subsystem": "state-management",
+      "category": "boundary",
+      "title": "State management: Responsibility boundary",
+      "rationale": "Coordinate application state, concurrency, persistence and lifecycle. Make ownership, non-goals and hand-off points explicit before implementation choices can couple the subsystem to its neighbors.",
+      "dependencies": [
+        "configuration-boundary",
+        "data-model-boundary"
+      ],
+      "acceptance_criteria": [
+        "Owned responsibilities and explicit non-goals are documented.",
+        "Every upstream and downstream hand-off has one accountable subsystem."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "state-management-contract",
+      "subsystem": "state-management",
+      "category": "interface",
+      "title": "State management: Interface and compatibility contract",
+      "rationale": "Coordinate application state, concurrency, persistence and lifecycle. Stable inputs, outputs, versioning and compatibility rules are required before independently implemented pieces can be composed safely.",
+      "dependencies": [
+        "configuration-contract",
+        "data-model-contract",
+        "state-management-boundary"
+      ],
+      "acceptance_criteria": [
+        "Inputs, outputs, error semantics and versioning rules are machine-checkable.",
+        "Compatibility behavior is defined for one supported and one rejected case."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "state-management-state",
+      "subsystem": "state-management",
+      "category": "state",
+      "title": "State management: State ownership and lifecycle",
+      "rationale": "Coordinate application state, concurrency, persistence and lifecycle. State must have one owner, persistence policy and lifecycle so retries, concurrency and restarts do not create contradictory sources of truth.",
+      "dependencies": [
+        "state-management-boundary",
+        "state-management-contract"
+      ],
+      "acceptance_criteria": [
+        "State owner, lifetime and persistence boundary are explicit.",
+        "Concurrent update and restart behavior have deterministic outcomes."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "state-management-failure",
+      "subsystem": "state-management",
+      "category": "failure_recovery",
+      "title": "State management: Failure classification and recovery",
+      "rationale": "Coordinate application state, concurrency, persistence and lifecycle. Expected failures need bounded retries, rollback and escalation rules so autonomous execution changes strategy rather than looping.",
+      "dependencies": [
+        "state-management-contract",
+        "state-management-state"
+      ],
+      "acceptance_criteria": [
+        "Expected failure classes map to bounded recovery actions.",
+        "Repeated identical failure is detected and escalated instead of retried forever."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "state-management-security",
+      "subsystem": "state-management",
+      "category": "security",
+      "title": "State management: Security and trust boundary",
+      "rationale": "Coordinate application state, concurrency, persistence and lifecycle. Untrusted inputs, credentials, permissions and privileged actions must be separated before implementation or tool execution begins.",
+      "dependencies": [
+        "state-management-boundary",
+        "state-management-contract"
+      ],
+      "acceptance_criteria": [
+        "Trusted and untrusted inputs are identified with explicit validation boundaries.",
+        "Secrets and privileged actions have least-privilege storage and execution rules."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "state-management-observability",
+      "subsystem": "state-management",
+      "category": "observability",
+      "title": "State management: Observability and evidence",
+      "rationale": "Coordinate application state, concurrency, persistence and lifecycle. The subsystem needs structured evidence that distinguishes build success, runtime behavior and end-user task completion.",
+      "dependencies": [
+        "state-management-contract",
+        "state-management-failure"
+      ],
+      "acceptance_criteria": [
+        "Logs and metrics identify the subsystem, operation and failure class.",
+        "Acceptance evidence can distinguish successful construction from successful live behavior."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "state-management-performance",
+      "subsystem": "state-management",
+      "category": "performance",
+      "title": "State management: Performance and resource budget",
+      "rationale": "Coordinate application state, concurrency, persistence and lifecycle. Latency, memory, CPU, storage and startup budgets prevent locally correct choices from making the composed application unusable.",
+      "dependencies": [
+        "state-management-contract",
+        "state-management-observability",
+        "state-management-state"
+      ],
+      "acceptance_criteria": [
+        "At least one measurable latency or throughput budget is defined.",
+        "Memory/CPU/storage constraints have a reproducible measurement method."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "state-management-acceptance",
+      "subsystem": "state-management",
+      "category": "verification",
+      "title": "State management: Independent acceptance gate",
+      "rationale": "Coordinate application state, concurrency, persistence and lifecycle. A subsystem is not complete until independent tests verify behavior, failure handling and integration with its declared dependencies.",
+      "dependencies": [
+        "configuration-acceptance",
+        "data-model-acceptance",
+        "state-management-failure",
+        "state-management-observability",
+        "state-management-performance",
+        "state-management-security",
+        "state-management-state"
+      ],
+      "acceptance_criteria": [
+        "Positive, negative and recovery cases are independently executable.",
+        "The gate fails closed and records evidence before downstream decisions are considered complete."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "error-handling-boundary",
+      "subsystem": "error-handling",
+      "category": "boundary",
+      "title": "Error handling: Responsibility boundary",
+      "rationale": "Classify failures and provide bounded recovery and escalation semantics. Make ownership, non-goals and hand-off points explicit before implementation choices can couple the subsystem to its neighbors.",
+      "dependencies": [
+        "api-boundary-boundary",
+        "state-management-boundary"
+      ],
+      "acceptance_criteria": [
+        "Owned responsibilities and explicit non-goals are documented.",
+        "Every upstream and downstream hand-off has one accountable subsystem."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "error-handling-contract",
+      "subsystem": "error-handling",
+      "category": "interface",
+      "title": "Error handling: Interface and compatibility contract",
+      "rationale": "Classify failures and provide bounded recovery and escalation semantics. Stable inputs, outputs, versioning and compatibility rules are required before independently implemented pieces can be composed safely.",
+      "dependencies": [
+        "api-boundary-contract",
+        "error-handling-boundary",
+        "state-management-contract"
+      ],
+      "acceptance_criteria": [
+        "Inputs, outputs, error semantics and versioning rules are machine-checkable.",
+        "Compatibility behavior is defined for one supported and one rejected case."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "error-handling-state",
+      "subsystem": "error-handling",
+      "category": "state",
+      "title": "Error handling: State ownership and lifecycle",
+      "rationale": "Classify failures and provide bounded recovery and escalation semantics. State must have one owner, persistence policy and lifecycle so retries, concurrency and restarts do not create contradictory sources of truth.",
+      "dependencies": [
+        "error-handling-boundary",
+        "error-handling-contract"
+      ],
+      "acceptance_criteria": [
+        "State owner, lifetime and persistence boundary are explicit.",
+        "Concurrent update and restart behavior have deterministic outcomes."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "error-handling-failure",
+      "subsystem": "error-handling",
+      "category": "failure_recovery",
+      "title": "Error handling: Failure classification and recovery",
+      "rationale": "Classify failures and provide bounded recovery and escalation semantics. Expected failures need bounded retries, rollback and escalation rules so autonomous execution changes strategy rather than looping.",
+      "dependencies": [
+        "error-handling-contract",
+        "error-handling-state"
+      ],
+      "acceptance_criteria": [
+        "Expected failure classes map to bounded recovery actions.",
+        "Repeated identical failure is detected and escalated instead of retried forever."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "error-handling-security",
+      "subsystem": "error-handling",
+      "category": "security",
+      "title": "Error handling: Security and trust boundary",
+      "rationale": "Classify failures and provide bounded recovery and escalation semantics. Untrusted inputs, credentials, permissions and privileged actions must be separated before implementation or tool execution begins.",
+      "dependencies": [
+        "error-handling-boundary",
+        "error-handling-contract"
+      ],
+      "acceptance_criteria": [
+        "Trusted and untrusted inputs are identified with explicit validation boundaries.",
+        "Secrets and privileged actions have least-privilege storage and execution rules."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "error-handling-observability",
+      "subsystem": "error-handling",
+      "category": "observability",
+      "title": "Error handling: Observability and evidence",
+      "rationale": "Classify failures and provide bounded recovery and escalation semantics. The subsystem needs structured evidence that distinguishes build success, runtime behavior and end-user task completion.",
+      "dependencies": [
+        "error-handling-contract",
+        "error-handling-failure"
+      ],
+      "acceptance_criteria": [
+        "Logs and metrics identify the subsystem, operation and failure class.",
+        "Acceptance evidence can distinguish successful construction from successful live behavior."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "error-handling-performance",
+      "subsystem": "error-handling",
+      "category": "performance",
+      "title": "Error handling: Performance and resource budget",
+      "rationale": "Classify failures and provide bounded recovery and escalation semantics. Latency, memory, CPU, storage and startup budgets prevent locally correct choices from making the composed application unusable.",
+      "dependencies": [
+        "error-handling-contract",
+        "error-handling-observability",
+        "error-handling-state"
+      ],
+      "acceptance_criteria": [
+        "At least one measurable latency or throughput budget is defined.",
+        "Memory/CPU/storage constraints have a reproducible measurement method."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "error-handling-acceptance",
+      "subsystem": "error-handling",
+      "category": "verification",
+      "title": "Error handling: Independent acceptance gate",
+      "rationale": "Classify failures and provide bounded recovery and escalation semantics. A subsystem is not complete until independent tests verify behavior, failure handling and integration with its declared dependencies.",
+      "dependencies": [
+        "api-boundary-acceptance",
+        "error-handling-failure",
+        "error-handling-observability",
+        "error-handling-performance",
+        "error-handling-security",
+        "error-handling-state",
+        "state-management-acceptance"
+      ],
+      "acceptance_criteria": [
+        "Positive, negative and recovery cases are independently executable.",
+        "The gate fails closed and records evidence before downstream decisions are considered complete."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "security-boundary",
+      "subsystem": "security",
+      "category": "boundary",
+      "title": "Application security: Responsibility boundary",
+      "rationale": "Establish trust boundaries, secret handling, permissions and abuse resistance. Make ownership, non-goals and hand-off points explicit before implementation choices can couple the subsystem to its neighbors.",
+      "dependencies": [
+        "architecture-boundaries-boundary",
+        "configuration-boundary"
+      ],
+      "acceptance_criteria": [
+        "Owned responsibilities and explicit non-goals are documented.",
+        "Every upstream and downstream hand-off has one accountable subsystem."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "security-contract",
+      "subsystem": "security",
+      "category": "interface",
+      "title": "Application security: Interface and compatibility contract",
+      "rationale": "Establish trust boundaries, secret handling, permissions and abuse resistance. Stable inputs, outputs, versioning and compatibility rules are required before independently implemented pieces can be composed safely.",
+      "dependencies": [
+        "architecture-boundaries-contract",
+        "configuration-contract",
+        "security-boundary"
+      ],
+      "acceptance_criteria": [
+        "Inputs, outputs, error semantics and versioning rules are machine-checkable.",
+        "Compatibility behavior is defined for one supported and one rejected case."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "security-state",
+      "subsystem": "security",
+      "category": "state",
+      "title": "Application security: State ownership and lifecycle",
+      "rationale": "Establish trust boundaries, secret handling, permissions and abuse resistance. State must have one owner, persistence policy and lifecycle so retries, concurrency and restarts do not create contradictory sources of truth.",
+      "dependencies": [
+        "security-boundary",
+        "security-contract"
+      ],
+      "acceptance_criteria": [
+        "State owner, lifetime and persistence boundary are explicit.",
+        "Concurrent update and restart behavior have deterministic outcomes."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "security-failure",
+      "subsystem": "security",
+      "category": "failure_recovery",
+      "title": "Application security: Failure classification and recovery",
+      "rationale": "Establish trust boundaries, secret handling, permissions and abuse resistance. Expected failures need bounded retries, rollback and escalation rules so autonomous execution changes strategy rather than looping.",
+      "dependencies": [
+        "security-contract",
+        "security-state"
+      ],
+      "acceptance_criteria": [
+        "Expected failure classes map to bounded recovery actions.",
+        "Repeated identical failure is detected and escalated instead of retried forever."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "security-security",
+      "subsystem": "security",
+      "category": "security",
+      "title": "Application security: Security and trust boundary",
+      "rationale": "Establish trust boundaries, secret handling, permissions and abuse resistance. Untrusted inputs, credentials, permissions and privileged actions must be separated before implementation or tool execution begins.",
+      "dependencies": [
+        "security-boundary",
+        "security-contract"
+      ],
+      "acceptance_criteria": [
+        "Trusted and untrusted inputs are identified with explicit validation boundaries.",
+        "Secrets and privileged actions have least-privilege storage and execution rules."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "security-observability",
+      "subsystem": "security",
+      "category": "observability",
+      "title": "Application security: Observability and evidence",
+      "rationale": "Establish trust boundaries, secret handling, permissions and abuse resistance. The subsystem needs structured evidence that distinguishes build success, runtime behavior and end-user task completion.",
+      "dependencies": [
+        "security-contract",
+        "security-failure"
+      ],
+      "acceptance_criteria": [
+        "Logs and metrics identify the subsystem, operation and failure class.",
+        "Acceptance evidence can distinguish successful construction from successful live behavior."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "security-performance",
+      "subsystem": "security",
+      "category": "performance",
+      "title": "Application security: Performance and resource budget",
+      "rationale": "Establish trust boundaries, secret handling, permissions and abuse resistance. Latency, memory, CPU, storage and startup budgets prevent locally correct choices from making the composed application unusable.",
+      "dependencies": [
+        "security-contract",
+        "security-observability",
+        "security-state"
+      ],
+      "acceptance_criteria": [
+        "At least one measurable latency or throughput budget is defined.",
+        "Memory/CPU/storage constraints have a reproducible measurement method."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "security-acceptance",
+      "subsystem": "security",
+      "category": "verification",
+      "title": "Application security: Independent acceptance gate",
+      "rationale": "Establish trust boundaries, secret handling, permissions and abuse resistance. A subsystem is not complete until independent tests verify behavior, failure handling and integration with its declared dependencies.",
+      "dependencies": [
+        "architecture-boundaries-acceptance",
+        "configuration-acceptance",
+        "security-failure",
+        "security-observability",
+        "security-performance",
+        "security-security",
+        "security-state"
+      ],
+      "acceptance_criteria": [
+        "Positive, negative and recovery cases are independently executable.",
+        "The gate fails closed and records evidence before downstream decisions are considered complete."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "observability-boundary",
+      "subsystem": "observability",
+      "category": "boundary",
+      "title": "Observability: Responsibility boundary",
+      "rationale": "Provide logs, traces, metrics and evidence for implementation and live behavior. Make ownership, non-goals and hand-off points explicit before implementation choices can couple the subsystem to its neighbors.",
+      "dependencies": [
+        "error-handling-boundary",
+        "security-boundary"
+      ],
+      "acceptance_criteria": [
+        "Owned responsibilities and explicit non-goals are documented.",
+        "Every upstream and downstream hand-off has one accountable subsystem."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "observability-contract",
+      "subsystem": "observability",
+      "category": "interface",
+      "title": "Observability: Interface and compatibility contract",
+      "rationale": "Provide logs, traces, metrics and evidence for implementation and live behavior. Stable inputs, outputs, versioning and compatibility rules are required before independently implemented pieces can be composed safely.",
+      "dependencies": [
+        "error-handling-contract",
+        "observability-boundary",
+        "security-contract"
+      ],
+      "acceptance_criteria": [
+        "Inputs, outputs, error semantics and versioning rules are machine-checkable.",
+        "Compatibility behavior is defined for one supported and one rejected case."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "observability-state",
+      "subsystem": "observability",
+      "category": "state",
+      "title": "Observability: State ownership and lifecycle",
+      "rationale": "Provide logs, traces, metrics and evidence for implementation and live behavior. State must have one owner, persistence policy and lifecycle so retries, concurrency and restarts do not create contradictory sources of truth.",
+      "dependencies": [
+        "observability-boundary",
+        "observability-contract"
+      ],
+      "acceptance_criteria": [
+        "State owner, lifetime and persistence boundary are explicit.",
+        "Concurrent update and restart behavior have deterministic outcomes."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "observability-failure",
+      "subsystem": "observability",
+      "category": "failure_recovery",
+      "title": "Observability: Failure classification and recovery",
+      "rationale": "Provide logs, traces, metrics and evidence for implementation and live behavior. Expected failures need bounded retries, rollback and escalation rules so autonomous execution changes strategy rather than looping.",
+      "dependencies": [
+        "observability-contract",
+        "observability-state"
+      ],
+      "acceptance_criteria": [
+        "Expected failure classes map to bounded recovery actions.",
+        "Repeated identical failure is detected and escalated instead of retried forever."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "observability-security",
+      "subsystem": "observability",
+      "category": "security",
+      "title": "Observability: Security and trust boundary",
+      "rationale": "Provide logs, traces, metrics and evidence for implementation and live behavior. Untrusted inputs, credentials, permissions and privileged actions must be separated before implementation or tool execution begins.",
+      "dependencies": [
+        "observability-boundary",
+        "observability-contract"
+      ],
+      "acceptance_criteria": [
+        "Trusted and untrusted inputs are identified with explicit validation boundaries.",
+        "Secrets and privileged actions have least-privilege storage and execution rules."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "observability-observability",
+      "subsystem": "observability",
+      "category": "observability",
+      "title": "Observability: Observability and evidence",
+      "rationale": "Provide logs, traces, metrics and evidence for implementation and live behavior. The subsystem needs structured evidence that distinguishes build success, runtime behavior and end-user task completion.",
+      "dependencies": [
+        "observability-contract",
+        "observability-failure"
+      ],
+      "acceptance_criteria": [
+        "Logs and metrics identify the subsystem, operation and failure class.",
+        "Acceptance evidence can distinguish successful construction from successful live behavior."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "observability-performance",
+      "subsystem": "observability",
+      "category": "performance",
+      "title": "Observability: Performance and resource budget",
+      "rationale": "Provide logs, traces, metrics and evidence for implementation and live behavior. Latency, memory, CPU, storage and startup budgets prevent locally correct choices from making the composed application unusable.",
+      "dependencies": [
+        "observability-contract",
+        "observability-observability",
+        "observability-state"
+      ],
+      "acceptance_criteria": [
+        "At least one measurable latency or throughput budget is defined.",
+        "Memory/CPU/storage constraints have a reproducible measurement method."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "observability-acceptance",
+      "subsystem": "observability",
+      "category": "verification",
+      "title": "Observability: Independent acceptance gate",
+      "rationale": "Provide logs, traces, metrics and evidence for implementation and live behavior. A subsystem is not complete until independent tests verify behavior, failure handling and integration with its declared dependencies.",
+      "dependencies": [
+        "error-handling-acceptance",
+        "observability-failure",
+        "observability-observability",
+        "observability-performance",
+        "observability-security",
+        "observability-state",
+        "security-acceptance"
+      ],
+      "acceptance_criteria": [
+        "Positive, negative and recovery cases are independently executable.",
+        "The gate fails closed and records evidence before downstream decisions are considered complete."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "performance-boundary",
+      "subsystem": "performance",
+      "category": "boundary",
+      "title": "Performance: Responsibility boundary",
+      "rationale": "Establish measurable latency, throughput, memory and startup budgets. Make ownership, non-goals and hand-off points explicit before implementation choices can couple the subsystem to its neighbors.",
+      "dependencies": [
+        "observability-boundary",
+        "state-management-boundary"
+      ],
+      "acceptance_criteria": [
+        "Owned responsibilities and explicit non-goals are documented.",
+        "Every upstream and downstream hand-off has one accountable subsystem."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "performance-contract",
+      "subsystem": "performance",
+      "category": "interface",
+      "title": "Performance: Interface and compatibility contract",
+      "rationale": "Establish measurable latency, throughput, memory and startup budgets. Stable inputs, outputs, versioning and compatibility rules are required before independently implemented pieces can be composed safely.",
+      "dependencies": [
+        "observability-contract",
+        "performance-boundary",
+        "state-management-contract"
+      ],
+      "acceptance_criteria": [
+        "Inputs, outputs, error semantics and versioning rules are machine-checkable.",
+        "Compatibility behavior is defined for one supported and one rejected case."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "performance-state",
+      "subsystem": "performance",
+      "category": "state",
+      "title": "Performance: State ownership and lifecycle",
+      "rationale": "Establish measurable latency, throughput, memory and startup budgets. State must have one owner, persistence policy and lifecycle so retries, concurrency and restarts do not create contradictory sources of truth.",
+      "dependencies": [
+        "performance-boundary",
+        "performance-contract"
+      ],
+      "acceptance_criteria": [
+        "State owner, lifetime and persistence boundary are explicit.",
+        "Concurrent update and restart behavior have deterministic outcomes."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "performance-failure",
+      "subsystem": "performance",
+      "category": "failure_recovery",
+      "title": "Performance: Failure classification and recovery",
+      "rationale": "Establish measurable latency, throughput, memory and startup budgets. Expected failures need bounded retries, rollback and escalation rules so autonomous execution changes strategy rather than looping.",
+      "dependencies": [
+        "performance-contract",
+        "performance-state"
+      ],
+      "acceptance_criteria": [
+        "Expected failure classes map to bounded recovery actions.",
+        "Repeated identical failure is detected and escalated instead of retried forever."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "performance-security",
+      "subsystem": "performance",
+      "category": "security",
+      "title": "Performance: Security and trust boundary",
+      "rationale": "Establish measurable latency, throughput, memory and startup budgets. Untrusted inputs, credentials, permissions and privileged actions must be separated before implementation or tool execution begins.",
+      "dependencies": [
+        "performance-boundary",
+        "performance-contract"
+      ],
+      "acceptance_criteria": [
+        "Trusted and untrusted inputs are identified with explicit validation boundaries.",
+        "Secrets and privileged actions have least-privilege storage and execution rules."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "performance-observability",
+      "subsystem": "performance",
+      "category": "observability",
+      "title": "Performance: Observability and evidence",
+      "rationale": "Establish measurable latency, throughput, memory and startup budgets. The subsystem needs structured evidence that distinguishes build success, runtime behavior and end-user task completion.",
+      "dependencies": [
+        "performance-contract",
+        "performance-failure"
+      ],
+      "acceptance_criteria": [
+        "Logs and metrics identify the subsystem, operation and failure class.",
+        "Acceptance evidence can distinguish successful construction from successful live behavior."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "performance-performance",
+      "subsystem": "performance",
+      "category": "performance",
+      "title": "Performance: Performance and resource budget",
+      "rationale": "Establish measurable latency, throughput, memory and startup budgets. Latency, memory, CPU, storage and startup budgets prevent locally correct choices from making the composed application unusable.",
+      "dependencies": [
+        "performance-contract",
+        "performance-observability",
+        "performance-state"
+      ],
+      "acceptance_criteria": [
+        "At least one measurable latency or throughput budget is defined.",
+        "Memory/CPU/storage constraints have a reproducible measurement method."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "performance-acceptance",
+      "subsystem": "performance",
+      "category": "verification",
+      "title": "Performance: Independent acceptance gate",
+      "rationale": "Establish measurable latency, throughput, memory and startup budgets. A subsystem is not complete until independent tests verify behavior, failure handling and integration with its declared dependencies.",
+      "dependencies": [
+        "observability-acceptance",
+        "performance-failure",
+        "performance-observability",
+        "performance-performance",
+        "performance-security",
+        "performance-state",
+        "state-management-acceptance"
+      ],
+      "acceptance_criteria": [
+        "Positive, negative and recovery cases are independently executable.",
+        "The gate fails closed and records evidence before downstream decisions are considered complete."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "testing-boundary",
+      "subsystem": "testing",
+      "category": "boundary",
+      "title": "Testing strategy: Responsibility boundary",
+      "rationale": "Define unit, integration, system, negative and recovery acceptance layers. Make ownership, non-goals and hand-off points explicit before implementation choices can couple the subsystem to its neighbors.",
+      "dependencies": [
+        "api-boundary-boundary",
+        "error-handling-boundary",
+        "inferred-javascript-even-check-consumer-boundary",
+        "inferred-python-roman-to-integer-producer-boundary",
+        "security-boundary"
+      ],
+      "acceptance_criteria": [
+        "Owned responsibilities and explicit non-goals are documented.",
+        "Every upstream and downstream hand-off has one accountable subsystem."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "testing-contract",
+      "subsystem": "testing",
+      "category": "interface",
+      "title": "Testing strategy: Interface and compatibility contract",
+      "rationale": "Define unit, integration, system, negative and recovery acceptance layers. Stable inputs, outputs, versioning and compatibility rules are required before independently implemented pieces can be composed safely.",
+      "dependencies": [
+        "api-boundary-contract",
+        "error-handling-contract",
+        "inferred-javascript-even-check-consumer-contract",
+        "inferred-python-roman-to-integer-producer-contract",
+        "security-contract",
+        "testing-boundary"
+      ],
+      "acceptance_criteria": [
+        "Inputs, outputs, error semantics and versioning rules are machine-checkable.",
+        "Compatibility behavior is defined for one supported and one rejected case."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "testing-state",
+      "subsystem": "testing",
+      "category": "state",
+      "title": "Testing strategy: State ownership and lifecycle",
+      "rationale": "Define unit, integration, system, negative and recovery acceptance layers. State must have one owner, persistence policy and lifecycle so retries, concurrency and restarts do not create contradictory sources of truth.",
+      "dependencies": [
+        "testing-boundary",
+        "testing-contract"
+      ],
+      "acceptance_criteria": [
+        "State owner, lifetime and persistence boundary are explicit.",
+        "Concurrent update and restart behavior have deterministic outcomes."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "testing-failure",
+      "subsystem": "testing",
+      "category": "failure_recovery",
+      "title": "Testing strategy: Failure classification and recovery",
+      "rationale": "Define unit, integration, system, negative and recovery acceptance layers. Expected failures need bounded retries, rollback and escalation rules so autonomous execution changes strategy rather than looping.",
+      "dependencies": [
+        "testing-contract",
+        "testing-state"
+      ],
+      "acceptance_criteria": [
+        "Expected failure classes map to bounded recovery actions.",
+        "Repeated identical failure is detected and escalated instead of retried forever."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "testing-security",
+      "subsystem": "testing",
+      "category": "security",
+      "title": "Testing strategy: Security and trust boundary",
+      "rationale": "Define unit, integration, system, negative and recovery acceptance layers. Untrusted inputs, credentials, permissions and privileged actions must be separated before implementation or tool execution begins.",
+      "dependencies": [
+        "testing-boundary",
+        "testing-contract"
+      ],
+      "acceptance_criteria": [
+        "Trusted and untrusted inputs are identified with explicit validation boundaries.",
+        "Secrets and privileged actions have least-privilege storage and execution rules."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "testing-observability",
+      "subsystem": "testing",
+      "category": "observability",
+      "title": "Testing strategy: Observability and evidence",
+      "rationale": "Define unit, integration, system, negative and recovery acceptance layers. The subsystem needs structured evidence that distinguishes build success, runtime behavior and end-user task completion.",
+      "dependencies": [
+        "testing-contract",
+        "testing-failure"
+      ],
+      "acceptance_criteria": [
+        "Logs and metrics identify the subsystem, operation and failure class.",
+        "Acceptance evidence can distinguish successful construction from successful live behavior."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "testing-performance",
+      "subsystem": "testing",
+      "category": "performance",
+      "title": "Testing strategy: Performance and resource budget",
+      "rationale": "Define unit, integration, system, negative and recovery acceptance layers. Latency, memory, CPU, storage and startup budgets prevent locally correct choices from making the composed application unusable.",
+      "dependencies": [
+        "testing-contract",
+        "testing-observability",
+        "testing-state"
+      ],
+      "acceptance_criteria": [
+        "At least one measurable latency or throughput budget is defined.",
+        "Memory/CPU/storage constraints have a reproducible measurement method."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "testing-acceptance",
+      "subsystem": "testing",
+      "category": "verification",
+      "title": "Testing strategy: Independent acceptance gate",
+      "rationale": "Define unit, integration, system, negative and recovery acceptance layers. A subsystem is not complete until independent tests verify behavior, failure handling and integration with its declared dependencies.",
+      "dependencies": [
+        "api-boundary-acceptance",
+        "error-handling-acceptance",
+        "inferred-javascript-even-check-consumer-acceptance",
+        "inferred-python-roman-to-integer-producer-acceptance",
+        "security-acceptance",
+        "testing-failure",
+        "testing-observability",
+        "testing-performance",
+        "testing-security",
+        "testing-state"
+      ],
+      "acceptance_criteria": [
+        "Positive, negative and recovery cases are independently executable.",
+        "The gate fails closed and records evidence before downstream decisions are considered complete."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "build-system-boundary",
+      "subsystem": "build-system",
+      "category": "boundary",
+      "title": "Build system: Responsibility boundary",
+      "rationale": "Make builds reproducible, pinned and diagnosable across supported environments. Make ownership, non-goals and hand-off points explicit before implementation choices can couple the subsystem to its neighbors.",
+      "dependencies": [
+        "configuration-boundary",
+        "testing-boundary"
+      ],
+      "acceptance_criteria": [
+        "Owned responsibilities and explicit non-goals are documented.",
+        "Every upstream and downstream hand-off has one accountable subsystem."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "build-system-contract",
+      "subsystem": "build-system",
+      "category": "interface",
+      "title": "Build system: Interface and compatibility contract",
+      "rationale": "Make builds reproducible, pinned and diagnosable across supported environments. Stable inputs, outputs, versioning and compatibility rules are required before independently implemented pieces can be composed safely.",
+      "dependencies": [
+        "build-system-boundary",
+        "configuration-contract",
+        "testing-contract"
+      ],
+      "acceptance_criteria": [
+        "Inputs, outputs, error semantics and versioning rules are machine-checkable.",
+        "Compatibility behavior is defined for one supported and one rejected case."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "build-system-state",
+      "subsystem": "build-system",
+      "category": "state",
+      "title": "Build system: State ownership and lifecycle",
+      "rationale": "Make builds reproducible, pinned and diagnosable across supported environments. State must have one owner, persistence policy and lifecycle so retries, concurrency and restarts do not create contradictory sources of truth.",
+      "dependencies": [
+        "build-system-boundary",
+        "build-system-contract"
+      ],
+      "acceptance_criteria": [
+        "State owner, lifetime and persistence boundary are explicit.",
+        "Concurrent update and restart behavior have deterministic outcomes."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "build-system-failure",
+      "subsystem": "build-system",
+      "category": "failure_recovery",
+      "title": "Build system: Failure classification and recovery",
+      "rationale": "Make builds reproducible, pinned and diagnosable across supported environments. Expected failures need bounded retries, rollback and escalation rules so autonomous execution changes strategy rather than looping.",
+      "dependencies": [
+        "build-system-contract",
+        "build-system-state"
+      ],
+      "acceptance_criteria": [
+        "Expected failure classes map to bounded recovery actions.",
+        "Repeated identical failure is detected and escalated instead of retried forever."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "build-system-security",
+      "subsystem": "build-system",
+      "category": "security",
+      "title": "Build system: Security and trust boundary",
+      "rationale": "Make builds reproducible, pinned and diagnosable across supported environments. Untrusted inputs, credentials, permissions and privileged actions must be separated before implementation or tool execution begins.",
+      "dependencies": [
+        "build-system-boundary",
+        "build-system-contract"
+      ],
+      "acceptance_criteria": [
+        "Trusted and untrusted inputs are identified with explicit validation boundaries.",
+        "Secrets and privileged actions have least-privilege storage and execution rules."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "build-system-observability",
+      "subsystem": "build-system",
+      "category": "observability",
+      "title": "Build system: Observability and evidence",
+      "rationale": "Make builds reproducible, pinned and diagnosable across supported environments. The subsystem needs structured evidence that distinguishes build success, runtime behavior and end-user task completion.",
+      "dependencies": [
+        "build-system-contract",
+        "build-system-failure"
+      ],
+      "acceptance_criteria": [
+        "Logs and metrics identify the subsystem, operation and failure class.",
+        "Acceptance evidence can distinguish successful construction from successful live behavior."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "build-system-performance",
+      "subsystem": "build-system",
+      "category": "performance",
+      "title": "Build system: Performance and resource budget",
+      "rationale": "Make builds reproducible, pinned and diagnosable across supported environments. Latency, memory, CPU, storage and startup budgets prevent locally correct choices from making the composed application unusable.",
+      "dependencies": [
+        "build-system-contract",
+        "build-system-observability",
+        "build-system-state"
+      ],
+      "acceptance_criteria": [
+        "At least one measurable latency or throughput budget is defined.",
+        "Memory/CPU/storage constraints have a reproducible measurement method."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "build-system-acceptance",
+      "subsystem": "build-system",
+      "category": "verification",
+      "title": "Build system: Independent acceptance gate",
+      "rationale": "Make builds reproducible, pinned and diagnosable across supported environments. A subsystem is not complete until independent tests verify behavior, failure handling and integration with its declared dependencies.",
+      "dependencies": [
+        "build-system-failure",
+        "build-system-observability",
+        "build-system-performance",
+        "build-system-security",
+        "build-system-state",
+        "configuration-acceptance",
+        "testing-acceptance"
+      ],
+      "acceptance_criteria": [
+        "Positive, negative and recovery cases are independently executable.",
+        "The gate fails closed and records evidence before downstream decisions are considered complete."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "release-boundary",
+      "subsystem": "release",
+      "category": "boundary",
+      "title": "Release: Responsibility boundary",
+      "rationale": "Define artifact production, versioning, provenance, signing and rollback. Make ownership, non-goals and hand-off points explicit before implementation choices can couple the subsystem to its neighbors.",
+      "dependencies": [
+        "build-system-boundary",
+        "observability-boundary",
+        "security-boundary"
+      ],
+      "acceptance_criteria": [
+        "Owned responsibilities and explicit non-goals are documented.",
+        "Every upstream and downstream hand-off has one accountable subsystem."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "release-contract",
+      "subsystem": "release",
+      "category": "interface",
+      "title": "Release: Interface and compatibility contract",
+      "rationale": "Define artifact production, versioning, provenance, signing and rollback. Stable inputs, outputs, versioning and compatibility rules are required before independently implemented pieces can be composed safely.",
+      "dependencies": [
+        "build-system-contract",
+        "observability-contract",
+        "release-boundary",
+        "security-contract"
+      ],
+      "acceptance_criteria": [
+        "Inputs, outputs, error semantics and versioning rules are machine-checkable.",
+        "Compatibility behavior is defined for one supported and one rejected case."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "release-state",
+      "subsystem": "release",
+      "category": "state",
+      "title": "Release: State ownership and lifecycle",
+      "rationale": "Define artifact production, versioning, provenance, signing and rollback. State must have one owner, persistence policy and lifecycle so retries, concurrency and restarts do not create contradictory sources of truth.",
+      "dependencies": [
+        "release-boundary",
+        "release-contract"
+      ],
+      "acceptance_criteria": [
+        "State owner, lifetime and persistence boundary are explicit.",
+        "Concurrent update and restart behavior have deterministic outcomes."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "release-failure",
+      "subsystem": "release",
+      "category": "failure_recovery",
+      "title": "Release: Failure classification and recovery",
+      "rationale": "Define artifact production, versioning, provenance, signing and rollback. Expected failures need bounded retries, rollback and escalation rules so autonomous execution changes strategy rather than looping.",
+      "dependencies": [
+        "release-contract",
+        "release-state"
+      ],
+      "acceptance_criteria": [
+        "Expected failure classes map to bounded recovery actions.",
+        "Repeated identical failure is detected and escalated instead of retried forever."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "release-security",
+      "subsystem": "release",
+      "category": "security",
+      "title": "Release: Security and trust boundary",
+      "rationale": "Define artifact production, versioning, provenance, signing and rollback. Untrusted inputs, credentials, permissions and privileged actions must be separated before implementation or tool execution begins.",
+      "dependencies": [
+        "release-boundary",
+        "release-contract"
+      ],
+      "acceptance_criteria": [
+        "Trusted and untrusted inputs are identified with explicit validation boundaries.",
+        "Secrets and privileged actions have least-privilege storage and execution rules."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "release-observability",
+      "subsystem": "release",
+      "category": "observability",
+      "title": "Release: Observability and evidence",
+      "rationale": "Define artifact production, versioning, provenance, signing and rollback. The subsystem needs structured evidence that distinguishes build success, runtime behavior and end-user task completion.",
+      "dependencies": [
+        "release-contract",
+        "release-failure"
+      ],
+      "acceptance_criteria": [
+        "Logs and metrics identify the subsystem, operation and failure class.",
+        "Acceptance evidence can distinguish successful construction from successful live behavior."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "release-performance",
+      "subsystem": "release",
+      "category": "performance",
+      "title": "Release: Performance and resource budget",
+      "rationale": "Define artifact production, versioning, provenance, signing and rollback. Latency, memory, CPU, storage and startup budgets prevent locally correct choices from making the composed application unusable.",
+      "dependencies": [
+        "release-contract",
+        "release-observability",
+        "release-state"
+      ],
+      "acceptance_criteria": [
+        "At least one measurable latency or throughput budget is defined.",
+        "Memory/CPU/storage constraints have a reproducible measurement method."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "release-acceptance",
+      "subsystem": "release",
+      "category": "verification",
+      "title": "Release: Independent acceptance gate",
+      "rationale": "Define artifact production, versioning, provenance, signing and rollback. A subsystem is not complete until independent tests verify behavior, failure handling and integration with its declared dependencies.",
+      "dependencies": [
+        "build-system-acceptance",
+        "observability-acceptance",
+        "release-failure",
+        "release-observability",
+        "release-performance",
+        "release-security",
+        "release-state",
+        "security-acceptance"
+      ],
+      "acceptance_criteria": [
+        "Positive, negative and recovery cases are independently executable.",
+        "The gate fails closed and records evidence before downstream decisions are considered complete."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "operations-boundary",
+      "subsystem": "operations",
+      "category": "boundary",
+      "title": "Operations: Responsibility boundary",
+      "rationale": "Define deployment/runtime health, recovery, support evidence and operational limits. Make ownership, non-goals and hand-off points explicit before implementation choices can couple the subsystem to its neighbors.",
+      "dependencies": [
+        "observability-boundary",
+        "release-boundary"
+      ],
+      "acceptance_criteria": [
+        "Owned responsibilities and explicit non-goals are documented.",
+        "Every upstream and downstream hand-off has one accountable subsystem."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "operations-contract",
+      "subsystem": "operations",
+      "category": "interface",
+      "title": "Operations: Interface and compatibility contract",
+      "rationale": "Define deployment/runtime health, recovery, support evidence and operational limits. Stable inputs, outputs, versioning and compatibility rules are required before independently implemented pieces can be composed safely.",
+      "dependencies": [
+        "observability-contract",
+        "operations-boundary",
+        "release-contract"
+      ],
+      "acceptance_criteria": [
+        "Inputs, outputs, error semantics and versioning rules are machine-checkable.",
+        "Compatibility behavior is defined for one supported and one rejected case."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "operations-state",
+      "subsystem": "operations",
+      "category": "state",
+      "title": "Operations: State ownership and lifecycle",
+      "rationale": "Define deployment/runtime health, recovery, support evidence and operational limits. State must have one owner, persistence policy and lifecycle so retries, concurrency and restarts do not create contradictory sources of truth.",
+      "dependencies": [
+        "operations-boundary",
+        "operations-contract"
+      ],
+      "acceptance_criteria": [
+        "State owner, lifetime and persistence boundary are explicit.",
+        "Concurrent update and restart behavior have deterministic outcomes."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "operations-failure",
+      "subsystem": "operations",
+      "category": "failure_recovery",
+      "title": "Operations: Failure classification and recovery",
+      "rationale": "Define deployment/runtime health, recovery, support evidence and operational limits. Expected failures need bounded retries, rollback and escalation rules so autonomous execution changes strategy rather than looping.",
+      "dependencies": [
+        "operations-contract",
+        "operations-state"
+      ],
+      "acceptance_criteria": [
+        "Expected failure classes map to bounded recovery actions.",
+        "Repeated identical failure is detected and escalated instead of retried forever."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "operations-security",
+      "subsystem": "operations",
+      "category": "security",
+      "title": "Operations: Security and trust boundary",
+      "rationale": "Define deployment/runtime health, recovery, support evidence and operational limits. Untrusted inputs, credentials, permissions and privileged actions must be separated before implementation or tool execution begins.",
+      "dependencies": [
+        "operations-boundary",
+        "operations-contract"
+      ],
+      "acceptance_criteria": [
+        "Trusted and untrusted inputs are identified with explicit validation boundaries.",
+        "Secrets and privileged actions have least-privilege storage and execution rules."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "operations-observability",
+      "subsystem": "operations",
+      "category": "observability",
+      "title": "Operations: Observability and evidence",
+      "rationale": "Define deployment/runtime health, recovery, support evidence and operational limits. The subsystem needs structured evidence that distinguishes build success, runtime behavior and end-user task completion.",
+      "dependencies": [
+        "operations-contract",
+        "operations-failure"
+      ],
+      "acceptance_criteria": [
+        "Logs and metrics identify the subsystem, operation and failure class.",
+        "Acceptance evidence can distinguish successful construction from successful live behavior."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "operations-performance",
+      "subsystem": "operations",
+      "category": "performance",
+      "title": "Operations: Performance and resource budget",
+      "rationale": "Define deployment/runtime health, recovery, support evidence and operational limits. Latency, memory, CPU, storage and startup budgets prevent locally correct choices from making the composed application unusable.",
+      "dependencies": [
+        "operations-contract",
+        "operations-observability",
+        "operations-state"
+      ],
+      "acceptance_criteria": [
+        "At least one measurable latency or throughput budget is defined.",
+        "Memory/CPU/storage constraints have a reproducible measurement method."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "operations-acceptance",
+      "subsystem": "operations",
+      "category": "verification",
+      "title": "Operations: Independent acceptance gate",
+      "rationale": "Define deployment/runtime health, recovery, support evidence and operational limits. A subsystem is not complete until independent tests verify behavior, failure handling and integration with its declared dependencies.",
+      "dependencies": [
+        "observability-acceptance",
+        "operations-failure",
+        "operations-observability",
+        "operations-performance",
+        "operations-security",
+        "operations-state",
+        "release-acceptance"
+      ],
+      "acceptance_criteria": [
+        "Positive, negative and recovery cases are independently executable.",
+        "The gate fails closed and records evidence before downstream decisions are considered complete."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "documentation-boundary",
+      "subsystem": "documentation",
+      "category": "boundary",
+      "title": "Engineering documentation: Responsibility boundary",
+      "rationale": "Keep architecture decisions, contracts, runbooks and acceptance evidence reproducible. Make ownership, non-goals and hand-off points explicit before implementation choices can couple the subsystem to its neighbors.",
+      "dependencies": [
+        "product-contract-boundary",
+        "testing-boundary"
+      ],
+      "acceptance_criteria": [
+        "Owned responsibilities and explicit non-goals are documented.",
+        "Every upstream and downstream hand-off has one accountable subsystem."
+      ],
+      "risk": "medium",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "documentation-contract",
+      "subsystem": "documentation",
+      "category": "interface",
+      "title": "Engineering documentation: Interface and compatibility contract",
+      "rationale": "Keep architecture decisions, contracts, runbooks and acceptance evidence reproducible. Stable inputs, outputs, versioning and compatibility rules are required before independently implemented pieces can be composed safely.",
+      "dependencies": [
+        "documentation-boundary",
+        "product-contract-contract",
+        "testing-contract"
+      ],
+      "acceptance_criteria": [
+        "Inputs, outputs, error semantics and versioning rules are machine-checkable.",
+        "Compatibility behavior is defined for one supported and one rejected case."
+      ],
+      "risk": "medium",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "documentation-state",
+      "subsystem": "documentation",
+      "category": "state",
+      "title": "Engineering documentation: State ownership and lifecycle",
+      "rationale": "Keep architecture decisions, contracts, runbooks and acceptance evidence reproducible. State must have one owner, persistence policy and lifecycle so retries, concurrency and restarts do not create contradictory sources of truth.",
+      "dependencies": [
+        "documentation-boundary",
+        "documentation-contract"
+      ],
+      "acceptance_criteria": [
+        "State owner, lifetime and persistence boundary are explicit.",
+        "Concurrent update and restart behavior have deterministic outcomes."
+      ],
+      "risk": "medium",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "documentation-failure",
+      "subsystem": "documentation",
+      "category": "failure_recovery",
+      "title": "Engineering documentation: Failure classification and recovery",
+      "rationale": "Keep architecture decisions, contracts, runbooks and acceptance evidence reproducible. Expected failures need bounded retries, rollback and escalation rules so autonomous execution changes strategy rather than looping.",
+      "dependencies": [
+        "documentation-contract",
+        "documentation-state"
+      ],
+      "acceptance_criteria": [
+        "Expected failure classes map to bounded recovery actions.",
+        "Repeated identical failure is detected and escalated instead of retried forever."
+      ],
+      "risk": "medium",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "documentation-security",
+      "subsystem": "documentation",
+      "category": "security",
+      "title": "Engineering documentation: Security and trust boundary",
+      "rationale": "Keep architecture decisions, contracts, runbooks and acceptance evidence reproducible. Untrusted inputs, credentials, permissions and privileged actions must be separated before implementation or tool execution begins.",
+      "dependencies": [
+        "documentation-boundary",
+        "documentation-contract"
+      ],
+      "acceptance_criteria": [
+        "Trusted and untrusted inputs are identified with explicit validation boundaries.",
+        "Secrets and privileged actions have least-privilege storage and execution rules."
+      ],
+      "risk": "medium",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "documentation-observability",
+      "subsystem": "documentation",
+      "category": "observability",
+      "title": "Engineering documentation: Observability and evidence",
+      "rationale": "Keep architecture decisions, contracts, runbooks and acceptance evidence reproducible. The subsystem needs structured evidence that distinguishes build success, runtime behavior and end-user task completion.",
+      "dependencies": [
+        "documentation-contract",
+        "documentation-failure"
+      ],
+      "acceptance_criteria": [
+        "Logs and metrics identify the subsystem, operation and failure class.",
+        "Acceptance evidence can distinguish successful construction from successful live behavior."
+      ],
+      "risk": "medium",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "documentation-performance",
+      "subsystem": "documentation",
+      "category": "performance",
+      "title": "Engineering documentation: Performance and resource budget",
+      "rationale": "Keep architecture decisions, contracts, runbooks and acceptance evidence reproducible. Latency, memory, CPU, storage and startup budgets prevent locally correct choices from making the composed application unusable.",
+      "dependencies": [
+        "documentation-contract",
+        "documentation-observability",
+        "documentation-state"
+      ],
+      "acceptance_criteria": [
+        "At least one measurable latency or throughput budget is defined.",
+        "Memory/CPU/storage constraints have a reproducible measurement method."
+      ],
+      "risk": "medium",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "documentation-acceptance",
+      "subsystem": "documentation",
+      "category": "verification",
+      "title": "Engineering documentation: Independent acceptance gate",
+      "rationale": "Keep architecture decisions, contracts, runbooks and acceptance evidence reproducible. A subsystem is not complete until independent tests verify behavior, failure handling and integration with its declared dependencies.",
+      "dependencies": [
+        "documentation-failure",
+        "documentation-observability",
+        "documentation-performance",
+        "documentation-security",
+        "documentation-state",
+        "product-contract-acceptance",
+        "testing-acceptance"
+      ],
+      "acceptance_criteria": [
+        "Positive, negative and recovery cases are independently executable.",
+        "The gate fails closed and records evidence before downstream decisions are considered complete."
+      ],
+      "risk": "medium",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "inferred-python-roman-to-integer-producer-boundary",
+      "subsystem": "inferred-python-roman-to-integer-producer",
+      "category": "boundary",
+      "title": "python roman to integer producer: Responsibility boundary",
+      "rationale": "A Python producer that converts a valid Roman numeral to an integer. Make ownership, non-goals and hand-off points explicit before implementation choices can couple the subsystem to its neighbors.",
+      "dependencies": [
+        "architecture-boundaries-boundary",
+        "security-boundary"
+      ],
+      "acceptance_criteria": [
+        "Owned responsibilities and explicit non-goals are documented.",
+        "Every upstream and downstream hand-off has one accountable subsystem."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "inferred-python-roman-to-integer-producer-contract",
+      "subsystem": "inferred-python-roman-to-integer-producer",
+      "category": "interface",
+      "title": "python roman to integer producer: Interface and compatibility contract",
+      "rationale": "A Python producer that converts a valid Roman numeral to an integer. Stable inputs, outputs, versioning and compatibility rules are required before independently implemented pieces can be composed safely.",
+      "dependencies": [
+        "architecture-boundaries-contract",
+        "inferred-python-roman-to-integer-producer-boundary",
+        "security-contract"
+      ],
+      "acceptance_criteria": [
+        "Inputs, outputs, error semantics and versioning rules are machine-checkable.",
+        "Compatibility behavior is defined for one supported and one rejected case."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "inferred-python-roman-to-integer-producer-state",
+      "subsystem": "inferred-python-roman-to-integer-producer",
+      "category": "state",
+      "title": "python roman to integer producer: State ownership and lifecycle",
+      "rationale": "A Python producer that converts a valid Roman numeral to an integer. State must have one owner, persistence policy and lifecycle so retries, concurrency and restarts do not create contradictory sources of truth.",
+      "dependencies": [
+        "inferred-python-roman-to-integer-producer-boundary",
+        "inferred-python-roman-to-integer-producer-contract"
+      ],
+      "acceptance_criteria": [
+        "State owner, lifetime and persistence boundary are explicit.",
+        "Concurrent update and restart behavior have deterministic outcomes."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "inferred-python-roman-to-integer-producer-failure",
+      "subsystem": "inferred-python-roman-to-integer-producer",
+      "category": "failure_recovery",
+      "title": "python roman to integer producer: Failure classification and recovery",
+      "rationale": "A Python producer that converts a valid Roman numeral to an integer. Expected failures need bounded retries, rollback and escalation rules so autonomous execution changes strategy rather than looping.",
+      "dependencies": [
+        "inferred-python-roman-to-integer-producer-contract",
+        "inferred-python-roman-to-integer-producer-state"
+      ],
+      "acceptance_criteria": [
+        "Expected failure classes map to bounded recovery actions.",
+        "Repeated identical failure is detected and escalated instead of retried forever."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "inferred-python-roman-to-integer-producer-security",
+      "subsystem": "inferred-python-roman-to-integer-producer",
+      "category": "security",
+      "title": "python roman to integer producer: Security and trust boundary",
+      "rationale": "A Python producer that converts a valid Roman numeral to an integer. Untrusted inputs, credentials, permissions and privileged actions must be separated before implementation or tool execution begins.",
+      "dependencies": [
+        "inferred-python-roman-to-integer-producer-boundary",
+        "inferred-python-roman-to-integer-producer-contract"
+      ],
+      "acceptance_criteria": [
+        "Trusted and untrusted inputs are identified with explicit validation boundaries.",
+        "Secrets and privileged actions have least-privilege storage and execution rules."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "inferred-python-roman-to-integer-producer-observability",
+      "subsystem": "inferred-python-roman-to-integer-producer",
+      "category": "observability",
+      "title": "python roman to integer producer: Observability and evidence",
+      "rationale": "A Python producer that converts a valid Roman numeral to an integer. The subsystem needs structured evidence that distinguishes build success, runtime behavior and end-user task completion.",
+      "dependencies": [
+        "inferred-python-roman-to-integer-producer-contract",
+        "inferred-python-roman-to-integer-producer-failure"
+      ],
+      "acceptance_criteria": [
+        "Logs and metrics identify the subsystem, operation and failure class.",
+        "Acceptance evidence can distinguish successful construction from successful live behavior."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "inferred-python-roman-to-integer-producer-performance",
+      "subsystem": "inferred-python-roman-to-integer-producer",
+      "category": "performance",
+      "title": "python roman to integer producer: Performance and resource budget",
+      "rationale": "A Python producer that converts a valid Roman numeral to an integer. Latency, memory, CPU, storage and startup budgets prevent locally correct choices from making the composed application unusable.",
+      "dependencies": [
+        "inferred-python-roman-to-integer-producer-contract",
+        "inferred-python-roman-to-integer-producer-observability",
+        "inferred-python-roman-to-integer-producer-state"
+      ],
+      "acceptance_criteria": [
+        "At least one measurable latency or throughput budget is defined.",
+        "Memory/CPU/storage constraints have a reproducible measurement method."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "inferred-python-roman-to-integer-producer-acceptance",
+      "subsystem": "inferred-python-roman-to-integer-producer",
+      "category": "verification",
+      "title": "python roman to integer producer: Independent acceptance gate",
+      "rationale": "A Python producer that converts a valid Roman numeral to an integer. A subsystem is not complete until independent tests verify behavior, failure handling and integration with its declared dependencies.",
+      "dependencies": [
+        "architecture-boundaries-acceptance",
+        "inferred-python-roman-to-integer-producer-failure",
+        "inferred-python-roman-to-integer-producer-observability",
+        "inferred-python-roman-to-integer-producer-performance",
+        "inferred-python-roman-to-integer-producer-security",
+        "inferred-python-roman-to-integer-producer-state",
+        "security-acceptance"
+      ],
+      "acceptance_criteria": [
+        "Positive, negative and recovery cases are independently executable.",
+        "The gate fails closed and records evidence before downstream decisions are considered complete."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "inferred-javascript-even-check-consumer-boundary",
+      "subsystem": "inferred-javascript-even-check-consumer",
+      "category": "boundary",
+      "title": "javascript even check consumer: Responsibility boundary",
+      "rationale": "A JavaScript consumer that checks whether an integer is even, using the result from the producer. Make ownership, non-goals and hand-off points explicit before implementation choices can couple the subsystem to its neighbors.",
+      "dependencies": [
+        "architecture-boundaries-boundary",
+        "inferred-python-roman-to-integer-producer-boundary",
+        "security-boundary"
+      ],
+      "acceptance_criteria": [
+        "Owned responsibilities and explicit non-goals are documented.",
+        "Every upstream and downstream hand-off has one accountable subsystem."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "inferred-javascript-even-check-consumer-contract",
+      "subsystem": "inferred-javascript-even-check-consumer",
+      "category": "interface",
+      "title": "javascript even check consumer: Interface and compatibility contract",
+      "rationale": "A JavaScript consumer that checks whether an integer is even, using the result from the producer. Stable inputs, outputs, versioning and compatibility rules are required before independently implemented pieces can be composed safely.",
+      "dependencies": [
+        "architecture-boundaries-contract",
+        "inferred-javascript-even-check-consumer-boundary",
+        "inferred-python-roman-to-integer-producer-contract",
+        "security-contract"
+      ],
+      "acceptance_criteria": [
+        "Inputs, outputs, error semantics and versioning rules are machine-checkable.",
+        "Compatibility behavior is defined for one supported and one rejected case."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "inferred-javascript-even-check-consumer-state",
+      "subsystem": "inferred-javascript-even-check-consumer",
+      "category": "state",
+      "title": "javascript even check consumer: State ownership and lifecycle",
+      "rationale": "A JavaScript consumer that checks whether an integer is even, using the result from the producer. State must have one owner, persistence policy and lifecycle so retries, concurrency and restarts do not create contradictory sources of truth.",
+      "dependencies": [
+        "inferred-javascript-even-check-consumer-boundary",
+        "inferred-javascript-even-check-consumer-contract"
+      ],
+      "acceptance_criteria": [
+        "State owner, lifetime and persistence boundary are explicit.",
+        "Concurrent update and restart behavior have deterministic outcomes."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "inferred-javascript-even-check-consumer-failure",
+      "subsystem": "inferred-javascript-even-check-consumer",
+      "category": "failure_recovery",
+      "title": "javascript even check consumer: Failure classification and recovery",
+      "rationale": "A JavaScript consumer that checks whether an integer is even, using the result from the producer. Expected failures need bounded retries, rollback and escalation rules so autonomous execution changes strategy rather than looping.",
+      "dependencies": [
+        "inferred-javascript-even-check-consumer-contract",
+        "inferred-javascript-even-check-consumer-state"
+      ],
+      "acceptance_criteria": [
+        "Expected failure classes map to bounded recovery actions.",
+        "Repeated identical failure is detected and escalated instead of retried forever."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "inferred-javascript-even-check-consumer-security",
+      "subsystem": "inferred-javascript-even-check-consumer",
+      "category": "security",
+      "title": "javascript even check consumer: Security and trust boundary",
+      "rationale": "A JavaScript consumer that checks whether an integer is even, using the result from the producer. Untrusted inputs, credentials, permissions and privileged actions must be separated before implementation or tool execution begins.",
+      "dependencies": [
+        "inferred-javascript-even-check-consumer-boundary",
+        "inferred-javascript-even-check-consumer-contract"
+      ],
+      "acceptance_criteria": [
+        "Trusted and untrusted inputs are identified with explicit validation boundaries.",
+        "Secrets and privileged actions have least-privilege storage and execution rules."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "inferred-javascript-even-check-consumer-observability",
+      "subsystem": "inferred-javascript-even-check-consumer",
+      "category": "observability",
+      "title": "javascript even check consumer: Observability and evidence",
+      "rationale": "A JavaScript consumer that checks whether an integer is even, using the result from the producer. The subsystem needs structured evidence that distinguishes build success, runtime behavior and end-user task completion.",
+      "dependencies": [
+        "inferred-javascript-even-check-consumer-contract",
+        "inferred-javascript-even-check-consumer-failure"
+      ],
+      "acceptance_criteria": [
+        "Logs and metrics identify the subsystem, operation and failure class.",
+        "Acceptance evidence can distinguish successful construction from successful live behavior."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "inferred-javascript-even-check-consumer-performance",
+      "subsystem": "inferred-javascript-even-check-consumer",
+      "category": "performance",
+      "title": "javascript even check consumer: Performance and resource budget",
+      "rationale": "A JavaScript consumer that checks whether an integer is even, using the result from the producer. Latency, memory, CPU, storage and startup budgets prevent locally correct choices from making the composed application unusable.",
+      "dependencies": [
+        "inferred-javascript-even-check-consumer-contract",
+        "inferred-javascript-even-check-consumer-observability",
+        "inferred-javascript-even-check-consumer-state"
+      ],
+      "acceptance_criteria": [
+        "At least one measurable latency or throughput budget is defined.",
+        "Memory/CPU/storage constraints have a reproducible measurement method."
+      ],
+      "risk": "high",
+      "status": "planned",
+      "revision": 1
+    },
+    {
+      "id": "inferred-javascript-even-check-consumer-acceptance",
+      "subsystem": "inferred-javascript-even-check-consumer",
+      "category": "verification",
+      "title": "javascript even check consumer: Independent acceptance gate",
+      "rationale": "A JavaScript consumer that checks whether an integer is even, using the result from the producer. A subsystem is not complete until independent tests verify behavior, failure handling and integration with its declared dependencies.",
+      "dependencies": [
+        "architecture-boundaries-acceptance",
+        "inferred-javascript-even-check-consumer-failure",
+        "inferred-javascript-even-check-consumer-observability",
+        "inferred-javascript-even-check-consumer-performance",
+        "inferred-javascript-even-check-consumer-security",
+        "inferred-javascript-even-check-consumer-state",
+        "inferred-python-roman-to-integer-producer-acceptance",
+        "security-acceptance"
+      ],
+      "acceptance_criteria": [
+        "Positive, negative and recovery cases are independently executable.",
+        "The gate fails closed and records evidence before downstream decisions are considered complete."
+      ],
+      "risk": "critical",
+      "status": "planned",
+      "revision": 1
+    }
+  ],
+  "execution_waves": [
+    {
+      "index": 0,
+      "decision_ids": [
+        "product-contract-boundary"
+      ]
+    },
+    {
+      "index": 1,
+      "decision_ids": [
+        "architecture-boundaries-boundary",
+        "product-contract-contract"
+      ]
+    },
+    {
+      "index": 2,
+      "decision_ids": [
+        "architecture-boundaries-contract",
+        "configuration-boundary",
+        "data-model-boundary",
+        "product-contract-security",
+        "product-contract-state"
+      ]
+    },
+    {
+      "index": 3,
+      "decision_ids": [
+        "api-boundary-boundary",
+        "architecture-boundaries-security",
+        "architecture-boundaries-state",
+        "configuration-contract",
+        "data-model-contract",
+        "product-contract-failure",
+        "security-boundary",
+        "state-management-boundary"
+      ]
+    },
+    {
+      "index": 4,
+      "decision_ids": [
+        "api-boundary-contract",
+        "architecture-boundaries-failure",
+        "configuration-security",
+        "configuration-state",
+        "data-model-security",
+        "data-model-state",
+        "error-handling-boundary",
+        "inferred-python-roman-to-integer-producer-boundary",
+        "product-contract-observability",
+        "security-contract",
+        "state-management-contract"
+      ]
+    },
+    {
+      "index": 5,
+      "decision_ids": [
+        "api-boundary-security",
+        "api-boundary-state",
+        "architecture-boundaries-observability",
+        "configuration-failure",
+        "data-model-failure",
+        "error-handling-contract",
+        "inferred-javascript-even-check-consumer-boundary",
+        "inferred-python-roman-to-integer-producer-contract",
+        "observability-boundary",
+        "product-contract-performance",
+        "security-security",
+        "security-state",
+        "state-management-security",
+        "state-management-state"
+      ]
+    },
+    {
+      "index": 6,
+      "decision_ids": [
+        "api-boundary-failure",
+        "architecture-boundaries-performance",
+        "configuration-observability",
+        "data-model-observability",
+        "error-handling-security",
+        "error-handling-state",
+        "inferred-javascript-even-check-consumer-contract",
+        "inferred-python-roman-to-integer-producer-security",
+        "inferred-python-roman-to-integer-producer-state",
+        "observability-contract",
+        "performance-boundary",
+        "product-contract-acceptance",
+        "security-failure",
+        "state-management-failure",
+        "testing-boundary"
+      ]
+    },
+    {
+      "index": 7,
+      "decision_ids": [
+        "api-boundary-observability",
+        "architecture-boundaries-acceptance",
+        "build-system-boundary",
+        "configuration-performance",
+        "data-model-performance",
+        "documentation-boundary",
+        "error-handling-failure",
+        "inferred-javascript-even-check-consumer-security",
+        "inferred-javascript-even-check-consumer-state",
+        "inferred-python-roman-to-integer-producer-failure",
+        "observability-security",
+        "observability-state",
+        "performance-contract",
+        "security-observability",
+        "state-management-observability",
+        "testing-contract"
+      ]
+    },
+    {
+      "index": 8,
+      "decision_ids": [
+        "api-boundary-performance",
+        "build-system-contract",
+        "configuration-acceptance",
+        "data-model-acceptance",
+        "documentation-contract",
+        "error-handling-observability",
+        "inferred-javascript-even-check-consumer-failure",
+        "inferred-python-roman-to-integer-producer-observability",
+        "observability-failure",
+        "performance-security",
+        "performance-state",
+        "release-boundary",
+        "security-performance",
+        "state-management-performance",
+        "testing-security",
+        "testing-state"
+      ]
+    },
+    {
+      "index": 9,
+      "decision_ids": [
+        "api-boundary-acceptance",
+        "build-system-security",
+        "build-system-state",
+        "documentation-security",
+        "documentation-state",
+        "error-handling-performance",
+        "inferred-javascript-even-check-consumer-observability",
+        "inferred-python-roman-to-integer-producer-performance",
+        "observability-observability",
+        "operations-boundary",
+        "performance-failure",
+        "release-contract",
+        "security-acceptance",
+        "state-management-acceptance",
+        "testing-failure"
+      ]
+    },
+    {
+      "index": 10,
+      "decision_ids": [
+        "build-system-failure",
+        "documentation-failure",
+        "error-handling-acceptance",
+        "inferred-javascript-even-check-consumer-performance",
+        "inferred-python-roman-to-integer-producer-acceptance",
+        "observability-performance",
+        "operations-contract",
+        "performance-observability",
+        "release-security",
+        "release-state",
+        "testing-observability"
+      ]
+    },
+    {
+      "index": 11,
+      "decision_ids": [
+        "build-system-observability",
+        "documentation-observability",
+        "inferred-javascript-even-check-consumer-acceptance",
+        "observability-acceptance",
+        "operations-security",
+        "operations-state",
+        "performance-performance",
+        "release-failure",
+        "testing-performance"
+      ]
+    },
+    {
+      "index": 12,
+      "decision_ids": [
+        "build-system-performance",
+        "documentation-performance",
+        "operations-failure",
+        "performance-acceptance",
+        "release-observability",
+        "testing-acceptance"
+      ]
+    },
+    {
+      "index": 13,
+      "decision_ids": [
+        "build-system-acceptance",
+        "documentation-acceptance",
+        "operations-observability",
+        "release-performance"
+      ]
+    },
+    {
+      "index": 14,
+      "decision_ids": [
+        "operations-performance",
+        "release-acceptance"
+      ]
+    },
+    {
+      "index": 15,
+      "decision_ids": [
+        "operations-acceptance"
+      ]
+    }
+  ],
+  "risk_register": [
+    {
+      "id": "risk-product-contract",
+      "subsystem": "product-contract",
+      "description": "Product contract can invalidate downstream architecture if its trust, failure or acceptance contract is wrong.",
+      "mitigation_decision_ids": [
+        "product-contract-security",
+        "product-contract-failure",
+        "product-contract-acceptance"
+      ]
+    },
+    {
+      "id": "risk-architecture-boundaries",
+      "subsystem": "architecture-boundaries",
+      "description": "Architecture boundaries can invalidate downstream architecture if its trust, failure or acceptance contract is wrong.",
+      "mitigation_decision_ids": [
+        "architecture-boundaries-security",
+        "architecture-boundaries-failure",
+        "architecture-boundaries-acceptance"
+      ]
+    },
+    {
+      "id": "risk-data-model",
+      "subsystem": "data-model",
+      "description": "Data model can invalidate downstream architecture if its trust, failure or acceptance contract is wrong.",
+      "mitigation_decision_ids": [
+        "data-model-security",
+        "data-model-failure",
+        "data-model-acceptance"
+      ]
+    },
+    {
+      "id": "risk-api-boundary",
+      "subsystem": "api-boundary",
+      "description": "API boundary can invalidate downstream architecture if its trust, failure or acceptance contract is wrong.",
+      "mitigation_decision_ids": [
+        "api-boundary-security",
+        "api-boundary-failure",
+        "api-boundary-acceptance"
+      ]
+    },
+    {
+      "id": "risk-state-management",
+      "subsystem": "state-management",
+      "description": "State management can invalidate downstream architecture if its trust, failure or acceptance contract is wrong.",
+      "mitigation_decision_ids": [
+        "state-management-security",
+        "state-management-failure",
+        "state-management-acceptance"
+      ]
+    },
+    {
+      "id": "risk-error-handling",
+      "subsystem": "error-handling",
+      "description": "Error handling can invalidate downstream architecture if its trust, failure or acceptance contract is wrong.",
+      "mitigation_decision_ids": [
+        "error-handling-security",
+        "error-handling-failure",
+        "error-handling-acceptance"
+      ]
+    },
+    {
+      "id": "risk-security",
+      "subsystem": "security",
+      "description": "Application security can invalidate downstream architecture if its trust, failure or acceptance contract is wrong.",
+      "mitigation_decision_ids": [
+        "security-security",
+        "security-failure",
+        "security-acceptance"
+      ]
+    },
+    {
+      "id": "risk-observability",
+      "subsystem": "observability",
+      "description": "Observability can invalidate downstream architecture if its trust, failure or acceptance contract is wrong.",
+      "mitigation_decision_ids": [
+        "observability-security",
+        "observability-failure",
+        "observability-acceptance"
+      ]
+    },
+    {
+      "id": "risk-performance",
+      "subsystem": "performance",
+      "description": "Performance can invalidate downstream architecture if its trust, failure or acceptance contract is wrong.",
+      "mitigation_decision_ids": [
+        "performance-security",
+        "performance-failure",
+        "performance-acceptance"
+      ]
+    },
+    {
+      "id": "risk-testing",
+      "subsystem": "testing",
+      "description": "Testing strategy can invalidate downstream architecture if its trust, failure or acceptance contract is wrong.",
+      "mitigation_decision_ids": [
+        "testing-security",
+        "testing-failure",
+        "testing-acceptance"
+      ]
+    },
+    {
+      "id": "risk-build-system",
+      "subsystem": "build-system",
+      "description": "Build system can invalidate downstream architecture if its trust, failure or acceptance contract is wrong.",
+      "mitigation_decision_ids": [
+        "build-system-security",
+        "build-system-failure",
+        "build-system-acceptance"
+      ]
+    },
+    {
+      "id": "risk-release",
+      "subsystem": "release",
+      "description": "Release can invalidate downstream architecture if its trust, failure or acceptance contract is wrong.",
+      "mitigation_decision_ids": [
+        "release-security",
+        "release-failure",
+        "release-acceptance"
+      ]
+    },
+    {
+      "id": "risk-operations",
+      "subsystem": "operations",
+      "description": "Operations can invalidate downstream architecture if its trust, failure or acceptance contract is wrong.",
+      "mitigation_decision_ids": [
+        "operations-security",
+        "operations-failure",
+        "operations-acceptance"
+      ]
+    },
+    {
+      "id": "risk-inferred-python-roman-to-integer-producer",
+      "subsystem": "inferred-python-roman-to-integer-producer",
+      "description": "python roman to integer producer can invalidate downstream architecture if its trust, failure or acceptance contract is wrong.",
+      "mitigation_decision_ids": [
+        "inferred-python-roman-to-integer-producer-security",
+        "inferred-python-roman-to-integer-producer-failure",
+        "inferred-python-roman-to-integer-producer-acceptance"
+      ]
+    },
+    {
+      "id": "risk-inferred-javascript-even-check-consumer",
+      "subsystem": "inferred-javascript-even-check-consumer",
+      "description": "javascript even check consumer can invalidate downstream architecture if its trust, failure or acceptance contract is wrong.",
+      "mitigation_decision_ids": [
+        "inferred-javascript-even-check-consumer-security",
+        "inferred-javascript-even-check-consumer-failure",
+        "inferred-javascript-even-check-consumer-acceptance"
+      ]
+    }
+  ],
+  "summary": {
+    "subsystem_count": 17,
+    "decision_count": 136,
+    "execution_wave_count": 16,
+    "high_or_critical_risk_decisions": 120
+  }
+}

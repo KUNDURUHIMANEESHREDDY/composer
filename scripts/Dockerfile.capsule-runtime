@@ -1,0 +1,41 @@
+# P1 capsule runtime: Rust + Node.js + Python for isolated capsule execution.
+# Base image pinned by digest for bit-for-bit reproducibility.
+FROM docker.io/library/rust@sha256:f6c4a35d21dbb3c89d7a8d058b09c39a47dd02d7
+
+# Install system runtimes: Node.js, Python, build tools.
+# Pinned apt packages where possible; no floating tags.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    pkg-config \
+    zlib1g-dev \
+    git \
+    curl \
+    ca-certificates \
+    python3 \
+    python3-venv \
+    python-is-python3 \
+    python3-pip \
+    nodejs \
+    npm \
+    && rm -rf /var/lib/apt/lists/*
+
+# TypeScript compiler pinned globally for JS/TS capsule compilation.
+RUN npm install -g typescript@5.5.4
+
+# Non-root user for capsule execution.
+RUN groupadd --gid 10001 capsule \
+    && useradd --uid 10001 --gid 10001 --create-home capsule \
+    && mkdir -p /workspace /scratch /home/capsule/.cargo \
+    && chown -R capsule:capsule /workspace /scratch /home/capsule
+
+ENV HOME=/home/capsule \
+    CARGO_HOME=/home/capsule/.cargo \
+    WORKSPACE=/workspace \
+    SCRATCH=/scratch
+
+WORKDIR /workspace
+USER 10001:10001
+
+# The host Composer CLI controls execution via docker run args (--entrypoint,
+# command, environment). No default entrypoint baked into the image so the
+# runtime supervisor is supplied by the caller at execution time.

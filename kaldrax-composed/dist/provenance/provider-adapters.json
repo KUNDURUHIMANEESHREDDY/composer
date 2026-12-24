@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "capability_id": "provider-adapters",
+  "capability": "litellm",
+  "original_repo_url": "https://github.com/BerriAI/litellm",
+  "commit_sha": "92e8285a7e92fdfb300419b406d6c397b00ceebd",
+  "head_verified": true,
+  "head_matches_authorized": true,
+  "license": "MIT",
+  "license_file": "LICENSE",
+  "source_archive_format": "tar (git archive HEAD, .git excluded)",
+  "sha256": "C9385B98B84975C655714A251BA4DC8ED9B82266494E4EC1B4AC81A325DD210E",
+  "cache_location": "kaldrax-composed/third_party/provider-adapters (working tree on disk)",
+  "file_identities": [
+    "pyproject.toml",
+    "LICENSE",
+    "README.md",
+    "litellm/__init__.py",
+    "uv.lock"
+  ],
+  "dependency_closure": {
+    "direct_runtime": [
+      "fastuuid>=0.14.0,<1.0",
+      "filelock>=3.16.1,<5",
+      "httpx[http2]>=0.28.0,<1.0",
+      "openai>=2.20.0,<4.0.0",
+      "python-dotenv>=1.0.0,<2.0",
+      "pyyaml>=6.0.3,<7.0",
+      "packaging>=24.0",
+      "importlib-metadata>=8.0.0,<9.0",
+      "tiktoken (py version-gated)",
+      "tokenizers>=0.21.0,<1.0",
+      "huggingface-hub>=0.34.0,<3.0",
+      "click>=8.0.0,<9.0",
+      "jinja2>=3.1.6,<4.0",
+      "aiohttp>=3.14.2,<4.0",
+      "anyio>=4.14.0,<5.0",
+      "async-timeout>=4.0.3,<6.0",
+      "pydantic (py version-gated)",
+      "pydantic-settings>=2.14.1,<3.0",
+      "jsonschema>=4.0.0,<5.0",
+      "boto3>=1.43.117,<2.0",
+      "cachetools>=7.1.1,<8.0",
+      "certifi>=2026.10.19",
+      "typing-extensions>=4.13.0,<5.0"
+    ],
+    "heavy_transitive_footprint": [
+      "boto3",
+      "huggingface-hub",
+      "tokenizers"
+    ],
+    "optional_extras": [
+      "proxy (sqlalchemy, alembic, psycopg, fastapi, opentelemetry, redis, etc.)",
+      "cli (rich, requests, keyring, tomlkit, truststore)",
+      "grpc (grpcio==1.84.1)",
+      "google (google-cloud-aiplatform)",
+      "bedrock-realtime (aws-sdk-bedrock-runtime)",
+      "mlflow, semantic-router, saml, mcp, stt-*"
+    ],
+    "dependency_closure_count": 23
+  },
+  "adapter_module": "adapters.provider_adapters_adapter",
+  "adapter_class": "ProviderAdaptersAdapter",
+  "build_evidence": "kaldrax-composed build reproducible (digest 9592f0faa74ce22046c0007c723893df8cde6063efeccc37df5f64da937ff28d); chain complete=True; sqlite_offline=True; not-executed on host (no pip install / maturin build run)",
+  "test_results": "t10 component tests: 12 passed (fail-closed SHA-256 + interface contract + behavior); acceptance runner: passed E2E",
+  "generated_at": "2026-12-20T14:24:16.315919+00:00"
+}

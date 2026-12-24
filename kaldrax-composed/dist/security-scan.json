@@ -1,0 +1,162 @@
+{
+  "schema_version": 1,
+  "scan_target": "kaldrax-composed/third_party/",
+  "scan_type": [
+    "dependency_vulnerability",
+    "secret_scan"
+  ],
+  "read_only": true,
+  "installs": false,
+  "generated_at": "2026-12-20T14:24:17.808540+00:00",
+  "components": {
+    "persistent-memory": {
+      "license": "MIT",
+      "dependency_closure_count": 16,
+      "dependency_risk": "low",
+      "dependency_findings": []
+    },
+    "bounded-execution": {
+      "license": "Apache-2.0",
+      "dependency_closure_count": 3,
+      "dependency_risk": "low",
+      "dependency_findings": []
+    },
+    "agent-coordination": {
+      "license": "MIT",
+      "dependency_closure_count": 3,
+      "dependency_risk": "low",
+      "dependency_findings": []
+    },
+    "repository-intelligence": {
+      "license": "MIT",
+      "dependency_closure_count": 36,
+      "dependency_risk": "low",
+      "dependency_findings": []
+    },
+    "provider-adapters": {
+      "license": "MIT",
+      "dependency_closure_count": 23,
+      "dependency_risk": "high",
+      "dependency_findings": [
+        {
+          "dependency": "tokenizers",
+          "flag": "heavy transitive footprint (tokenizer library)"
+        },
+        {
+          "dependency": "huggingface-hub",
+          "flag": "heavy transitive footprint (model hub client)"
+        },
+        {
+          "dependency": "boto3",
+          "flag": "heavy transitive footprint (AWS SDK)"
+        }
+      ]
+    },
+    "local-cli": {
+      "license": "MIT",
+      "dependency_closure_count": 5,
+      "dependency_risk": "low",
+      "dependency_findings": []
+    },
+    "isolated-workspace": {
+      "license": "Apache-2.0",
+      "dependency_closure_count": 3,
+      "dependency_risk": "medium",
+      "dependency_findings": [
+        {
+          "dependency": "requests",
+          "flag": "common package with historical CVEs; pin and audit"
+        },
+        {
+          "dependency": "urllib3",
+          "flag": "common package with historical CVEs; pin and audit"
+        }
+      ]
+    }
+  },
+  "secret_scan": [
+    {
+      "capability": "persistent-memory",
+      "files_scanned": 92,
+      "findings": []
+    },
+    {
+      "capability": "bounded-execution",
+      "files_scanned": 91,
+      "findings": []
+    },
+    {
+      "capability": "agent-coordination",
+      "files_scanned": 34,
+      "findings": []
+    },
+    {
+      "capability": "repository-intelligence",
+      "files_scanned": 366,
+      "findings": []
+    },
+    {
+      "capability": "provider-adapters",
+      "files_scanned": 400,
+      "findings": [
+        {
+          "file": "README.md",
+          "line": 140,
+          "label": "hardcoded secret assignment"
+        },
+        {
+          "file": "litellm\\main.py",
+          "line": 1501,
+          "label": "hardcoded secret assignment"
+        },
+        {
+          "file": "litellm\\main.py",
+          "line": 1630,
+          "label": "hardcoded secret assignment"
+        },
+        {
+          "file": "litellm\\policy_templates_backup.json",
+          "line": 393,
+          "label": "aws access key id"
+        },
+        {
+          "file": "litellm\\utils.py",
+          "line": 13234,
+          "label": "hardcoded secret assignment"
+        },
+        {
+          "file": "litellm\\anthropic_interface\\readme.md",
+          "line": 123,
+          "label": "hardcoded secret assignment"
+        }
+      ]
+    },
+    {
+      "capability": "local-cli",
+      "files_scanned": 400,
+      "findings": []
+    },
+    {
+      "capability": "isolated-workspace",
+      "files_scanned": 154,
+      "findings": [
+        {
+          "file": "tests\\unit\\models_secrets_test.py",
+          "line": 11,
+          "label": "hardcoded secret assignment"
+        }
+      ]
+    },
+    {
+      "capability": "_all",
+      "files_scanned": 1537,
+      "findings": []
+    }
+  ],
+  "summary": {
+    "components_scanned": 7,
+    "high_risk_components": [
+      "provider-adapters"
+    ]
+  }
+}

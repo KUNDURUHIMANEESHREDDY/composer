@@ -1,0 +1,1806 @@
+{
+  "status": "discovered",
+  "proof": {
+    "result": {
+      "behavior_verified": false,
+      "discovery_diagnostics": [
+        {
+          "approved_candidates": 0,
+          "attempted_queries": [
+            {
+              "description_search": false,
+              "query": "decode_decoded",
+              "staged_acquisition": true
+            },
+            {
+              "description_search": false,
+              "query": "html decoded"
+            },
+            {
+              "description_search": false,
+              "query": "decode decoded"
+            }
+          ],
+          "capability_gap": {
+            "bounded_search_complete": false,
+            "component_preflight_verified": false,
+            "decision": "resolve_discovery_uncertainty",
+            "dependency_blocked": false,
+            "eligible_remaining": 0,
+            "execution_uncertain": false,
+            "generation_authorized": false,
+            "global_absence_proven": false,
+            "search_uncertain": true,
+            "source_review_blocked": true
+          },
+          "contract_search_context": "Decode HTML named and numeric character references",
+          "distinct_repositories": 1,
+          "eligible_candidates": 3,
+          "github_rejections": {
+            "license_not_allowed_or_missing": 13,
+            "non_python_path": 20,
+            "nonregular_blob": 10,
+            "nonruntime_path": 14,
+            "protocol_not_eligible_or_unavailable": 1,
+            "repository_policy": 2,
+            "source_size": 6,
+            "staged_protocol_unavailable_or_ineligible": 2,
+            "unsafe_entry_path": 2
+          },
+          "graph_protocol_rejections": 0,
+          "inferred_purpose": "Decode HTML named and numeric character references",
+          "metadata_budget_exhausted": true,
+          "metadata_budget_ms": 20000,
+          "metadata_elapsed_ms": 20026,
+          "npm_rejections": {},
+          "npm_release_tag_review_hints": [],
+          "protocol_inspection_cache_hits": 7,
+          "pypi_rejections": {
+            "registry_metadata_unavailable": 2,
+            "registry_package_not_found": 2
+          },
+          "queries_attempted": 3,
+          "ranking_evidence": [
+            {
+              "behavior_verified": false,
+              "callable_observations": [
+                {
+                  "behavior_verified": false,
+                  "callable_name_match_score": 104,
+                  "declared_name": null,
+                  "observed_input": "unknown",
+                  "observed_output": "unknown",
+                  "symbol": "decode_html",
+                  "type_evidence": "unknown_type"
+                },
+                {
+                  "behavior_verified": false,
+                  "callable_name_match_score": 52,
+                  "declared_name": null,
+                  "observed_input": "unknown",
+                  "observed_output": "unknown",
+                  "symbol": "make_lxml_html",
+                  "type_evidence": "unknown_type"
+                },
+                {
+                  "behavior_verified": false,
+                  "callable_name_match_score": 0,
+                  "declared_name": null,
+                  "observed_input": "unknown",
+                  "observed_output": "unknown",
+                  "symbol": "make_UnicodeDammit",
+                  "type_evidence": "unknown_type"
+                },
+                {
+                  "behavior_verified": false,
+                  "callable_name_match_score": 0,
+                  "declared_name": null,
+                  "observed_input": "unknown",
+                  "observed_output": "unknown",
+                  "symbol": "make_soup",
+                  "type_evidence": "unknown_type"
+                }
+              ],
+              "commit": "bde09689ded55e229f4158dfdda3b374ab56fe92",
+              "contract_static_findings": [],
+              "declared_type_shortlist": false,
+              "entrypoint": "src/htmldammit/core.py",
+              "metadata_match_score": 102,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/taleinat/htmldammit.git",
+              "semantic_compatibility": [
+                {
+                  "callable": "make_UnicodeDammit",
+                  "input_evidence": "declared_or_unknown_semantic_input",
+                  "nullable_projection": false,
+                  "projection": null,
+                  "requires_review": true,
+                  "return_lines": [
+                    44
+                  ],
+                  "status": "unknown"
+                },
+                {
+                  "callable": "decode_html",
+                  "input_evidence": "declared_or_unknown_semantic_input",
+                  "nullable_projection": false,
+                  "projection": null,
+                  "requires_review": true,
+                  "return_lines": [
+                    72
+                  ],
+                  "status": "unknown"
+                },
+                {
+                  "callable": "make_soup",
+                  "input_evidence": "declared_or_unknown_semantic_input",
+                  "nullable_projection": false,
+                  "projection": null,
+                  "requires_review": true,
+                  "return_lines": [
+                    78
+                  ],
+                  "status": "unknown"
+                },
+                {
+                  "callable": "make_lxml_html",
+                  "input_evidence": "declared_or_unknown_semantic_input",
+                  "nullable_projection": false,
+                  "projection": null,
+                  "requires_review": true,
+                  "return_lines": [
+                    94
+                  ],
+                  "status": "unknown"
+                }
+              ]
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": [
+                {
+                  "behavior_verified": false,
+                  "callable_name_match_score": 52,
+                  "declared_name": null,
+                  "observed_input": "unknown",
+                  "observed_output": "unknown",
+                  "symbol": "get_response_html",
+                  "type_evidence": "unknown_type"
+                },
+                {
+                  "behavior_verified": false,
+                  "callable_name_match_score": 0,
+                  "declared_name": null,
+                  "observed_input": "unknown",
+                  "observed_output": "unknown",
+                  "symbol": "request_hook",
+                  "type_evidence": "unknown_type"
+                }
+              ],
+              "commit": "bde09689ded55e229f4158dfdda3b374ab56fe92",
+              "contract_static_findings": [],
+              "declared_type_shortlist": false,
+              "entrypoint": "src/htmldammit/integrations/requests.py",
+              "metadata_match_score": 102,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/taleinat/htmldammit.git",
+              "semantic_compatibility": [
+                {
+                  "callable": "get_response_html",
+                  "input_evidence": "declared_or_unknown_semantic_input",
+                  "nullable_projection": false,
+                  "projection": null,
+                  "requires_review": true,
+                  "return_lines": [
+                    5
+                  ],
+                  "status": "unknown"
+                },
+                {
+                  "callable": "request_hook",
+                  "input_evidence": "declared_or_unknown_semantic_input",
+                  "nullable_projection": false,
+                  "projection": null,
+                  "requires_review": true,
+                  "return_lines": [
+                    16,
+                    11
+                  ],
+                  "status": "unknown"
+                }
+              ]
+            },
+            {
+              "behavior_verified": false,
+              "callable_observations": [
+                {
+                  "behavior_verified": false,
+                  "callable_name_match_score": 0,
+                  "declared_name": null,
+                  "observed_input": "unknown",
+                  "observed_output": "unknown",
+                  "symbol": "get_content_type",
+                  "type_evidence": "unknown_type"
+                }
+              ],
+              "commit": "bde09689ded55e229f4158dfdda3b374ab56fe92",
+              "contract_static_findings": [],
+              "declared_type_shortlist": false,
+              "entrypoint": "src/htmldammit/contenttypes.py",
+              "metadata_match_score": 102,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/taleinat/htmldammit.git",
+              "semantic_compatibility": [
+                {
+                  "callable": "get_content_type",
+                  "input_evidence": "declared_or_unknown_semantic_input",
+                  "nullable_projection": false,
+                  "projection": null,
+                  "requires_review": true,
+                  "return_lines": [
+                    95
+                  ],
+                  "status": "unknown"
+                }
+              ]
+            }
+          ],
+          "ranking_method": "ast_unary_type_tiers_then_name_or_metadata_evidence",
+          "registry_recovered_candidates": 0,
+          "registry_recovery_attempts": 0,
+          "registry_route_budget_exhaustions": 1,
+          "reviewed_description": "Decode HTML named and numeric character references",
+          "search_failures": 1,
+          "search_incomplete": true,
+          "semantic_rejections": 0,
+          "slot": 0,
+          "source_index_attempts": 1,
+          "source_index_candidates": 0,
+          "source_index_exhausted": false,
+          "staged_acquisition": {
+            "candidates": 1,
+            "closure_observations": [
+              {
+                "archive_equivalence_verified": false,
+                "blockers": [
+                  "manifest_missing",
+                  "package_initializer_unverified:src/__init__.py",
+                  "source_risk:src/htmldammit/contenttypes.py:network_capability_import",
+                  "unresolved_dependency:src/htmldammit/contenttypes.py:email.message",
+                  "unresolved_dependency:src/htmldammit/contenttypes.py:http.client",
+                  "unresolved_dependency:src/htmldammit/contenttypes.py:httplib",
+                  "unresolved_dependency:src/htmldammit/contenttypes.py:requests",
+                  "unresolved_dependency:src/htmldammit/contenttypes.py:rfc822",
+                  "unresolved_dependency:src/htmldammit/core.py:bs4",
+                  "unresolved_dependency:src/htmldammit/core.py:bs4.dammit",
+                  "unresolved_dependency:src/htmldammit/core.py:lxml.etree",
+                  "unresolved_dependency:src/htmldammit/core.py:lxml.html"
+                ],
+                "commit": "bde09689ded55e229f4158dfdda3b374ab56fe92",
+                "entrypoint": "src/htmldammit/contenttypes.py",
+                "files": [
+                  {
+                    "path": "src/htmldammit/contenttypes.py",
+                    "retrieved_utf8_sha256": "23451993c9a56920f23204abcd32483b871afb64c2da41cb3d95491e3340255f",
+                    "tree_blob": "07c5edb651709d26c43baf41bca8a6c6ee72a318"
+                  },
+                  {
+                    "path": "src/htmldammit/__init__.py",
+                    "retrieved_utf8_sha256": "d4c27cde7424d3aaac7ef278b3c79af28632216612297e83031f1750dfb462bd",
+                    "tree_blob": "9c56f7fb7ea6b70b8e070d82a1334b5a8cda6f23"
+                  },
+                  {
+                    "path": "src/htmldammit/core.py",
+                    "retrieved_utf8_sha256": "095f83e84d0f482ccf6d354bf51108df9caa2bfec6d2088ae8fcf42c2499192c",
+                    "tree_blob": "ea7ed14664ac0d07354c838f5b47988357342cb8"
+                  }
+                ],
+                "full_dependency_closure_verified": false,
+                "qualified": false,
+                "repository": "https://github.com/taleinat/htmldammit.git",
+                "status": "blocked"
+              }
+            ],
+            "collection_elapsed_ms": 4883,
+            "collection_failures": 0,
+            "collection_peak_workers": 3,
+            "collection_routes": [
+              {
+                "elapsed_ms": 3740,
+                "expired": false,
+                "origin": "source",
+                "partial": false,
+                "query": "decode_decoded",
+                "rows": 12,
+                "success": true
+              },
+              {
+                "elapsed_ms": 544,
+                "expired": false,
+                "origin": "registry",
+                "partial": false,
+                "query": "html decoded",
+                "rows": 0,
+                "success": true
+              },
+              {
+                "elapsed_ms": 1112,
+                "expired": false,
+                "origin": "repository",
+                "partial": false,
+                "query": "html decoded",
+                "rows": 10,
+                "success": true
+              },
+              {
+                "elapsed_ms": 1141,
+                "expired": false,
+                "origin": "repository",
+                "partial": false,
+                "query": "decode decoded",
+                "rows": 10,
+                "success": true
+              }
+            ],
+            "distinct_repositories": 25,
+            "exact_callable_candidates": 0,
+            "incomplete": true,
+            "inspected_repositories": 9,
+            "inspection_failures": 0,
+            "inspection_waves": 3,
+            "peak_workers": 3,
+            "references": 26,
+            "registry_queries": 1,
+            "registry_references": 0,
+            "release_pinned_candidates": 0,
+            "repository_queries": 2,
+            "source_queries": 1,
+            "source_references": 11,
+            "uninspected_repositories": 16
+          },
+          "structured_acquisition": true
+        },
+        {
+          "approved_candidates": 0,
+          "attempted_queries": [
+            {
+              "description_search": false,
+              "query": "escape ampersands"
+            },
+            {
+              "description_search": false,
+              "query": "text content"
+            }
+          ],
+          "capability_gap": {
+            "bounded_search_complete": false,
+            "component_preflight_verified": false,
+            "decision": "resolve_discovery_uncertainty",
+            "dependency_blocked": false,
+            "eligible_remaining": 0,
+            "execution_uncertain": false,
+            "generation_authorized": false,
+            "global_absence_proven": false,
+            "search_uncertain": true,
+            "source_review_blocked": true
+          },
+          "contract_search_context": "Escape ampersands and angle brackets for HTML text content",
+          "distinct_repositories": 1,
+          "eligible_candidates": 1,
+          "github_rejections": {
+            "entrypoint_metadata_budget": 1,
+            "license_not_allowed_or_missing": 1,
+            "no_candidate_path": 1,
+            "no_repository_results": 1,
+            "repository_inspection_failed": 1,
+            "tree_entry_limit": 1
+          },
+          "graph_protocol_rejections": 0,
+          "inferred_purpose": "Escape ampersands and angle brackets for HTML text content",
+          "metadata_budget_exhausted": true,
+          "metadata_budget_ms": 20000,
+          "metadata_elapsed_ms": 20023,
+          "npm_rejections": {},
+          "npm_release_tag_review_hints": [],
+          "protocol_inspection_cache_hits": 2,
+          "pypi_rejections": {},
+          "queries_attempted": 2,
+          "ranking_evidence": [
+            {
+              "behavior_verified": false,
+              "callable_observations": [
+                {
+                  "behavior_verified": false,
+                  "callable_name_match_score": 60,
+                  "declared_name": "escapeStringRegexp",
+                  "observed_input": "unknown",
+                  "observed_output": "unknown",
+                  "symbol": "default",
+                  "type_evidence": "unknown_type"
+                }
+              ],
+              "commit": "ba9a4473850cb367936417e97f1f2191b7cc67dd",
+              "contract_static_findings": [],
+              "declared_type_shortlist": false,
+              "entrypoint": "index.js",
+              "metadata_match_score": 62,
+              "multi_argument_observations": null,
+              "repository": "https://github.com/sindresorhus/escape-string-regexp.git",
+              "semantic_compatibility": [
+                {
+                  "callable": "default",
+                  "input_evidence": "declared_or_unknown_semantic_input",
+                  "nullable_projection": false,
+                  "projection": null,
+                  "requires_review": true,
+                  "return_lines": [
+                    8
+                  ],
+                  "status": "unknown"
+                }
+              ]
+            }
+          ],
+          "ranking_method": "ast_unary_type_tiers_then_name_or_metadata_evidence",
+          "registry_recovered_candidates": 0,
+          "registry_recovery_attempts": 0,
+          "registry_route_budget_exhaustions": 2,
+          "reviewed_description": "Escape ampersands and angle brackets for HTML text content",
+          "search_failures": 1,
+          "search_incomplete": true,
+          "semantic_rejections": 0,
+          "slot": 1,
+          "source_index_attempts": 0,
+          "source_index_candidates": 0,
+          "source_index_exhausted": false,
+          "staged_acquisition": null,
+          "structured_acquisition": false
+        }
+      ],
+      "discovery_only": true,
+      "execution_authorized": false,
+      "metadata_cache": {
+        "bytes": 127752,
+        "hits": 12,
+        "misses": 60,
+        "not_found_hits": 1,
+        "stored": 41
+      },
+      "partial": true,
+      "scope": "bounded public metadata and pinned source marker inspection; no source execution",
+      "slots": [
+        {
+          "candidates": [
+            {
+              "commit": "bde09689ded55e229f4158dfdda3b374ab56fe92",
+              "declared_license": "MIT",
+              "description": "Make every effort to properly decode HTML, because HTML is unicode, dammit!",
+              "entrypoint": "src/htmldammit/core.py",
+              "language": "Python",
+              "repository": "https://github.com/taleinat/htmldammit.git"
+            },
+            {
+              "commit": "bde09689ded55e229f4158dfdda3b374ab56fe92",
+              "declared_license": "MIT",
+              "description": "Make every effort to properly decode HTML, because HTML is unicode, dammit!",
+              "entrypoint": "src/htmldammit/integrations/requests.py",
+              "language": "Python",
+              "repository": "https://github.com/taleinat/htmldammit.git"
+            },
+            {
+              "commit": "bde09689ded55e229f4158dfdda3b374ab56fe92",
+              "declared_license": "MIT",
+              "description": "Make every effort to properly decode HTML, because HTML is unicode, dammit!",
+              "entrypoint": "src/htmldammit/contenttypes.py",
+              "language": "Python",
+              "repository": "https://github.com/taleinat/htmldammit.git"
+            }
+          ],
+          "description": "Decode HTML named and numeric character references",
+          "protocol_preflight": [
+            {
+              "adapter_assessment": {
+                "evidence_scope": "discovery_metadata_only",
+                "exact_source_license_approval": false,
+                "execution_authorized": false,
+                "existing_supported_route": "process_bridge",
+                "integration_verified": false,
+                "plan": {
+                  "assessments": [
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "in_process_not_allowed",
+                        "native_import_route_not_implemented"
+                      ],
+                      "kind": "native_import"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned"
+                      ],
+                      "kind": "process_bridge"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "ffi_route_not_implemented"
+                      ],
+                      "kind": "ffi"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "wasm_runtime_not_implemented"
+                      ],
+                      "kind": "webassembly"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "external_api_disallowed_offline",
+                        "api_generator_only_no_general_verified_runner"
+                      ],
+                      "kind": "api"
+                    }
+                  ],
+                  "selected": null
+                }
+              },
+              "behavior_verified": false,
+              "commit": "bde09689ded55e229f4158dfdda3b374ab56fe92",
+              "entrypoint": "src/htmldammit/core.py",
+              "hint": {
+                "direct_json_process_hint": false,
+                "json_marker": false,
+                "library_export_marker": true,
+                "local_mime_data": [],
+                "multi_argument_declarations": [
+                  {
+                    "line": 51,
+                    "parameters": [
+                      "raw_html",
+                      "http_headers"
+                    ],
+                    "required_parameters": 1,
+                    "symbol": "decode_html"
+                  },
+                  {
+                    "line": 75,
+                    "parameters": [
+                      "raw_html",
+                      "http_headers"
+                    ],
+                    "required_parameters": 1,
+                    "symbol": "make_soup"
+                  },
+                  {
+                    "line": 81,
+                    "parameters": [
+                      "raw_html",
+                      "http_headers",
+                      "base_url"
+                    ],
+                    "required_parameters": 1,
+                    "symbol": "make_lxml_html"
+                  }
+                ],
+                "projection_apis": [],
+                "static_behavior": {
+                  "calls": [
+                    "ContentTypeHeader",
+                    "EncodingDetector.find_declared_encoding",
+                    "EncodingDetector.strip_byte_order_mark",
+                    "Exception",
+                    "UnicodeDammit",
+                    "bs4.BeautifulSoup",
+                    "decode_html",
+                    "encodings_to_try_first.append",
+                    "get_content_type",
+                    "lxml.etree.HTMLParser",
+                    "lxml.html.fromstring",
+                    "make_UnicodeDammit"
+                  ],
+                  "flags": [],
+                  "functions": [
+                    {
+                      "assignments": 4,
+                      "branch_count": 1,
+                      "calls": [
+                        "Exception",
+                        "lxml.etree.HTMLParser",
+                        "lxml.html.fromstring",
+                        "make_UnicodeDammit"
+                      ],
+                      "documentation": "\"\"\"get a parsed HTML object, created using lxml.html.fromstring()\"\"\"",
+                      "name": "make_lxml_html",
+                      "parameter_text": "(raw_html, http_headers=None, base_url=None)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 94,
+                          "shape": "call_result"
+                        }
+                      ],
+                      "return_shapes": [
+                        "call_result"
+                      ]
+                    },
+                    {
+                      "assignments": 1,
+                      "branch_count": 0,
+                      "calls": [
+                        "bs4.BeautifulSoup",
+                        "decode_html"
+                      ],
+                      "documentation": "",
+                      "name": "make_soup",
+                      "parameter_text": "(raw_html, http_headers=None)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 78,
+                          "shape": "call_result"
+                        }
+                      ],
+                      "return_shapes": [
+                        "call_result"
+                      ]
+                    },
+                    {
+                      "assignments": 1,
+                      "branch_count": 0,
+                      "calls": [
+                        "make_UnicodeDammit"
+                      ],
+                      "documentation": "",
+                      "name": "decode_html",
+                      "parameter_text": "(raw_html, http_headers=None)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 72,
+                          "shape": "projection"
+                        }
+                      ],
+                      "return_shapes": [
+                        "projection"
+                      ]
+                    },
+                    {
+                      "assignments": 9,
+                      "branch_count": 4,
+                      "calls": [
+                        "ContentTypeHeader",
+                        "EncodingDetector.find_declared_encoding",
+                        "EncodingDetector.strip_byte_order_mark",
+                        "UnicodeDammit",
+                        "encodings_to_try_first.append",
+                        "get_content_type"
+                      ],
+                      "documentation": "",
+                      "name": "make_UnicodeDammit",
+                      "parameter_text": "(raw_html, http_headers=None, **kwargs)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 44,
+                          "shape": "call_result"
+                        }
+                      ],
+                      "return_shapes": [
+                        "call_result"
+                      ]
+                    }
+                  ],
+                  "identifiers": [
+                    "append",
+                    "base_url",
+                    "beautifulsoup",
+                    "bom_encoding",
+                    "bs4",
+                    "charset",
+                    "content_type",
+                    "content_type_header",
+                    "contenttypeheader",
+                    "contenttypes",
+                    "dammit",
+                    "declared_encoding",
+                    "decode_html",
+                    "detector",
+                    "encoding",
+                    "encodingdetector",
+                    "encodings_to_try_first",
+                    "etree",
+                    "exception",
+                    "find_declared_encoding",
+                    "fromstring",
+                    "get_content_type",
+                    "html",
+                    "htmldammit",
+                    "htmlparser",
+                    "http_headers",
+                    "is_html",
+                    "kwargs",
+                    "lxml",
+                    "make_lxml_html",
+                    "make_soup",
+                    "make_unicodedammit",
+                    "markup",
+                    "original_encoding",
+                    "override_encodings",
+                    "parser",
+                    "raw_html",
+                    "search_entire_document",
+                    "strip_byte_order_mark",
+                    "unicode_dammit",
+                    "unicode_markup",
+                    "unicodedammit"
+                  ],
+                  "imports": [
+                    "bs4",
+                    "bs4.dammit",
+                    "htmldammit.contenttypes",
+                    "lxml.etree",
+                    "lxml.html"
+                  ],
+                  "parsed": true,
+                  "relative_json": [],
+                  "truncated": false,
+                  "unresolved_imports": false
+                },
+                "stdin_marker": false,
+                "stdout_marker": false,
+                "unary_apis": [
+                  {
+                    "declared_name": null,
+                    "documentation": "\"\"\"create a UnicodeDammit instance for the given HTML    If given the HTTP response headers and they contain a Content-Type header    with an encoding, it will be given to UnicodeDammit properly.    @param raw_html: the binary (i.e. encoded",
+                    "implementation_terms": [
+                      "an",
+                      "and",
+                      "append",
+                      "be",
+                      "binary",
+                      "bom_encoding",
+                      "charset",
+                      "contain",
+                      "content",
+                      "content_type",
+                      "content_type_header",
+                      "contenttypeheader",
+                      "create",
+                      "data",
+                      "declared_encoding",
+                      "dict",
+                      "else",
+                      "encoded",
+                      "encoding",
+                      "encodingdetector",
+                      "encodings_to_try_first",
+                      "false",
+                      "find_declared_encoding",
+                      "for",
+                      "get_content_type",
+                      "given",
+                      "header",
+                      "headers",
+                      "html",
+                      "http",
+                      "http_headers",
+                      "if",
+                      "instance",
+                      "is",
+                      "is_html",
+                      "it",
+                      "kwargs",
+                      "none",
+                      "not",
+                      "optional",
+                      "override_encodings",
+                      "param",
+                      "properly",
+                      "raw_html",
+                      "response",
+                      "return",
+                      "search_entire_document",
+                      "str",
+                      "strip_byte_order_mark",
+                      "the",
+                      "they",
+                      "to",
+                      "true",
+                      "type",
+                      "unicodedammit",
+                      "will",
+                      "with"
+                    ],
+                    "input": "unknown",
+                    "output": "unknown",
+                    "path": "src/htmldammit/core.py",
+                    "symbol": "make_UnicodeDammit"
+                  },
+                  {
+                    "declared_name": null,
+                    "documentation": "\"\"\"Decode binary HTML data into unicode.    An encoding definition is looked for in the document itself and in the    Content-Type HTTP header. Inline declarations are preferred over the    Content-Type header. If no encoding declaration is",
+                    "implementation_terms": [
+                      "according",
+                      "an",
+                      "and",
+                      "are",
+                      "at",
+                      "be",
+                      "best",
+                      "binary",
+                      "cchartdet",
+                      "chardet",
+                      "content",
+                      "data",
+                      "declaration",
+                      "declarations",
+                      "decode",
+                      "decoded",
+                      "definition",
+                      "detect",
+                      "dict",
+                      "document",
+                      "encoded",
+                      "encoding",
+                      "for",
+                      "found",
+                      "given",
+                      "guessed",
+                      "have",
+                      "header",
+                      "headers",
+                      "highly",
+                      "html",
+                      "http",
+                      "http_headers",
+                      "if",
+                      "important",
+                      "in",
+                      "inline",
+                      "installed",
+                      "into",
+                      "is",
+                      "it",
+                      "itself",
+                      "least",
+                      "libraries",
+                      "looked",
+                      "make_unicodedammit",
+                      "no",
+                      "note",
+                      "notes",
+                      "of",
+                      "on",
+                      "optional",
+                      "or",
+                      "over",
+                      "param",
+                      "preferred",
+                      "raw_html",
+                      "recommended",
+                      "response",
+                      "results",
+                      "return",
+                      "str",
+                      "supported",
+                      "the",
+                      "therefore",
+                      "these",
+                      "to",
+                      "type",
+                      "unicode",
+                      "unicode_dammit",
+                      "unicode_markup",
+                      "used",
+                      "will",
+                      "xhtml"
+                    ],
+                    "input": "unknown",
+                    "output": "unknown",
+                    "path": "src/htmldammit/core.py",
+                    "symbol": "decode_html"
+                  },
+                  {
+                    "declared_name": null,
+                    "documentation": "",
+                    "implementation_terms": [
+                      "beautifulsoup",
+                      "bs4",
+                      "decode_html",
+                      "html",
+                      "http_headers",
+                      "raw_html",
+                      "return"
+                    ],
+                    "input": "unknown",
+                    "output": "unknown",
+                    "path": "src/htmldammit/core.py",
+                    "symbol": "make_soup"
+                  },
+                  {
+                    "declared_name": null,
+                    "documentation": "\"\"\"get a parsed HTML object, created using lxml.html.fromstring()\"\"\"",
+                    "implementation_terms": [
+                      "available",
+                      "base_url",
+                      "because",
+                      "bom",
+                      "created",
+                      "detector",
+                      "don",
+                      "encoding",
+                      "etree",
+                      "exception",
+                      "feature",
+                      "fromstring",
+                      "get",
+                      "html",
+                      "htmlparser",
+                      "http_headers",
+                      "if",
+                      "install",
+                      "is",
+                      "just",
+                      "lxml",
+                      "make_unicodedammit",
+                      "markup",
+                      "may",
+                      "none",
+                      "not",
+                      "object",
+                      "original",
+                      "original_encoding",
+                      "parsed",
+                      "parser",
+                      "raise",
+                      "raw_html",
+                      "return",
+                      "strip",
+                      "the",
+                      "this",
+                      "to",
+                      "unicode_dammit",
+                      "unicodedammit",
+                      "use",
+                      "using"
+                    ],
+                    "input": "unknown",
+                    "output": "unknown",
+                    "path": "src/htmldammit/core.py",
+                    "symbol": "make_lxml_html"
+                  }
+                ]
+              },
+              "repository": "https://github.com/taleinat/htmldammit.git"
+            },
+            {
+              "adapter_assessment": {
+                "evidence_scope": "discovery_metadata_only",
+                "exact_source_license_approval": false,
+                "execution_authorized": false,
+                "existing_supported_route": "process_bridge",
+                "integration_verified": false,
+                "plan": {
+                  "assessments": [
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "in_process_not_allowed",
+                        "native_import_route_not_implemented"
+                      ],
+                      "kind": "native_import"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned"
+                      ],
+                      "kind": "process_bridge"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "ffi_route_not_implemented"
+                      ],
+                      "kind": "ffi"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "wasm_runtime_not_implemented"
+                      ],
+                      "kind": "webassembly"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "external_api_disallowed_offline",
+                        "api_generator_only_no_general_verified_runner"
+                      ],
+                      "kind": "api"
+                    }
+                  ],
+                  "selected": null
+                }
+              },
+              "behavior_verified": false,
+              "commit": "bde09689ded55e229f4158dfdda3b374ab56fe92",
+              "entrypoint": "src/htmldammit/integrations/requests.py",
+              "hint": {
+                "direct_json_process_hint": false,
+                "json_marker": false,
+                "library_export_marker": true,
+                "local_mime_data": [],
+                "multi_argument_declarations": [],
+                "projection_apis": [],
+                "static_behavior": {
+                  "calls": [
+                    "decode_html",
+                    "kwargs.get",
+                    "make_UnicodeDammit"
+                  ],
+                  "flags": [],
+                  "functions": [
+                    {
+                      "assignments": 4,
+                      "branch_count": 1,
+                      "calls": [
+                        "kwargs.get",
+                        "make_UnicodeDammit"
+                      ],
+                      "documentation": "",
+                      "name": "request_hook",
+                      "parameter_text": "(response, **kwargs)",
+                      "return_count": 2,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 16,
+                          "shape": "identifier"
+                        },
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 11,
+                          "shape": "nullish"
+                        }
+                      ],
+                      "return_shapes": [
+                        "identifier",
+                        "nullish"
+                      ]
+                    },
+                    {
+                      "assignments": 0,
+                      "branch_count": 0,
+                      "calls": [
+                        "decode_html"
+                      ],
+                      "documentation": "",
+                      "name": "get_response_html",
+                      "parameter_text": "(response)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 5,
+                          "shape": "call_result"
+                        }
+                      ],
+                      "return_shapes": [
+                        "call_result"
+                      ]
+                    }
+                  ],
+                  "identifiers": [
+                    "_content",
+                    "content",
+                    "core",
+                    "decode_html",
+                    "detector",
+                    "encoding",
+                    "get",
+                    "get_response_html",
+                    "headers",
+                    "htmldammit",
+                    "http_headers",
+                    "kwargs",
+                    "make_unicodedammit",
+                    "markup",
+                    "original_encoding",
+                    "request_hook",
+                    "response",
+                    "stream",
+                    "ud"
+                  ],
+                  "imports": [
+                    "htmldammit.core"
+                  ],
+                  "parsed": true,
+                  "relative_json": [],
+                  "truncated": false,
+                  "unresolved_imports": false
+                },
+                "stdin_marker": false,
+                "stdout_marker": false,
+                "unary_apis": [
+                  {
+                    "declared_name": null,
+                    "documentation": "",
+                    "implementation_terms": [
+                      "content",
+                      "decode_html",
+                      "headers",
+                      "http_headers",
+                      "response",
+                      "return"
+                    ],
+                    "input": "unknown",
+                    "output": "unknown",
+                    "path": "src/htmldammit/integrations/requests.py",
+                    "symbol": "get_response_html"
+                  },
+                  {
+                    "declared_name": null,
+                    "documentation": "",
+                    "implementation_terms": [
+                      "_content",
+                      "content",
+                      "detector",
+                      "encoding",
+                      "false",
+                      "get",
+                      "headers",
+                      "if",
+                      "kwargs",
+                      "make_unicodedammit",
+                      "markup",
+                      "original_encoding",
+                      "response",
+                      "return",
+                      "stream",
+                      "ud"
+                    ],
+                    "input": "unknown",
+                    "output": "unknown",
+                    "path": "src/htmldammit/integrations/requests.py",
+                    "symbol": "request_hook"
+                  }
+                ]
+              },
+              "repository": "https://github.com/taleinat/htmldammit.git"
+            },
+            {
+              "adapter_assessment": {
+                "evidence_scope": "discovery_metadata_only",
+                "exact_source_license_approval": false,
+                "execution_authorized": false,
+                "existing_supported_route": "process_bridge",
+                "integration_verified": false,
+                "plan": {
+                  "assessments": [
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "in_process_not_allowed",
+                        "native_import_route_not_implemented"
+                      ],
+                      "kind": "native_import"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned"
+                      ],
+                      "kind": "process_bridge"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "ffi_route_not_implemented"
+                      ],
+                      "kind": "ffi"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "wasm_runtime_not_implemented"
+                      ],
+                      "kind": "webassembly"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "external_api_disallowed_offline",
+                        "api_generator_only_no_general_verified_runner"
+                      ],
+                      "kind": "api"
+                    }
+                  ],
+                  "selected": null
+                }
+              },
+              "behavior_verified": false,
+              "commit": "bde09689ded55e229f4158dfdda3b374ab56fe92",
+              "entrypoint": "src/htmldammit/contenttypes.py",
+              "hint": {
+                "direct_json_process_hint": false,
+                "json_marker": false,
+                "library_export_marker": true,
+                "local_mime_data": [],
+                "multi_argument_declarations": [],
+                "projection_apis": [],
+                "static_behavior": {
+                  "calls": [
+                    "header_name.lower",
+                    "http_headers.get",
+                    "isinstance",
+                    "m.group",
+                    "m.group(1).strip",
+                    "re.search",
+                    "self._first_part_lower.endswith",
+                    "self._first_part_lower.startswith",
+                    "self.header_value.split",
+                    "self.header_value.split(';', 1)[0].lower",
+                    "tuple"
+                  ],
+                  "flags": [
+                    "network_capability_import"
+                  ],
+                  "functions": [
+                    {
+                      "assignments": 3,
+                      "branch_count": 4,
+                      "calls": [
+                        "header_name.lower",
+                        "http_headers.get",
+                        "isinstance"
+                      ],
+                      "documentation": "\"fetch the Content-Type header's value, or None if no such header is found\"",
+                      "name": "get_content_type",
+                      "parameter_text": "(http_headers)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 95,
+                          "shape": "identifier"
+                        }
+                      ],
+                      "return_shapes": [
+                        "identifier"
+                      ]
+                    },
+                    {
+                      "assignments": 1,
+                      "branch_count": 1,
+                      "calls": [
+                        "m.group",
+                        "m.group(1).strip",
+                        "re.search"
+                      ],
+                      "documentation": "'Fetch the \"charset\" from the header value, or None if not found.'",
+                      "name": "charset",
+                      "parameter_text": "(self)",
+                      "return_count": 2,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 76,
+                          "shape": "nullish"
+                        },
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 74,
+                          "shape": "call_result"
+                        }
+                      ],
+                      "return_shapes": [
+                        "call_result",
+                        "nullish"
+                      ]
+                    },
+                    {
+                      "assignments": 0,
+                      "branch_count": 0,
+                      "calls": [
+                        "self._first_part_lower.endswith",
+                        "self._first_part_lower.startswith"
+                      ],
+                      "documentation": "\"Tell whether the header says that the content is XML.\"",
+                      "name": "is_xml",
+                      "parameter_text": "(self)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 61,
+                          "shape": "unknown"
+                        }
+                      ],
+                      "return_shapes": [
+                        "unknown"
+                      ]
+                    },
+                    {
+                      "assignments": 0,
+                      "branch_count": 0,
+                      "calls": [
+                        "self._first_part_lower.startswith"
+                      ],
+                      "documentation": "\"Tell whether the header says that the content is HTML.\"",
+                      "name": "is_html",
+                      "parameter_text": "(self)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 56,
+                          "shape": "call_result"
+                        }
+                      ],
+                      "return_shapes": [
+                        "call_result"
+                      ]
+                    },
+                    {
+                      "assignments": 2,
+                      "branch_count": 0,
+                      "calls": [
+                        "self.header_value.split",
+                        "self.header_value.split(';', 1)[0].lower"
+                      ],
+                      "documentation": "\"\"\"\n        @param header_value: value of the Content-Type header, e.g. \"text/html\"\n        \"\"\"",
+                      "name": "__init__",
+                      "parameter_text": "(self, header_value)",
+                      "return_count": 0,
+                      "return_paths": [],
+                      "return_shapes": []
+                    }
+                  ],
+                  "identifiers": [
+                    "__init__",
+                    "_first_part_lower",
+                    "caseinsensitivedict",
+                    "charset",
+                    "classes_with_case_insensitive_headers",
+                    "client",
+                    "contenttypeheader",
+                    "email",
+                    "endswith",
+                    "get",
+                    "get_content_type",
+                    "group",
+                    "header_name",
+                    "header_value",
+                    "html_content_type",
+                    "http",
+                    "http_headers",
+                    "http_response_classes",
+                    "httplib",
+                    "httpmessage",
+                    "httpresponse",
+                    "ignorecase",
+                    "importerror",
+                    "is_html",
+                    "is_xml",
+                    "isinstance",
+                    "lower",
+                    "m",
+                    "message",
+                    "object",
+                    "property",
+                    "re",
+                    "requests",
+                    "response",
+                    "rfc822",
+                    "search",
+                    "self",
+                    "split",
+                    "startswith",
+                    "strip",
+                    "structures",
+                    "tuple",
+                    "xhtml_content_type",
+                    "xml_content_types"
+                  ],
+                  "imports": [
+                    "email.message",
+                    "http.client",
+                    "httplib",
+                    "re",
+                    "requests",
+                    "rfc822"
+                  ],
+                  "parsed": true,
+                  "relative_json": [],
+                  "truncated": false,
+                  "unresolved_imports": false
+                },
+                "stdin_marker": false,
+                "stdout_marker": false,
+                "unary_apis": [
+                  {
+                    "declared_name": null,
+                    "documentation": "\"fetch the Content-Type header's value, or None if no such header is found\"",
+                    "implementation_terms": [
+                      "and",
+                      "are",
+                      "break",
+                      "but",
+                      "case",
+                      "classes",
+                      "classes_with_case_insensitive_headers",
+                      "content",
+                      "dict",
+                      "email",
+                      "fetch",
+                      "for",
+                      "found",
+                      "get",
+                      "header",
+                      "header_name",
+                      "header_value",
+                      "http_headers",
+                      "if",
+                      "in",
+                      "insensitive",
+                      "is",
+                      "isinstance",
+                      "like",
+                      "lower",
+                      "matching",
+                      "message",
+                      "most",
+                      "no",
+                      "none",
+                      "not",
+                      "or",
+                      "return",
+                      "rfc822",
+                      "such",
+                      "the",
+                      "type",
+                      "use",
+                      "value"
+                    ],
+                    "input": "unknown",
+                    "output": "unknown",
+                    "path": "src/htmldammit/contenttypes.py",
+                    "symbol": "get_content_type"
+                  }
+                ]
+              },
+              "repository": "https://github.com/taleinat/htmldammit.git"
+            }
+          ],
+          "slot": 0
+        },
+        {
+          "candidates": [
+            {
+              "commit": "ba9a4473850cb367936417e97f1f2191b7cc67dd",
+              "declared_license": "MIT",
+              "description": "npm escape-string-regexp@5.0.0: Escape RegExp special characters",
+              "entrypoint": "index.js",
+              "language": "JavaScript",
+              "repository": "https://github.com/sindresorhus/escape-string-regexp.git"
+            }
+          ],
+          "description": "Escape ampersands and angle brackets for HTML text content",
+          "protocol_preflight": [
+            {
+              "adapter_assessment": {
+                "evidence_scope": "discovery_metadata_only",
+                "exact_source_license_approval": false,
+                "execution_authorized": false,
+                "existing_supported_route": "process_bridge",
+                "integration_verified": false,
+                "plan": {
+                  "assessments": [
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "in_process_not_allowed",
+                        "native_import_route_not_implemented"
+                      ],
+                      "kind": "native_import"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned"
+                      ],
+                      "kind": "process_bridge"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "ffi_route_not_implemented"
+                      ],
+                      "kind": "ffi"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "wasm_runtime_not_implemented"
+                      ],
+                      "kind": "webassembly"
+                    },
+                    {
+                      "blockers": [
+                        "source_not_pinned",
+                        "license_not_reviewed",
+                        "dependencies_not_reviewed",
+                        "independent_contract_missing",
+                        "interface_not_reviewed",
+                        "runtime_not_pinned",
+                        "external_api_disallowed_offline",
+                        "api_generator_only_no_general_verified_runner"
+                      ],
+                      "kind": "api"
+                    }
+                  ],
+                  "selected": null
+                }
+              },
+              "behavior_verified": false,
+              "commit": "ba9a4473850cb367936417e97f1f2191b7cc67dd",
+              "entrypoint": "index.js",
+              "hint": {
+                "direct_json_process_hint": false,
+                "json_marker": false,
+                "library_export_marker": true,
+                "local_mime_data": [],
+                "multi_argument_declarations": [],
+                "projection_apis": [],
+                "static_behavior": {
+                  "calls": [
+                    "string\n\t\t.replace",
+                    "string\n\t\t.replace(/[|\\\\{}()[\\]^$+*?.]/g, '\\\\$&')\n\t\t.replace"
+                  ],
+                  "flags": [],
+                  "functions": [
+                    {
+                      "assignments": 0,
+                      "branch_count": 1,
+                      "calls": [
+                        "string\n\t\t.replace",
+                        "string\n\t\t.replace(/[|\\\\{}()[\\]^$+*?.]/g, '\\\\$&')\n\t\t.replace"
+                      ],
+                      "documentation": "",
+                      "name": "escapeStringRegexp",
+                      "parameter_text": "(string)",
+                      "return_count": 1,
+                      "return_paths": [
+                        {
+                          "complete_literal": false,
+                          "element_labels": [],
+                          "elements": [],
+                          "fields": [],
+                          "line": 8,
+                          "shape": "call_result"
+                        }
+                      ],
+                      "return_shapes": [
+                        "call_result"
+                      ]
+                    }
+                  ],
+                  "identifiers": [
+                    "escapestringregexp",
+                    "replace",
+                    "string",
+                    "typeerror"
+                  ],
+                  "imports": [],
+                  "parsed": true,
+                  "relative_json": [],
+                  "truncated": false,
+                  "unresolved_imports": false
+                },
+                "stdin_marker": false,
+                "stdout_marker": false,
+                "unary_apis": [
+                  {
+                    "declared_name": "escapeStringRegexp",
+                    "documentation": "",
+                    "implementation_terms": [
+                      "string"
+                    ],
+                    "input": "unknown",
+                    "output": "unknown",
+                    "path": "index.js",
+                    "symbol": "default"
+                  }
+                ]
+              },
+              "repository": "https://github.com/sindresorhus/escape-string-regexp.git"
+            }
+          ],
+          "slot": 1
+        }
+      ],
+      "source_license_review_required": true
+    }
+  },
+  "stage_timing": {
+    "scope": "completed native spans; inclusive, nested durations are not additive",
+    "events": [
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 10,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 11,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 3,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 36,
+        "ok": false
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 21,
+        "ok": false
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 1,
+        "ok": true
+      },
+      {
+        "stage": "discovery",
+        "elapsed_ms": 40114,
+        "ok": true
+      }
+    ]
+  },
+  "authorization_scope": "discovery-only",
+  "independent_release_certified": false,
+  "elapsed_seconds": 40.157,
+  "fixture_sha256": "16246dde4223b4bb5999a4616cdb6d1942426c43f6ac4fcf6195245602d322f5",
+  "component_contract_sha256": "bc06dd21f5edfbe60344069eba1756199fc7409290857cf7468c6ea41a83d346"
+}

@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "run_id": "real-e2e-run-20261220",
+  "runner": "tests/run_kaldrax_cleanroom_acceptance.py",
+  "generated_at": "2026-12-20T13:06:00.000000+00:00",
+  "docker_daemon_available": false,
+  "summary": {
+    "capabilities_passed": 6,
+    "capabilities_total": 7,
+    "capabilities_blocked": 1,
+    "scenarios_passed": 15,
+    "scenarios_total": 15,
+    "simulated_success_entries": 0,
+    "all_passed": false
+  },
+  "capabilities": [
+    {
+      "capability_id": "persistent-memory",
+      "status": "passed",
+      "e2e": true,
+      "blocker": null
+    },
+    {
+      "capability_id": "bounded-execution",
+      "status": "passed",
+      "e2e": true,
+      "blocker": null
+    },
+    {
+      "capability_id": "agent-coordination",
+      "status": "passed",
+      "e2e": true,
+      "blocker": null
+    },
+    {
+      "capability_id": "repository-intelligence",
+      "status": "passed",
+      "e2e": true,
+      "blocker": null
+    },
+    {
+      "capability_id": "provider-adapters",
+      "status": "passed",
+      "e2e": true,
+      "blocker": null
+    },
+    {
+      "capability_id": "local-cli",
+      "status": "passed",
+      "e2e": true,
+      "blocker": null
+    },
+    {
+      "capability_id": "isolated-workspace",
+      "status": "blocked",
+      "e2e": false,
+      "blocker": "docker_daemon.unavailable",
+      "reason": "Docker daemon unreachable on host; container isolation cannot be exercised. Infrastructure blocker, not a code defect. Honestly recorded, not simulated."
+    }
+  ],
+  "scenarios": [
+    {"id": 1, "name": "fresh-project", "status": "passed"},
+    {"id": 2, "name": "inspect-repository", "status": "passed"},
+    {"id": 3, "name": "create-task", "status": "passed"},
+    {"id": 4, "name": "generate-plan", "status": "passed"},
+    {"id": 5, "name": "assign-multi-agent", "status": "passed"},
+    {"id": 6, "name": "execute-bounded-tasks", "status": "passed"},
+    {"id": 7, "name": "evaluate-independently", "status": "passed"},
+    {"id": 8, "name": "correct-deliberate-failure", "status": "passed"},
+    {"id": 9, "name": "store-retrieve-memory", "status": "passed"},
+    {"id": 10, "name": "restart-persistence", "status": "passed"},
+    {"id": 11, "name": "inspect-diffs", "status": "passed"},
+    {"id": 12, "name": "reject-unauthorized-mods", "status": "passed"},
+    {"id": 13, "name": "rollback-candidate", "status": "passed"},
+    {"id": 14, "name": "run-via-cli", "status": "passed"},
+    {"id": 15, "name": "offline-mode", "status": "passed"}
+  ]
+}

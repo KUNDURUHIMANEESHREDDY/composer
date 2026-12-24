@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "checked_at": "2026-12-20T12:47:44.972594+00:00",
+  "install_attempted": false,
+  "runtimes": {
+    "python": {
+      "available": true,
+      "version": "Python 3.11.9",
+      "rollback_fallback": null
+    },
+    "cargo": {
+      "available": true,
+      "version": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+      "rollback_fallback": null
+    },
+    "rustc": {
+      "available": true,
+      "version": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+      "rollback_fallback": null
+    },
+    "tauri": {
+      "available": false,
+      "version": "not found",
+      "rollback_fallback": "tauri unavailable; tauri-dependent steps skipped"
+    },
+    "docker": {
+      "available": true,
+      "version": "Docker version 29.10.1, build c48360f",
+      "rollback_fallback": null
+    },
+    "docker_daemon": {
+      "available": false,
+      "version": null,
+      "rollback_fallback": "Docker daemon unreachable; container steps skipped"
+    }
+  }
+}
