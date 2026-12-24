@@ -94,6 +94,13 @@ pub struct RepositoryInspection {
 pub enum RepositoryError {
     #[error("expected an HTTPS GitHub repository URL such as https://github.com/owner/repository")]
     InvalidGitHubUrl,
+    // Fieldless by construction: the token value is never stored or logged
+    // (only presence/whitespace classification is inspected), so these
+    // errors cannot leak it through Display or Debug.
+    #[error("private GitHub acquisition requires an exact 40-hex revision pin")]
+    PrivateRevisionRequired,
+    #[error("COMPOSER_GITHUB_TOKEN is set but contains only whitespace")]
+    PrivateTokenInvalid,
     #[error("could not create repository workspace: {0}")]
     WorkspaceIo(#[from] std::io::Error),
     #[error("Git is unavailable or could not be started: {0}")]
@@ -186,6 +193,9 @@ pub fn acquire_scoped_revision(
     revision: &str,
 ) -> Result<ScopedRepositoryInspection, RepositoryError> {
     GitHubRepository::parse(repository_url)?;
+    // Pin/token gate before any filesystem operation, so a refusal never
+    // creates (and leaks) a transient scratch directory.
+    gate_private_pin(Some(revision))?;
     let base = git_workspace_path(&std::env::temp_dir().canonicalize()?)?;
     let workspace = base.join(format!("cg-{}", Uuid::new_v4().simple()));
     // Reserve a unique directory before cloning; never reuse another checkout.
@@ -269,8 +279,130 @@ fn recover_pinned_acquisition<T>(
     }
 }
 
+/// Environment variable supplying the GitHub token for private clones. Only
+/// presence/whitespace classification is ever inspected in Rust; the value
+/// is never stored or logged, and Git's credential helper reads it from the
+/// child environment at transport time.
+const GITHUB_TOKEN_ENV: &str = "COMPOSER_GITHUB_TOKEN";
+
+/// Credential helper invoked by Git (via sh) for HTTPS auth challenges,
+/// scoped to `https://github.com` so the token is never emitted for any
+/// other host. The snippet names the env variable only (quoted, so
+/// whitespace in the value is preserved); the secret never enters argv,
+/// the clone URL, or `.git/config` (`-c` options are process-local).
+const GITHUB_TOKEN_CREDENTIAL_HELPER: &str = concat!(
+    "credential.https://github.com.helper=",
+    "!f() { echo username=x-access-token; echo \"password=$COMPOSER_GITHUB_TOKEN\"; }; f"
+);
+
+/// Classification of the token env var. Classification only: no variant
+/// carries the token value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TokenEnvClass {
+    Absent,
+    Present,
+    WhitespaceOnly,
+}
+
+fn classify_token_env(value: Option<&std::ffi::OsString>) -> TokenEnvClass {
+    match value {
+        None => TokenEnvClass::Absent,
+        Some(value) if value.is_empty() => TokenEnvClass::Absent,
+        Some(value) if value.to_string_lossy().trim().is_empty() => TokenEnvClass::WhitespaceOnly,
+        Some(_) => TokenEnvClass::Present,
+    }
+}
+
+fn github_token_class() -> TokenEnvClass {
+    classify_token_env(std::env::var_os(GITHUB_TOKEN_ENV).as_ref())
+}
+
+/// Pre-clone gate shared by persistent and scoped acquisition: classify the
+/// token env, then require an exact pin in private mode. Returns whether
+/// the acquisition is private. Runs before any filesystem or Git operation
+/// at every call site.
+fn gate_private_pin(revision: Option<&str>) -> Result<bool, RepositoryError> {
+    match github_token_class() {
+        TokenEnvClass::Absent => Ok(false),
+        TokenEnvClass::WhitespaceOnly => Err(RepositoryError::PrivateTokenInvalid),
+        TokenEnvClass::Present => {
+            let pin_valid =
+                revision.is_some_and(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+            if pin_valid {
+                Ok(true)
+            } else {
+                Err(RepositoryError::PrivateRevisionRequired)
+            }
+        }
+    }
+}
+
+/// Env vars that can copy credentials into captured stderr. Scrubbed from
+/// every command that may carry the token or run inside a private
+/// acquisition; the public hardened path is unchanged.
+const SECRET_TRACE_ENV: [&str; 4] = [
+    "GIT_TRACE_CREDENTIAL",
+    "GIT_TRACE_PACKET",
+    "GIT_CURL_VERBOSE",
+    "GIT_TRACE",
+];
+
+fn scrub_secret_bearing_env(command: &mut Command) {
+    for name in SECRET_TRACE_ENV {
+        command.env_remove(name);
+    }
+}
+
+/// Arm the env-token credential broker on a hardened Git command. The empty
+/// resets run first so no inherited/global helper (e.g. a desktop
+/// credential manager) can answer or shadow the env token, for either the
+/// unscoped or the github.com-scoped helper key.
+fn apply_credential_broker(command: &mut Command) {
+    scrub_secret_bearing_env(command);
+    command.args([
+        "-c",
+        "credential.interactive=false",
+        "-c",
+        "credential.helper=",
+        "-c",
+        "credential.https://github.com.helper=",
+        "-c",
+        GITHUB_TOKEN_CREDENTIAL_HELPER,
+    ]);
+}
+
+/// How a Git command relates to the env-token broker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GitCommandMode {
+    /// Byte-identical to [`hardened_git_command`].
+    Public,
+    /// Network transport (clone/fetch) in a private acquisition: broker
+    /// armed, token inherited by the child, trace env scrubbed.
+    Brokered,
+    /// Non-network local ops (checkout/rev-parse) inside a private
+    /// acquisition: no network, so the token is removed from the child
+    /// env entirely and trace env is scrubbed.
+    LocalTokenScrubbed,
+}
+
+fn git_command_for_mode(mode: GitCommandMode) -> Command {
+    let mut command = hardened_git_command();
+    match mode {
+        GitCommandMode::Public => {}
+        GitCommandMode::Brokered => apply_credential_broker(&mut command),
+        GitCommandMode::LocalTokenScrubbed => {
+            scrub_secret_bearing_env(&mut command);
+            command.env_remove(GITHUB_TOKEN_ENV);
+        }
+    }
+    command
+}
+
 /// Acquire a public repository, optionally at an exact 40-hex commit.
 /// A pinned acquisition permits one fresh attempt on a transient Git RPC error.
+/// When `COMPOSER_GITHUB_TOKEN` is set (non-empty), acquisition is private:
+/// an exact 40-hex pin is required before any clone, and clone/fetch run
+/// through the env-token credential broker.
 pub fn acquire_and_inspect_revision(
     repository_url: &str,
     workspace_root: &Path,
@@ -288,6 +420,11 @@ fn acquire_revision_once(
     workspace_root: &Path,
     revision: Option<&str>,
 ) -> Result<RepositoryInspection, RepositoryError> {
+    // Private mode is decided by env classification only. A whitespace-only
+    // token is present-but-invalid and fails before any clone; a missing
+    // pin in private mode also fails pre-clone. Neither falls back to a
+    // public/unpinned acquisition.
+    let private = gate_private_pin(revision)?;
     if revision.is_some_and(|s| s.len() != 40 || !s.bytes().all(|b| b.is_ascii_hexdigit())) {
         return Err(RepositoryError::CloneFailed(
             "revision must be an exact 40-hex commit".into(),
@@ -303,7 +440,17 @@ fn acquire_revision_once(
     validate_checkout_budget(&checkout_path)?;
     fs::create_dir(&checkout_path)?;
 
-    let mut clone_command = hardened_git_command();
+    let network_mode = if private {
+        GitCommandMode::Brokered
+    } else {
+        GitCommandMode::Public
+    };
+    let local_mode = if private {
+        GitCommandMode::LocalTokenScrubbed
+    } else {
+        GitCommandMode::Public
+    };
+    let mut clone_command = git_command_for_mode(network_mode);
     clone_command
         .args([
             "-c",
@@ -347,7 +494,7 @@ fn acquire_revision_once(
     let result = (|| {
         if let Some(pin) = revision {
             // Fetch and detach only at an exact object ID; never silently use HEAD.
-            git_output(
+            git_output_mode(
                 &checkout_path,
                 &[
                     "-c",
@@ -363,27 +510,31 @@ fn acquire_revision_once(
                     pin,
                 ],
                 "fetch pinned commit",
+                network_mode,
             )?;
-            git_output(
+            git_output_mode(
                 &checkout_path,
                 &["checkout", "--detach", pin],
                 "checkout pinned commit",
+                local_mode,
             )?;
         }
-        let commit_sha = git_output(
+        let commit_sha = git_output_mode(
             &checkout_path,
             &["rev-parse", "--verify", "HEAD^{commit}"],
             "rev-parse",
+            local_mode,
         )?;
         if revision.is_some_and(|pin| !commit_sha.eq_ignore_ascii_case(pin)) {
             return Err(RepositoryError::CloneFailed(
                 "checked-out commit does not match requested pin".into(),
             ));
         }
-        let tree_sha = git_output(
+        let tree_sha = git_output_mode(
             &checkout_path,
             &["rev-parse", "--verify", "HEAD^{tree}"],
             "rev-parse",
+            local_mode,
         )?;
 
         let (manifest_files, detected_languages, inventory_truncated) =
@@ -636,7 +787,21 @@ fn git_output(
     arguments: &[&str],
     command_name: &'static str,
 ) -> Result<String, RepositoryError> {
-    let mut command = hardened_git_command();
+    git_output_mode(
+        repository_path,
+        arguments,
+        command_name,
+        GitCommandMode::Public,
+    )
+}
+
+fn git_output_mode(
+    repository_path: &Path,
+    arguments: &[&str],
+    command_name: &'static str,
+    mode: GitCommandMode,
+) -> Result<String, RepositoryError> {
+    let mut command = git_command_for_mode(mode);
     command.arg("-C").arg(repository_path).args(arguments);
     let output = git_process::run(
         &mut command,
@@ -873,6 +1038,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn deep_persistent_acquisition_is_refused_before_git() {
+        let _guard = env_lock();
         use std::os::windows::ffi::OsStrExt;
         let root = std::env::temp_dir().join(format!("composer-path-red-{}", Uuid::new_v4()));
         let suffix = "gcd-calculator-00000000-0000-0000-0000-000000000000";
@@ -1105,6 +1271,7 @@ mod tests {
 
     #[test]
     fn offline_bundle_import_verifies_exact_tree_and_cleans_scratch() {
+        let _guard = env_lock();
         let base = std::env::temp_dir().join(format!("composer-bundle-{}", Uuid::new_v4()));
         fs::create_dir(&base).unwrap();
         let fixture = base.join("authored");
@@ -1234,6 +1401,7 @@ mod tests {
 
     #[test]
     fn repeated_blob_paths_refused_before_offline_checkout() {
+        let _guard = env_lock();
         use sha2::{Digest, Sha256};
         let base =
             std::env::temp_dir().join(format!("composer-checkout-budget-{}", Uuid::new_v4()));
@@ -1351,6 +1519,7 @@ mod tests {
 
     #[test]
     fn host_git_metadata_overrides_checkout_fsmonitor_cross_platform() {
+        let _guard = env_lock();
         let base = std::env::temp_dir().join(format!("composer-host-git-{}", Uuid::new_v4()));
         fs::create_dir_all(&base).unwrap();
         let init = Command::new("git")
@@ -1473,5 +1642,361 @@ mod tests {
         assert!(should_skip_directory("node_modules"));
         assert!(should_skip_directory("target"));
         assert!(!should_skip_directory("src"));
+    }
+
+    static TOKEN_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// RAII process-env guard: holds `TOKEN_ENV_LOCK` for its lifetime and
+    /// restores every saved variable on drop, including during unwinding.
+    /// Every test that mutates process env, and every non-ignored test that
+    /// spawns Git inheriting process env, must hold this lock (directly or
+    /// via this guard) so mutations cannot race concurrent Git children.
+    struct EnvGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    }
+
+    impl EnvGuard {
+        fn new(vars: &[&'static str]) -> Self {
+            let lock = TOKEN_ENV_LOCK
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let saved = vars
+                .iter()
+                .map(|name| (*name, std::env::var_os(name)))
+                .collect();
+            Self { _lock: lock, saved }
+        }
+
+        fn set(&self, name: &'static str, value: &str) {
+            // SAFETY: the lock is held for this guard's whole lifetime and
+            // Drop restores the prior values.
+            unsafe { std::env::set_var(name, value) }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            // SAFETY: the lock is held until after this restore runs.
+            unsafe {
+                for (name, prior) in &self.saved {
+                    match prior {
+                        Some(value) => std::env::set_var(name, value),
+                        None => std::env::remove_var(name),
+                    }
+                }
+            }
+        }
+    }
+
+    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+        TOKEN_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn command_arg_text(command: &Command) -> String {
+        command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn private_mode_without_valid_pin_fails_before_clone_without_leaking_token() {
+        let env = EnvGuard::new(&[GITHUB_TOKEN_ENV]);
+        let fake = "ghp_probe_secret_must_not_appear_123";
+        env.set(GITHUB_TOKEN_ENV, fake);
+        let root = std::env::temp_dir().join(format!("composer-private-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let unpinned = acquire_and_inspect_revision(
+            "https://github.com/example/private-repo.git",
+            &root,
+            None,
+        );
+        let bad_pin = acquire_and_inspect_revision(
+            "https://github.com/example/private-repo.git",
+            &root,
+            Some("not-a-40-hex-pin"),
+        );
+        let created: Vec<_> = fs::read_dir(&root).unwrap().collect();
+        fs::remove_dir_all(&root).unwrap();
+        for result in [&unpinned, &bad_pin] {
+            assert!(
+                matches!(result, Err(RepositoryError::PrivateRevisionRequired)),
+                "private mode without a valid pin must fail pre-clone: {result:?}"
+            );
+            let error = result.as_ref().unwrap_err();
+            assert!(
+                !format!("{error}").contains(fake) && !format!("{error:?}").contains(fake),
+                "token leaked into error text"
+            );
+        }
+        assert!(created.is_empty(), "a checkout was created before refusal");
+    }
+
+    #[test]
+    fn token_presence_and_public_command_path_are_unchanged_when_env_absent() {
+        assert_eq!(classify_token_env(None), TokenEnvClass::Absent);
+        assert_eq!(
+            classify_token_env(Some(&std::ffi::OsString::new())),
+            TokenEnvClass::Absent
+        );
+        assert_eq!(
+            classify_token_env(Some(&std::ffi::OsString::from("x"))),
+            TokenEnvClass::Present
+        );
+        assert_eq!(
+            classify_token_env(Some(&std::ffi::OsString::from("  \t "))),
+            TokenEnvClass::WhitespaceOnly
+        );
+
+        let public = git_command_for_mode(GitCommandMode::Public);
+        let hardened = hardened_git_command();
+        assert_eq!(command_arg_text(&public), command_arg_text(&hardened));
+        assert_eq!(
+            public.get_envs().collect::<Vec<_>>(),
+            hardened.get_envs().collect::<Vec<_>>()
+        );
+        assert!(
+            !command_arg_text(&public).contains("credential.helper"),
+            "public path must not gain broker args"
+        );
+
+        let brokered = git_command_for_mode(GitCommandMode::Brokered);
+        let args = command_arg_text(&brokered);
+        assert!(args.contains("credential.interactive=false"), "{args}");
+        assert!(args.contains("credential.helper="), "{args}");
+        assert!(
+            args.contains("credential.https://github.com.helper="),
+            "helper must be host-scoped to github.com: {args}"
+        );
+        assert!(args.contains(GITHUB_TOKEN_CREDENTIAL_HELPER), "{args}");
+        assert!(
+            brokered.get_envs().all(|(key, _)| key != GITHUB_TOKEN_ENV),
+            "broker must not inject the token value; the child inherits it"
+        );
+        for name in SECRET_TRACE_ENV {
+            for mode_command in [
+                git_command_for_mode(GitCommandMode::Brokered),
+                git_command_for_mode(GitCommandMode::LocalTokenScrubbed),
+            ] {
+                assert!(
+                    mode_command
+                        .get_envs()
+                        .any(|(key, value)| key == name && value.is_none()),
+                    "{name} must be scrubbed from non-public commands"
+                );
+            }
+        }
+
+        let local = git_command_for_mode(GitCommandMode::LocalTokenScrubbed);
+        assert!(
+            local
+                .get_envs()
+                .any(|(key, value)| key == GITHUB_TOKEN_ENV && value.is_none()),
+            "local private ops must remove the token from the child env"
+        );
+        assert!(
+            !command_arg_text(&local).contains("credential.helper"),
+            "local ops must not arm the broker"
+        );
+    }
+
+    #[test]
+    fn credential_broker_supplies_env_token_to_git_at_runtime_not_argv() {
+        use std::io::Write;
+        use std::process::Stdio;
+        let fake = "probe secret with spaces from env";
+        let mut command = git_command_for_mode(GitCommandMode::Brokered);
+        command
+            .env(GITHUB_TOKEN_ENV, fake)
+            .args(["credential", "fill"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        assert!(
+            !command_arg_text(&command).contains(fake),
+            "token value must never appear in command arguments"
+        );
+        let mut child = command.spawn().unwrap();
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(b"protocol=https\nhost=github.com\n\n")
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "credential fill stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("username=x-access-token"), "{stdout}");
+        assert!(
+            stdout.contains(&format!("password={fake}")),
+            "helper must read the token from the child environment: {stdout}"
+        );
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(fake));
+    }
+
+    #[test]
+    fn brokered_clone_does_not_persist_secret_to_git_config() {
+        let _guard = env_lock();
+        let base = std::env::temp_dir().join(format!("composer-broker-{}", Uuid::new_v4()));
+        let source = base.join("source");
+        fs::create_dir_all(&source).unwrap();
+        git_output(&source, &["init", "--quiet", "--template="], "fixture init").unwrap();
+        fs::write(source.join("index.js"), b"// owned fixture\n").unwrap();
+        git_output(&source, &["add", "--", "index.js"], "fixture add").unwrap();
+        git_output(
+            &source,
+            &[
+                "-c",
+                "user.name=Composer Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "-qm",
+                "owned fixture",
+            ],
+            "fixture commit",
+        )
+        .unwrap();
+        let pin = git_output(&source, &["rev-parse", "HEAD"], "fixture pin").unwrap();
+
+        let fake = "probe-secret-must-not-hit-disk-789";
+        let dest = base.join("clone");
+        let mut command = git_command_for_mode(GitCommandMode::Brokered);
+        command
+            .env(GITHUB_TOKEN_ENV, fake)
+            // Test-only: admit the local fixture transport the hardened
+            // https-only policy otherwise refuses.
+            .env("GIT_ALLOW_PROTOCOL", "https:file")
+            .args([
+                "clone",
+                "--",
+                source.to_str().unwrap(),
+                dest.to_str().unwrap(),
+            ]);
+        assert!(!command_arg_text(&command).contains(fake));
+        let output = git_process::run(
+            &mut command,
+            std::time::Duration::from_secs(60),
+            git_process::MAX_STDOUT,
+        )
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "brokered local clone failed: {} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let config = fs::read_to_string(dest.join(".git/config")).unwrap();
+        assert!(!config.contains(fake), "token persisted to .git/config");
+        assert!(!config.contains("credential.helper"), "{config}");
+        assert!(!config.contains(GITHUB_TOKEN_ENV));
+        assert_eq!(
+            git_output_mode(
+                &dest,
+                &["rev-parse", "HEAD"],
+                "brokered rev-parse",
+                GitCommandMode::LocalTokenScrubbed,
+            )
+            .unwrap(),
+            pin
+        );
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    fn credential_fill(mode: GitCommandMode, fake: &str, input: &[u8]) -> std::process::Output {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut command = git_command_for_mode(mode);
+        command
+            .env(GITHUB_TOKEN_ENV, fake)
+            .args(["credential", "fill"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        child.stdin.as_mut().unwrap().write_all(input).unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    #[test]
+    fn credential_broker_never_emits_token_for_non_github_hosts() {
+        let fake = "probe-secret-must-not-leak-to-evil-host";
+        let output = credential_fill(
+            GitCommandMode::Brokered,
+            fake,
+            b"protocol=https\nhost=evil.example\n\n",
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !stdout.contains(fake),
+            "token emitted for evil host: {stdout}"
+        );
+        assert!(
+            !stdout.contains("password="),
+            "no password expected: {stdout}"
+        );
+        assert!(!stderr.contains(fake), "token leaked to stderr: {stderr}");
+    }
+
+    #[test]
+    fn brokered_command_scrubs_trace_env_so_no_secret_reaches_stderr() {
+        let env = EnvGuard::new(&SECRET_TRACE_ENV);
+        let fake = "probe-secret-under-trace-000";
+        for name in SECRET_TRACE_ENV {
+            env.set(name, "1");
+        }
+        let output = credential_fill(
+            GitCommandMode::Brokered,
+            fake,
+            b"protocol=https\nhost=github.com\n\n",
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stdout.contains(&format!("password={fake}")),
+            "helper must still supply the token to Git itself: {stdout}"
+        );
+        assert!(
+            !stderr.contains(fake),
+            "trace env leaked the secret into captured stderr: {stderr}"
+        );
+    }
+
+    #[test]
+    fn whitespace_only_token_fails_before_clone_with_redacted_error() {
+        let env = EnvGuard::new(&[GITHUB_TOKEN_ENV]);
+        env.set(GITHUB_TOKEN_ENV, "  \t  ");
+        let root = std::env::temp_dir().join(format!("composer-whitespace-{}", Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let result = acquire_and_inspect_revision(
+            "https://github.com/example/private-repo.git",
+            &root,
+            Some("0123456789abcdef0123456789abcdef01234567"),
+        );
+        let created: Vec<_> = fs::read_dir(&root).unwrap().collect();
+        fs::remove_dir_all(&root).unwrap();
+        let error = result.unwrap_err();
+        assert!(
+            matches!(error, RepositoryError::PrivateTokenInvalid),
+            "whitespace-only token must fail pre-clone: {error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "COMPOSER_GITHUB_TOKEN is set but contains only whitespace"
+        );
+        assert!(
+            !format!("{error:?}").contains("  \t  "),
+            "whitespace token leaked into Debug error text"
+        );
+        assert!(created.is_empty(), "a checkout was created before refusal");
     }
 }
