@@ -5,9 +5,11 @@
 //! bounded scalar list with a trailing `[]` (`tags[]`). Depth is at most 4
 //! and lists at most 256 items. The generated adapter rejects any input
 //! tree that is not exactly the declared leaf set.
-use crate::ApiScalar;
+use crate::{ApiScalar, git_discovery::inspect_unary_source, verify::verify_capsule};
+use composer_intelligence::SourceLanguage;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeSet, fs, path::Path};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -164,6 +166,134 @@ if __name__ == "__main__":
     ))
 }
 
+fn adapter_hash(b: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(b))
+}
+
+fn adapter_kind(k: ApiScalar) -> &'static str {
+    match k {
+        ApiScalar::Integer => "integer",
+        ApiScalar::Boolean => "boolean",
+        ApiScalar::Text => "text",
+    }
+}
+
+fn adapter_compatible(observed: &str, expected: ApiScalar) -> bool {
+    observed == "unknown"
+        || observed == adapter_kind(expected)
+        || (matches!(expected, ApiScalar::Text) && matches!(observed, "str" | "string"))
+        || (matches!(expected, ApiScalar::Integer) && observed == "int")
+        || (matches!(expected, ApiScalar::Boolean) && observed == "bool")
+}
+
+fn adapter_entry_path(path: &Path) -> Result<String, String> {
+    let value = path
+        .to_str()
+        .ok_or("invalid adapter entrypoint path")?
+        .replace('\\', "/");
+    if value.split('/').any(|p| {
+        p.is_empty()
+            || matches!(p, "." | "..")
+            || p.ends_with('.')
+            || !p
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    }) {
+        return Err("unsafe adapter entrypoint path".into());
+    }
+    Ok(value)
+}
+
+fn adapter_callable_ident(language: SourceLanguage, symbol: &str) -> bool {
+    fn ident(s: &str) -> bool {
+        !s.is_empty()
+            && s.len() <= 64
+            && s.as_bytes()[0].is_ascii_alphabetic()
+            && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && !matches!(s, "constructor" | "prototype")
+    }
+    ident(symbol)
+        || (language == SourceLanguage::Python
+            && symbol
+                .split_once('.')
+                .is_some_and(|(class, method)| ident(class) && ident(method)))
+}
+
+/// Generate an executable Python JSON-boundary adapter from a reviewed
+/// capsule's static unary interface. The adapter is derived only from the
+/// statically observed callable inventory; no model-generated source is used.
+///
+/// Requires `license_reviewed` to be true. Re-verifies the capsule manifest
+/// digest and the entrypoint source hash, then selects the single statically
+/// compatible unary callable and derives bijective input/output field mappings
+/// before delegating to [`compile_json_adapter`].
+pub fn compile_adapter_from_interface(
+    capsule_root: &Path,
+    capsule_manifest_sha256: &str,
+    entrypoint: &Path,
+    input_name: &str,
+    input_kind: ApiScalar,
+    output_name: &str,
+    output_kind: ApiScalar,
+    license_reviewed: bool,
+) -> Result<String, String> {
+    if !license_reviewed {
+        return Err("adapter requires a license-reviewed capsule".into());
+    }
+    let parent = verify_capsule(capsule_root).map_err(|e| e.to_string())?;
+    if parent.verification.manifest_sha256 != capsule_manifest_sha256 {
+        return Err("capsule manifest digest mismatch".into());
+    }
+    let file = parent
+        .manifest
+        .files
+        .iter()
+        .find(|f| f.file_kind == "source" && f.source_path.as_deref() == Some(entrypoint))
+        .ok_or("entrypoint not in verified parent capsule")?;
+    if file.size_bytes > 128 * 1024 {
+        return Err("callable source exceeds static inspection limit".into());
+    }
+    let bytes = fs::read(parent.root.join(&file.capsule_path)).map_err(|e| e.to_string())?;
+    if adapter_hash(&bytes) != file.sha256.to_ascii_lowercase() {
+        return Err("callable source changed".into());
+    }
+    let source = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+    let language = SourceLanguage::from_path(entrypoint).ok_or("unsupported adapter language")?;
+    let label = match language {
+        SourceLanguage::Python => "Python",
+        SourceLanguage::JavaScript => "JavaScript",
+        _ => return Err("unsupported adapter language".into()),
+    };
+    let entry = adapter_entry_path(entrypoint)?;
+    let inventory = inspect_unary_source(&label, &entry, source);
+    let mut names = BTreeSet::new();
+    for api in &inventory {
+        if adapter_callable_ident(language, &api.symbol)
+            && adapter_compatible(&api.input, input_kind)
+            && adapter_compatible(&api.output, output_kind)
+        {
+            names.insert(api.symbol.clone());
+        }
+    }
+    if names.len() != 1 {
+        return Err("ambiguous or empty compatible callable inventory".into());
+    }
+    let _ = names.into_iter().next().unwrap();
+    let fields = vec![
+        JsonAdapterField {
+            source: input_name.into(),
+            target: input_name.into(),
+            kind: input_kind,
+        },
+        JsonAdapterField {
+            source: output_name.into(),
+            target: output_name.into(),
+            kind: output_kind,
+        },
+    ];
+    compile_json_adapter(&fields)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,6 +414,118 @@ mod tests {
             vec!["1"; 257].join(",")
         );
         assert!(!run(&long).0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn temp_unary_capsule(root: &Path, entry: &str, source: &str) -> String {
+        let src_path = root.join(entry);
+        fs::create_dir_all(src_path.parent().unwrap()).unwrap();
+        fs::write(&src_path, source).unwrap();
+        let source_bytes = fs::read(&src_path).unwrap();
+        let source_digest = format!("{:x}", Sha256::digest(&source_bytes));
+        let size = source_bytes.len() as u64;
+        let manifest = serde_json::json!({
+            "schema_version": 1u32,
+            "capsule_id": "adapter-test-capsule",
+            "capability_id": "adapter-test",
+            "description": "Adapter test capsule",
+            "created_at_unix": 0u64,
+            "source_repository_url": None::<String>,
+            "source_commit_sha": None::<String>,
+            "source_tree_sha": None::<String>,
+            "dependency_closure_strategy": "none",
+            "files": [
+                {
+                    "source_path": entry,
+                    "capsule_path": entry,
+                    "file_kind": "source",
+                    "size_bytes": size,
+                    "sha256": source_digest,
+                }
+            ],
+            "included_source_files": [entry],
+            "included_symbol_ids": [],
+            "external_or_unresolved_imports": [],
+            "unfollowed_symbol_references": [],
+            "license_evidence_files": [],
+            "license_review_required": false,
+            "boundary_warnings": []
+        });
+        let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+        fs::write(root.join("manifest.json"), &manifest_bytes).unwrap();
+        // `verify_capsule` hashes manifest.json, so the caller must pass that digest.
+        format!("{:x}", Sha256::digest(&manifest_bytes))
+    }
+
+    #[test]
+    fn compile_adapter_from_interface_rejects_unreviewed_license() {
+        let err = compile_adapter_from_interface(
+            Path::new("/nonexistent"),
+            "digest",
+            Path::new("main.py"),
+            "x",
+            ApiScalar::Integer,
+            "y",
+            ApiScalar::Integer,
+            false,
+        );
+        assert!(err.is_err());
+        assert!(err.unwrap_err().contains("license-reviewed"));
+    }
+
+    #[test]
+    fn compile_adapter_from_interface_rejects_manifest_digest_mismatch() {
+        let dir = std::env::temp_dir().join(format!(
+            "composer-adapter-iface-{}-digest",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _digest = temp_unary_capsule(
+            &dir,
+            "source/produce.py",
+            "def produce(x):\n    return x * 2\n",
+        );
+        let err = compile_adapter_from_interface(
+            &dir,
+            "0000000000000000000000000000000000000000000000000000000000000000",
+            Path::new("source/produce.py"),
+            "x",
+            ApiScalar::Integer,
+            "result",
+            ApiScalar::Integer,
+            true,
+        );
+        assert!(err.is_err());
+        assert!(err.unwrap_err().contains("manifest digest mismatch"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compile_adapter_from_interface_generates_unary_adapter() {
+        let dir = std::env::temp_dir().join(format!(
+            "composer-adapter-iface-{}-happy",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let digest = temp_unary_capsule(
+            &dir,
+            "source/produce.py",
+            "def produce(x):\n    return x * 2\n",
+        );
+        let code = compile_adapter_from_interface(
+            &dir,
+            &digest,
+            Path::new("source/produce.py"),
+            "x",
+            ApiScalar::Integer,
+            "result",
+            ApiScalar::Integer,
+            true,
+        )
+        .unwrap();
+        assert!(code.contains("def adapt(value)"));
+        assert!(code.contains(r#"["x"]"#));
+        assert!(code.contains(r#"["result"]"#));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

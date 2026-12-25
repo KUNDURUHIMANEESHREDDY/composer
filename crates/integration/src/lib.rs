@@ -113,7 +113,7 @@ pub use api_bindings::{ApiBindings, ApiEndpoint, ApiMethod, ApiScalar, compile_a
 pub use api_bindings::append_list_binding;
 
 mod json_adapter;
-pub use json_adapter::{JsonAdapterField, compile_json_adapter};
+pub use json_adapter::{JsonAdapterField, compile_adapter_from_interface, compile_json_adapter};
 
 pub use polyglot::{
     RelationalPostgresParticipant, RelationalPostgresTransaction,

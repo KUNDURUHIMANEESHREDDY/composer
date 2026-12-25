@@ -5,12 +5,14 @@ use composer_core::ArchitecturePlan;
 use composer_integration::{
     ApiScalar, GraphField, JsonAdapterField, PolyglotGraphNode, PolyglotOptions,
     compile_json_adapter, compose_verified_polyglot_graph, compose_verified_process_graph,
+    verify_capsule,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    path::Path,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -106,6 +108,39 @@ fn validate_fields(fields: &[DescribedField]) -> Result<(), String> {
     )?;
     Ok(())
 }
+
+/// Generate an executable Python JSON-boundary adapter for a reviewed unary
+/// interface. Verifies the capsule manifest digest, then delegates to the
+/// integration adapter compiler, which selects the single statically
+/// compatible unary callable and derives bijective input/output field mappings
+/// before compiling the adapter source.
+pub(crate) fn compile_interface_adapter(
+    capsule_root: &Path,
+    entrypoint: &Path,
+    interface: &ReviewedProcessInterface,
+    license_reviewed: bool,
+) -> Result<String, String> {
+    if !license_reviewed {
+        return Err("interface adapter requires a license-reviewed capsule".into());
+    }
+    if interface.input.len() != 1 || interface.output.len() != 1 {
+        return Err("interface adapter requires a unary interface".into());
+    }
+    let parent = verify_capsule(capsule_root).map_err(|e| e.to_string())?;
+    let input = &interface.input[0];
+    let output = &interface.output[0];
+    composer_integration::compile_adapter_from_interface(
+        capsule_root,
+        &parent.verification.manifest_sha256,
+        entrypoint,
+        &input.name,
+        input.kind,
+        &output.name,
+        output.kind,
+        license_reviewed,
+    )
+}
+
 pub(crate) fn shape(value: &Value, fields: &[DescribedField]) -> Result<(), String> {
     let obj = value
         .as_object()
@@ -458,6 +493,20 @@ pub(crate) fn construct_inferred_polyglot_graph_with_discovery(
         |root, plan| {
             let (graph, assignments) =
                 bind_graph_for_cases(provider, plan, interfaces, &options.pipeline_cases)?;
+            // Generate the executable Python JSON-boundary adapter for every
+            // reviewed unary interface and stage it with the construction output
+            // instead of validating and discarding it.
+            for (i, (c, p)) in options.components.iter().zip(interfaces).enumerate() {
+                let code = compile_interface_adapter(
+                    &c.capsule_root,
+                    &c.entrypoint,
+                    p,
+                    options.license_reviewed,
+                )?;
+                fs::create_dir_all(root.join("adapters")).map_err(|e| e.to_string())?;
+                fs::write(root.join(format!("adapters/adapter-{i}.py")), &code)
+                    .map_err(|e| e.to_string())?;
+            }
             stage_bound_graph(
                 root,
                 options,

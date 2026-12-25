@@ -27,6 +27,8 @@ pub(crate) enum RepairFailureClass {
     IntegrationContract,
     #[serde(rename = "proposal_rejected")]
     Proposal,
+    #[serde(rename = "verification_failed")]
+    VerificationFailed,
 }
 
 impl RepairFailureClass {
@@ -37,6 +39,7 @@ impl RepairFailureClass {
             Self::Interface => "interface_rejected",
             Self::IntegrationContract => "integration_contract_rejected",
             Self::Proposal => "proposal_rejected",
+            Self::VerificationFailed => "verification_failed",
         }
     }
 
@@ -80,6 +83,12 @@ impl RepairFailureClass {
                 || error.contains("HTTP status rejected"))
         {
             Some(Class::IntegrationContract)
+        } else if error.contains("Docker execution failed:")
+            && (error.contains("build/tests exited")
+                || error.contains("exited with")
+                || error.contains("isolated build exceeded"))
+        {
+            Some(Class::VerificationFailed)
         } else {
             None
         }
@@ -390,6 +399,8 @@ mod tests {
             "invalid independent HTTP pipeline acceptance",
             "destination already exists",
             "adapter input exceeds bound",
+            "Docker CLI unavailable: connection refused",
+            "Docker could not start its restricted container (selected image must exist locally)",
         ] {
             assert!(RepairModel::classify(error).is_none());
         }
@@ -428,6 +439,18 @@ mod tests {
             (
                 "HTTP integration runtime failed: HTTP status rejected",
                 Class::IntegrationContract,
+            ),
+            (
+                "Docker execution failed: isolated Cargo resolution/build/tests exited with exited 101",
+                Class::VerificationFailed,
+            ),
+            (
+                "Docker execution failed: isolated build exceeded 600-second limit",
+                Class::VerificationFailed,
+            ),
+            (
+                "Docker execution failed: build/tests exited with exited 1",
+                Class::VerificationFailed,
             ),
         ];
         for (error, expected) in cases {

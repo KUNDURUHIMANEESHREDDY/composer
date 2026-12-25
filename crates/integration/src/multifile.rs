@@ -116,7 +116,6 @@ pub(crate) fn wire_multifile_verified(
             "#[macro_export",
             "#[global_allocator",
             "#[no_mangle",
-            "extern crate ",
         ] {
             if text.contains(banned) {
                 return Err(RustWiringError::Unsupported(format!(
@@ -124,6 +123,7 @@ pub(crate) fn wire_multifile_verified(
                 )));
             }
         }
+        validate_extern_crate_declarations(&text)?;
         modules.insert(relative, rewrite_crate_paths(&text, &name)?);
     }
     // Reject ambiguous Rust folder/file forms of the same module.
@@ -283,6 +283,53 @@ fn validate_ident(value: &str) -> Result<(), RustWiringError> {
     }
     Ok(())
 }
+fn validate_alias(alias: &str) -> Result<(), RustWiringError> {
+    if matches!(alias, "self" | "super" | "crate" | "_") {
+        return Err(RustWiringError::Unsupported(format!(
+            "reserved extern crate alias: {alias}"
+        )));
+    }
+    validate_ident(alias)?;
+    Ok(())
+}
+
+fn validate_extern_crate_declarations(source: &str) -> Result<(), RustWiringError> {
+    let tree = rust_tree(source)?;
+    let mut errors = Vec::<String>::new();
+    walk_nodes(tree.root_node(), &mut |node| {
+        if node.kind() == "extern_crate_declaration" {
+            let mut cursor = node.walk();
+            let idents: Vec<String> = node
+                .children(&mut cursor)
+                .filter(|child| child.kind() == "identifier")
+                .filter_map(|child| child.utf8_text(source.as_bytes()).ok())
+                .map(|text| text.to_owned())
+                .collect();
+            let code = &source[node.start_byte()..node.end_byte()];
+            match idents.len() {
+                1 => {
+                    if let Err(err) = validate_ident(&idents[0]) {
+                        errors.push(format!("{err} ({code})"));
+                    }
+                }
+                2 => {
+                    if let Err(err) = validate_ident(&idents[0]) {
+                        errors.push(format!("{err} ({code})"));
+                    } else if let Err(err) = validate_alias(&idents[1]) {
+                        errors.push(format!("{err} ({code})"));
+                    }
+                }
+                _ => {
+                    errors.push(format!("unsupported extern crate declaration: {code}"));
+                }
+            }
+        }
+    });
+    if let Some(err) = errors.into_iter().next() {
+        return Err(RustWiringError::Unsupported(err));
+    }
+    Ok(())
+}
 fn ensure_file(path: &Path) -> Result<(), RustWiringError> {
     let meta = fs::symlink_metadata(path)?;
     if !meta.is_file() || meta.file_type().is_symlink() {
@@ -380,5 +427,32 @@ mod tests {
         assert!(rewrite_crate_paths("fn x( {", "foo").is_err());
         assert!(validate_ident("../foo").is_err());
         assert!(validate_ident("1abc").is_err());
+    }
+    #[test]
+    fn extern_crate_top_level_allowed() {
+        assert!(validate_extern_crate_declarations("extern crate foo;").is_ok());
+    }
+    #[test]
+    fn extern_crate_with_alias_allowed() {
+        assert!(validate_extern_crate_declarations("extern crate foo as bar;").is_ok());
+    }
+    #[test]
+    fn extern_crate_in_comment_or_string_not_rejected() {
+        assert!(validate_extern_crate_declarations("// extern crate foo;\n").is_ok());
+        assert!(
+            validate_extern_crate_declarations("const S: &str = \"extern crate foo\";\n").is_ok()
+        );
+    }
+    #[test]
+    fn extern_crate_reserved_alias_rejected() {
+        assert!(validate_extern_crate_declarations("extern crate foo as self;").is_err());
+        assert!(validate_extern_crate_declarations("extern crate foo as super;").is_err());
+        assert!(validate_extern_crate_declarations("extern crate foo as crate;").is_err());
+        assert!(validate_extern_crate_declarations("extern crate foo as _;").is_err());
+    }
+    #[test]
+    fn extern_crate_invalid_forms_rejected() {
+        assert!(validate_extern_crate_declarations("extern crate 1foo;").is_err());
+        assert!(validate_extern_crate_declarations("extern crate foo bar;").is_err());
     }
 }
