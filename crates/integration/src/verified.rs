@@ -1519,10 +1519,11 @@ fn validated_verifier_runtime(
     requested: Option<&str>,
 ) -> Result<Option<&'static str>, VerifiedRustError> {
     match requested {
-        None => Ok(None),
+        None => Err(VerifiedRustError::Unsafe("hardened runtime required: set COMPOSER_VERIFIER_RUNTIME=runsc (gVisor, hardened) or COMPOSER_VERIFIER_RUNTIME=dev-trusted (plain runc; trusted local dev only, not for untrusted code)".into())),
         Some("runsc") => Ok(Some("runsc")),
+        Some("dev-trusted") => Ok(None),
         Some(_) => Err(VerifiedRustError::Unsafe(
-            "unsupported COMPOSER_VERIFIER_RUNTIME; supported hardened option is exactly runsc; refusing fallback to default Docker runtime".into(),
+            "unsupported COMPOSER_VERIFIER_RUNTIME; supported hardened option is exactly runsc or dev-trusted; refusing fallback to default Docker runtime".into(),
         )),
     }
 }
@@ -1532,6 +1533,38 @@ fn selected_verifier_runtime() -> Result<Option<&'static str>, VerifiedRustError
         None => validated_verifier_runtime(None),
         Some(value) => validated_verifier_runtime(Some(value.to_str().ok_or_else(|| {
             VerifiedRustError::Unsafe("COMPOSER_VERIFIER_RUNTIME must be UTF-8".into())
+        })?)),
+    }
+}
+
+/// Execution backend for verify-rust isolation. Docker is the only
+/// implemented backend; microVM (Firecracker/Kata) and remote runner
+/// backends are future work through this seam.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VerifyBackend {
+    Docker,
+    MicroVM,
+    Remote,
+}
+
+fn validated_verifier_backend(
+    requested: Option<&str>,
+) -> Result<VerifyBackend, VerifiedRustError> {
+    match requested {
+        None | Some("docker") => Ok(VerifyBackend::Docker),
+        Some("microvm") => Ok(VerifyBackend::MicroVM),
+        Some("remote") => Ok(VerifyBackend::Remote),
+        Some(_) => Err(VerifiedRustError::Unsafe(
+            "unsupported COMPOSER_VERIFY_BACKEND; supported options are docker, microvm, remote".into(),
+        )),
+    }
+}
+
+pub(crate) fn selected_verifier_backend() -> Result<VerifyBackend, VerifiedRustError> {
+    match std::env::var_os("COMPOSER_VERIFY_BACKEND") {
+        None => validated_verifier_backend(None),
+        Some(value) => validated_verifier_backend(Some(value.to_str().ok_or_else(|| {
+            VerifiedRustError::Unsafe("COMPOSER_VERIFY_BACKEND must be UTF-8".into())
         })?)),
     }
 }
@@ -1851,6 +1884,15 @@ fn docker_build_internal(
     let workspace_member_package = scope.member_package;
     // A requested gVisor runtime is mandatory, never best-effort.
     let requested_runtime = selected_verifier_runtime()?;
+    let backend = selected_verifier_backend()?;
+    match backend {
+        VerifyBackend::Docker => {}
+        VerifyBackend::MicroVM | VerifyBackend::Remote => {
+            return Err(VerifiedRustError::Unsafe(
+                "microVM/remote runner backend not yet implemented; use docker backend".into(),
+            )),
+        }
+    }
     // Fixed, compiler-owned scripts. Explicitly opt in to testing only library
     // and independent integration contracts when third-party benchmark targets
     // cannot run in the pinned stable-Rust, resource-bounded verifier. Default
@@ -2257,9 +2299,10 @@ mod tests {
 
     #[test]
     fn external_gvisor_runtime_selection_refuses_unknown_or_empty_fallbacks() {
-        assert_eq!(validated_verifier_runtime(None).unwrap(), None);
+        assert!(validated_verifier_runtime(None).is_err());
         assert_eq!(
             validated_verifier_runtime(Some("runsc")).unwrap(),
+            assert_eq!(validated_verifier_runtime(Some("dev-trusted")).unwrap(), None),
             Some("runsc")
         );
         for invalid in ["", "runc", "kata", "runsc --privileged", " runsc", "RUNSC"] {
@@ -2781,3 +2824,9 @@ mod tests {
         assert_eq!(skipped.vulnerability_count, 0);
     }
 }
+
+
+
+
+
+
