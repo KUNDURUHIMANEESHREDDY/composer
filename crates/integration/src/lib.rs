@@ -36,6 +36,7 @@ mod upstream_git;
 mod upstream_recovery;
 mod verified;
 mod verify;
+mod vuln_scan;
 mod wire;
 
 pub use api_discovery::{
