@@ -58,7 +58,7 @@ def catalog_file(root: Path) -> Path:
         "approved_sources": [{
             "package": PACKAGE,
             "source_kind": "git",
-            "public_symbol": "euler_totient",
+            "public_symbol": "number_theory::euler_totient",
             "repository": UPSTREAM_URL[:-4],
             "commit": UPSTREAM_SHA,
             "license": "MIT",

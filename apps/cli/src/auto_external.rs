@@ -125,7 +125,7 @@ fn approved_source(
             && public_symbol.as_bytes()[0].is_ascii_alphabetic()
             && public_symbol
                 .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':'));
         let commit_ok = commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit());
         let license_ok = license.len() <= 100;
         if !(package_ok && version_ok && symbol_ok && commit_ok && license_ok) {
