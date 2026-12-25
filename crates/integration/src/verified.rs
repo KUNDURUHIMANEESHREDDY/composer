@@ -1547,15 +1547,14 @@ pub(crate) enum VerifyBackend {
     Remote,
 }
 
-fn validated_verifier_backend(
-    requested: Option<&str>,
-) -> Result<VerifyBackend, VerifiedRustError> {
+fn validated_verifier_backend(requested: Option<&str>) -> Result<VerifyBackend, VerifiedRustError> {
     match requested {
         None | Some("docker") => Ok(VerifyBackend::Docker),
         Some("microvm") => Ok(VerifyBackend::MicroVM),
         Some("remote") => Ok(VerifyBackend::Remote),
         Some(_) => Err(VerifiedRustError::Unsafe(
-            "unsupported COMPOSER_VERIFY_BACKEND; supported options are docker, microvm, remote".into(),
+            "unsupported COMPOSER_VERIFY_BACKEND; supported options are docker, microvm, remote"
+                .into(),
         )),
     }
 }
@@ -1890,7 +1889,7 @@ fn docker_build_internal(
         VerifyBackend::MicroVM | VerifyBackend::Remote => {
             return Err(VerifiedRustError::Unsafe(
                 "microVM/remote runner backend not yet implemented; use docker backend".into(),
-            )),
+            ));
         }
     }
     // Fixed, compiler-owned scripts. Explicitly opt in to testing only library
@@ -2302,8 +2301,11 @@ mod tests {
         assert!(validated_verifier_runtime(None).is_err());
         assert_eq!(
             validated_verifier_runtime(Some("runsc")).unwrap(),
-            assert_eq!(validated_verifier_runtime(Some("dev-trusted")).unwrap(), None),
             Some("runsc")
+        );
+        assert_eq!(
+            validated_verifier_runtime(Some("dev-trusted")).unwrap(),
+            None
         );
         for invalid in ["", "runc", "kata", "runsc --privileged", " runsc", "RUNSC"] {
             assert!(
@@ -2824,9 +2826,3 @@ mod tests {
         assert_eq!(skipped.vulnerability_count, 0);
     }
 }
-
-
-
-
-
-

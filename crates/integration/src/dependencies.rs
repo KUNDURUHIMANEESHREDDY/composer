@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     fs,
     path::{Path, PathBuf},
 };
@@ -46,6 +46,14 @@ const LICENSE_POLICY_VERSION: u32 = 1;
 /// recursing without bound on attacker-controlled manifest text.
 const MAX_SPDX_PAREN_DEPTH: usize = 64;
 
+/// Maximum tokens accepted in one pairwise-compatibility SPDX expression.
+/// Real license expressions in manifests are well under 200 characters;
+/// 512 tokens (roughly 250 binary operators) is far above legitimate use
+/// while keeping node count, drop work, and pairwise evaluation bounded
+/// regardless of the 2,000,000-byte manifest limit. Excess input is
+/// rejected as unparseable (fail-closed `None`), like the depth cap.
+const MAX_SPDX_PAIRWISE_TOKENS: usize = 512;
+
 /// Identifiers allowed by license policy version 1. Membership is a local
 /// allowlist decision, not a legal determination.
 const LICENSE_POLICY_ALLOWLIST: &[&str] = &[
@@ -70,6 +78,38 @@ pub enum LicensePolicyVerdict {
     #[default]
     ReviewRequired,
 }
+
+/// Pairwise verdict of a source license declaration against a target
+/// license declaration. This is a local pairwise policy heuristic over
+/// license categories, not a legal compatibility determination; it never
+/// replaces license review. `Compatible` only means the heuristic's pair
+/// table and combination rules accepted the two category combinations; it
+/// is never legal clearance.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LicenseCompatibilityVerdict {
+    Compatible,
+    #[default]
+    ReviewRequired,
+    Incompatible,
+}
+
+/// Weak-copyleft identifiers recognized by the pairwise heuristic. Every
+/// entry must be a known, non-deprecated SPDX id (pinned by a test).
+const LICENSE_COMPATIBILITY_WEAK_COPYLEFT: &[&str] = &[
+    "CDDL-1.0",
+    "CDDL-1.1",
+    "EPL-1.0",
+    "EPL-2.0",
+    "EUPL-1.2",
+    "LGPL-2.0-only",
+    "LGPL-2.0-or-later",
+    "LGPL-2.1-only",
+    "LGPL-2.1-or-later",
+    "LGPL-3.0-only",
+    "LGPL-3.0-or-later",
+    "MPL-2.0",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LicenseDeclaration {
@@ -720,6 +760,424 @@ fn evaluate_spdx_policy(expression: &str) -> Option<SpdxPolicyEvaluation> {
     })
 }
 
+/// Evaluate pairwise license compatibility between a source and a target
+/// SPDX expression as a local policy heuristic over license categories
+/// (permissive / weak copyleft / strong copyleft). This is not a legal
+/// compatibility determination and does not replace license review;
+/// `Compatible` is never legal clearance. Returns `None` when either side
+/// fails to parse or exceeds the token cap (callers fail closed to
+/// review-required), and an unknown element anywhere in either expression
+/// caps `Compatible` at review-required. Independent of
+/// the allowlist policy above: a declaration can be allowlist-`Allowed`
+/// yet pairwise-incompatible only via strong-copyleft leaves, which the
+/// allowlist already excludes, and the two evaluations are not merged.
+#[allow(dead_code)]
+pub(crate) fn evaluate_license_compatibility(
+    source: &str,
+    target: &str,
+) -> Option<LicenseCompatibilityVerdict> {
+    let source_tree = parse_spdx_pairwise_expression(source)?;
+    let target_tree = parse_spdx_pairwise_expression(target)?;
+    let mut evaluator = PairwiseLicenseEvaluator::new();
+    Some(evaluator.evaluate(&source_tree, &target_tree))
+}
+
+/// A parsed pairwise expression plus whether it contains any unknown
+/// element (a leaf with no category, or a `WITH` unknown exception).
+/// Consumers parse each distinct expression once and reuse the tree.
+pub(crate) struct ParsedPairwiseLicenseExpression {
+    expr: SpdxPairwiseExpr,
+    has_unknowns: bool,
+}
+
+/// Pairwise evaluator carrying the per-leaf categorization cache, so each
+/// distinct leaf string is categorized once per evaluator lifetime.
+pub(crate) struct PairwiseLicenseEvaluator {
+    leaf_cache: HashMap<String, Option<LicenseLeafCategory>>,
+}
+
+impl PairwiseLicenseEvaluator {
+    pub(crate) fn new() -> Self {
+        Self {
+            leaf_cache: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn evaluate(
+        &mut self,
+        source: &ParsedPairwiseLicenseExpression,
+        target: &ParsedPairwiseLicenseExpression,
+    ) -> LicenseCompatibilityVerdict {
+        let verdict =
+            evaluate_pairwise(&source.expr, &target.expr, &mut self.leaf_cache).into_verdict();
+        // An unknown element anywhere in either tree caps Compatible at
+        // ReviewRequired (matching the allowlist evaluator's aggregate
+        // `identifiers_valid` discipline); Incompatible is never softened.
+        if (source.has_unknowns || target.has_unknowns)
+            && verdict == LicenseCompatibilityVerdict::Compatible
+        {
+            LicenseCompatibilityVerdict::ReviewRequired
+        } else {
+            verdict
+        }
+    }
+}
+
+/// Internal outcome; `Unknown` (uncategorized leaf or unknown exception)
+/// is neutral in OR/AND combination and surfaces as review-required.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PairwiseOutcome {
+    Compatible,
+    ReviewRequired,
+    Incompatible,
+    Unknown,
+}
+
+impl PairwiseOutcome {
+    fn into_verdict(self) -> LicenseCompatibilityVerdict {
+        match self {
+            Self::Compatible => LicenseCompatibilityVerdict::Compatible,
+            Self::Incompatible => LicenseCompatibilityVerdict::Incompatible,
+            Self::ReviewRequired | Self::Unknown => LicenseCompatibilityVerdict::ReviewRequired,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum SpdxPairwiseExpr {
+    Leaf(String),
+    And(Vec<Self>),
+    Or(Vec<Self>),
+    With(Box<Self>, String),
+}
+
+struct SpdxPairwiseParser {
+    tokens: Vec<String>,
+    index: usize,
+    depth: usize,
+}
+
+pub(crate) fn parse_spdx_pairwise_expression(
+    expression: &str,
+) -> Option<ParsedPairwiseLicenseExpression> {
+    let tokens = tokenize_spdx(expression);
+    if tokens.is_empty() || tokens.len() > MAX_SPDX_PAIRWISE_TOKENS {
+        return None;
+    }
+    let mut parser = SpdxPairwiseParser {
+        tokens,
+        index: 0,
+        depth: 0,
+    };
+    let expr = parser.parse_or()?;
+    if parser.index != parser.tokens.len() {
+        return None;
+    }
+    let has_unknowns = pairwise_expr_has_unknowns(&expr);
+    Some(ParsedPairwiseLicenseExpression { expr, has_unknowns })
+}
+
+fn pairwise_expr_has_unknowns(expr: &SpdxPairwiseExpr) -> bool {
+    let mut stack = vec![expr];
+    let mut leaf_cache: HashMap<&str, bool> = HashMap::new();
+    while let Some(current) = stack.pop() {
+        match current {
+            SpdxPairwiseExpr::Leaf(id) => {
+                let unknown = *leaf_cache
+                    .entry(id.as_str())
+                    .or_insert_with(|| license_leaf_category(id).is_none());
+                if unknown {
+                    return true;
+                }
+            }
+            SpdxPairwiseExpr::With(inner, exception) => {
+                if !crate::spdx_ids::is_known_exception_id(exception) {
+                    return true;
+                }
+                stack.push(inner);
+            }
+            SpdxPairwiseExpr::And(branches) | SpdxPairwiseExpr::Or(branches) => {
+                stack.extend(branches.iter());
+            }
+        }
+    }
+    false
+}
+
+impl SpdxPairwiseParser {
+    fn peek(&self) -> Option<&str> {
+        self.tokens.get(self.index).map(String::as_str)
+    }
+
+    fn consume(&mut self, expected: &str) -> bool {
+        if self.peek() == Some(expected) {
+            self.index += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn parse_or(&mut self) -> Option<SpdxPairwiseExpr> {
+        let mut branches = vec![self.parse_and()?];
+        while self.consume("OR") {
+            branches.push(self.parse_and()?);
+        }
+        if branches.len() == 1 {
+            branches.pop()
+        } else {
+            Some(SpdxPairwiseExpr::Or(branches))
+        }
+    }
+
+    fn parse_and(&mut self) -> Option<SpdxPairwiseExpr> {
+        let mut branches = vec![self.parse_with()?];
+        while self.consume("AND") {
+            branches.push(self.parse_with()?);
+        }
+        if branches.len() == 1 {
+            branches.pop()
+        } else {
+            Some(SpdxPairwiseExpr::And(branches))
+        }
+    }
+
+    fn parse_with(&mut self) -> Option<SpdxPairwiseExpr> {
+        let expr = self.parse_primary()?;
+        if self.consume("WITH") {
+            let exception = self.consume_identifier()?;
+            return Some(SpdxPairwiseExpr::With(Box::new(expr), exception));
+        }
+        Some(expr)
+    }
+
+    fn parse_primary(&mut self) -> Option<SpdxPairwiseExpr> {
+        if self.consume("(") {
+            self.depth += 1;
+            if self.depth > MAX_SPDX_PAREN_DEPTH {
+                return None;
+            }
+            let expr = self.parse_or()?;
+            self.depth -= 1;
+            if self.consume(")") { Some(expr) } else { None }
+        } else {
+            let identifier = self.consume_identifier()?;
+            Some(SpdxPairwiseExpr::Leaf(identifier))
+        }
+    }
+
+    fn consume_identifier(&mut self) -> Option<String> {
+        let value = self.peek()?.to_owned();
+        if matches!(value.as_str(), "AND" | "OR" | "WITH" | "(" | ")") || value.is_empty() {
+            return None;
+        }
+        self.index += 1;
+        Some(value)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LicenseLeafCategory {
+    Permissive,
+    Weak(String),
+    Strong,
+}
+
+fn license_leaf_category(raw: &str) -> Option<LicenseLeafCategory> {
+    let base = raw.strip_suffix('+').unwrap_or(raw);
+    if raw == "NOASSERTION"
+        || raw.starts_with("LicenseRef-")
+        || raw.contains(":LicenseRef-")
+        || raw.starts_with("DocumentRef-")
+    {
+        return None;
+    }
+    if crate::spdx_ids::is_deprecated_license_id(raw)
+        || crate::spdx_ids::is_deprecated_license_id(base)
+    {
+        return None;
+    }
+    if !crate::spdx_ids::is_known_license_id(base) {
+        return None;
+    }
+    if LICENSE_POLICY_ALLOWLIST.binary_search(&base).is_ok() {
+        return Some(LicenseLeafCategory::Permissive);
+    }
+    if LICENSE_COMPATIBILITY_WEAK_COPYLEFT.contains(&base) {
+        return Some(LicenseLeafCategory::Weak(base.to_owned()));
+    }
+    if base.starts_with("GPL-") || base.starts_with("AGPL-") {
+        return Some(LicenseLeafCategory::Strong);
+    }
+    None
+}
+
+fn license_family_prefix(base: &str) -> &str {
+    base.split('-').next().unwrap_or(base)
+}
+
+fn evaluate_leaf_pair(
+    source: &LicenseLeafCategory,
+    target: &LicenseLeafCategory,
+) -> LicenseCompatibilityVerdict {
+    use LicenseCompatibilityVerdict::{Compatible, Incompatible, ReviewRequired};
+    match (source, target) {
+        (LicenseLeafCategory::Permissive, _) => Compatible,
+        (LicenseLeafCategory::Strong, LicenseLeafCategory::Permissive) => Incompatible,
+        (LicenseLeafCategory::Strong, _) => ReviewRequired,
+        (LicenseLeafCategory::Weak(_), LicenseLeafCategory::Permissive) => ReviewRequired,
+        (LicenseLeafCategory::Weak(source_base), LicenseLeafCategory::Weak(target_base)) => {
+            if license_family_prefix(source_base) == license_family_prefix(target_base) {
+                Compatible
+            } else {
+                ReviewRequired
+            }
+        }
+        (LicenseLeafCategory::Weak(source_base), LicenseLeafCategory::Strong) => {
+            if license_family_prefix(source_base) == "LGPL" {
+                Compatible
+            } else {
+                ReviewRequired
+            }
+        }
+    }
+}
+
+fn cached_leaf_category(
+    cache: &mut HashMap<String, Option<LicenseLeafCategory>>,
+    id: &str,
+) -> Option<LicenseLeafCategory> {
+    cache
+        .entry(id.to_owned())
+        .or_insert_with(|| license_leaf_category(id))
+        .clone()
+}
+
+fn evaluate_pairwise(
+    source: &SpdxPairwiseExpr,
+    target: &SpdxPairwiseExpr,
+    cache: &mut HashMap<String, Option<LicenseLeafCategory>>,
+) -> PairwiseOutcome {
+    // An unknown WITH exception makes this node Unknown; a known one
+    // evaluates the inner expression.
+    match (source, target) {
+        (SpdxPairwiseExpr::With(_, exception), _)
+            if !crate::spdx_ids::is_known_exception_id(exception) =>
+        {
+            return PairwiseOutcome::Unknown;
+        }
+        (_, SpdxPairwiseExpr::With(_, exception))
+            if !crate::spdx_ids::is_known_exception_id(exception) =>
+        {
+            return PairwiseOutcome::Unknown;
+        }
+        (SpdxPairwiseExpr::With(inner, _), other) => {
+            return evaluate_pairwise(inner, other, cache);
+        }
+        (other, SpdxPairwiseExpr::With(inner, _)) => {
+            return evaluate_pairwise(other, inner, cache);
+        }
+        _ => {}
+    }
+    // OR precedence among known outcomes is unchanged (Compatible, then
+    // ReviewRequired, then Incompatible); Unknown branches are neutral
+    // and only surface when every branch is Unknown.
+    if let SpdxPairwiseExpr::Or(branches) = source {
+        let mut saw_review_required = false;
+        let mut saw_incompatible = false;
+        for branch in branches {
+            match evaluate_pairwise(branch, target, cache) {
+                PairwiseOutcome::Compatible => return PairwiseOutcome::Compatible,
+                PairwiseOutcome::ReviewRequired => saw_review_required = true,
+                PairwiseOutcome::Incompatible => saw_incompatible = true,
+                PairwiseOutcome::Unknown => {}
+            }
+        }
+        return if saw_review_required {
+            PairwiseOutcome::ReviewRequired
+        } else if saw_incompatible {
+            PairwiseOutcome::Incompatible
+        } else {
+            PairwiseOutcome::Unknown
+        };
+    }
+    if let SpdxPairwiseExpr::Or(branches) = target {
+        let mut saw_review_required = false;
+        let mut saw_incompatible = false;
+        for branch in branches {
+            match evaluate_pairwise(source, branch, cache) {
+                PairwiseOutcome::Compatible => return PairwiseOutcome::Compatible,
+                PairwiseOutcome::ReviewRequired => saw_review_required = true,
+                PairwiseOutcome::Incompatible => saw_incompatible = true,
+                PairwiseOutcome::Unknown => {}
+            }
+        }
+        return if saw_review_required {
+            PairwiseOutcome::ReviewRequired
+        } else if saw_incompatible {
+            PairwiseOutcome::Incompatible
+        } else {
+            PairwiseOutcome::Unknown
+        };
+    }
+    if let SpdxPairwiseExpr::And(branches) = source {
+        let mut saw_review_required = false;
+        let mut saw_compatible = false;
+        for branch in branches {
+            match evaluate_pairwise(branch, target, cache) {
+                PairwiseOutcome::Compatible => saw_compatible = true,
+                PairwiseOutcome::ReviewRequired => saw_review_required = true,
+                PairwiseOutcome::Incompatible => return PairwiseOutcome::Incompatible,
+                PairwiseOutcome::Unknown => {}
+            }
+        }
+        return if saw_review_required {
+            PairwiseOutcome::ReviewRequired
+        } else if saw_compatible {
+            PairwiseOutcome::Compatible
+        } else {
+            PairwiseOutcome::Unknown
+        };
+    }
+    if let SpdxPairwiseExpr::And(branches) = target {
+        let mut saw_review_required = false;
+        let mut saw_compatible = false;
+        for branch in branches {
+            match evaluate_pairwise(source, branch, cache) {
+                PairwiseOutcome::Compatible => saw_compatible = true,
+                PairwiseOutcome::ReviewRequired => saw_review_required = true,
+                PairwiseOutcome::Incompatible => return PairwiseOutcome::Incompatible,
+                PairwiseOutcome::Unknown => {}
+            }
+        }
+        return if saw_review_required {
+            PairwiseOutcome::ReviewRequired
+        } else if saw_compatible {
+            PairwiseOutcome::Compatible
+        } else {
+            PairwiseOutcome::Unknown
+        };
+    }
+    match (source, target) {
+        (SpdxPairwiseExpr::Leaf(source_id), SpdxPairwiseExpr::Leaf(target_id)) => {
+            let Some(source_category) = cached_leaf_category(cache, source_id) else {
+                return PairwiseOutcome::Unknown;
+            };
+            let Some(target_category) = cached_leaf_category(cache, target_id) else {
+                return PairwiseOutcome::Unknown;
+            };
+            match evaluate_leaf_pair(&source_category, &target_category) {
+                LicenseCompatibilityVerdict::Compatible => PairwiseOutcome::Compatible,
+                LicenseCompatibilityVerdict::ReviewRequired => PairwiseOutcome::ReviewRequired,
+                LicenseCompatibilityVerdict::Incompatible => PairwiseOutcome::Incompatible,
+            }
+        }
+        // With nodes are unwrapped above and composite nodes handled by
+        // the Or/And arms, so anything else fails closed as Unknown.
+        _ => PairwiseOutcome::Unknown,
+    }
+}
+
 // Two parsers are retained deliberately: the legacy `SpdxParser` below
 // preserves the established `syntax_valid` behaviour, while this parser
 // evaluates the allowlist policy in the same grammar pass. They share the
@@ -1336,6 +1794,156 @@ mod tests {
         );
         assert_eq!(declaration.policy_version, 0);
         assert!(declaration.policy_reasons.is_empty());
+    }
+
+    #[test]
+    fn pairwise_mit_vs_apache_compatible() {
+        assert_eq!(
+            evaluate_license_compatibility("MIT", "Apache-2.0"),
+            Some(LicenseCompatibilityVerdict::Compatible)
+        );
+    }
+
+    #[test]
+    fn pairwise_gpl_vs_mit_or_apache_incompatible() {
+        assert_eq!(
+            evaluate_license_compatibility("GPL-3.0-only", "MIT OR Apache-2.0"),
+            Some(LicenseCompatibilityVerdict::Incompatible)
+        );
+    }
+
+    #[test]
+    fn pairwise_mpl_vs_mit_review_required() {
+        assert_eq!(
+            evaluate_license_compatibility("MPL-2.0", "MIT"),
+            Some(LicenseCompatibilityVerdict::ReviewRequired)
+        );
+    }
+
+    #[test]
+    fn pairwise_or_rescue_gpl_or_mit_vs_mit_compatible() {
+        assert_eq!(
+            evaluate_license_compatibility("GPL-3.0-only OR MIT", "MIT"),
+            Some(LicenseCompatibilityVerdict::Compatible)
+        );
+    }
+
+    #[test]
+    fn pairwise_unknown_identifier_review_required() {
+        assert_eq!(
+            evaluate_license_compatibility("FooBar-1.0", "MIT"),
+            Some(LicenseCompatibilityVerdict::ReviewRequired)
+        );
+        assert_eq!(
+            evaluate_license_compatibility("MIT", "FooBar-1.0"),
+            Some(LicenseCompatibilityVerdict::ReviewRequired)
+        );
+    }
+
+    #[test]
+    fn pairwise_deprecated_identifier_review_required() {
+        assert_eq!(
+            evaluate_license_compatibility("GPL-1.0", "MIT"),
+            Some(LicenseCompatibilityVerdict::ReviewRequired)
+        );
+    }
+
+    #[test]
+    fn pairwise_syntax_invalid_returns_none() {
+        assert_eq!(evaluate_license_compatibility("MIT OR", "MIT"), None);
+        assert_eq!(evaluate_license_compatibility("MIT", "(MIT"), None);
+        assert_eq!(
+            evaluate_license_compatibility("MIT && Apache-2.0", "MIT"),
+            None
+        );
+        assert_eq!(evaluate_license_compatibility("", "MIT"), None);
+        let deep = format!("{}MIT{}", "(".repeat(10_000), ")".repeat(10_000));
+        assert_eq!(evaluate_license_compatibility(&deep, "MIT"), None);
+    }
+
+    #[test]
+    fn pairwise_weak_copyleft_table_entries_are_known_non_deprecated() {
+        for id in LICENSE_COMPATIBILITY_WEAK_COPYLEFT {
+            assert!(
+                crate::spdx_ids::is_known_license_id(id),
+                "{id} must be a known SPDX id"
+            );
+            assert!(
+                !crate::spdx_ids::is_deprecated_license_id(id),
+                "{id} must not be deprecated"
+            );
+            assert_eq!(
+                license_leaf_category(id),
+                Some(LicenseLeafCategory::Weak((*id).to_owned())),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn pairwise_and_propagation_mit_and_gpl_vs_mit_incompatible() {
+        assert_eq!(
+            evaluate_license_compatibility("MIT AND GPL-3.0-only", "MIT"),
+            Some(LicenseCompatibilityVerdict::Incompatible)
+        );
+    }
+
+    #[test]
+    fn pairwise_weak_vs_strong_lgpl_compatible_mpl_review_required() {
+        assert_eq!(
+            evaluate_license_compatibility("LGPL-2.1-only", "GPL-3.0-only"),
+            Some(LicenseCompatibilityVerdict::Compatible)
+        );
+        assert_eq!(
+            evaluate_license_compatibility("MPL-2.0", "GPL-3.0-only"),
+            Some(LicenseCompatibilityVerdict::ReviewRequired)
+        );
+    }
+
+    #[test]
+    fn pairwise_unknown_leaf_or_rescue_capped() {
+        assert_eq!(
+            evaluate_license_compatibility("FooBar-1.0 OR MIT", "MIT"),
+            Some(LicenseCompatibilityVerdict::ReviewRequired)
+        );
+    }
+
+    #[test]
+    fn pairwise_unknown_with_exception_or_rescue_capped() {
+        assert_eq!(
+            evaluate_license_compatibility("(GPL-3.0-only WITH Bogus-1.0) OR MIT", "MIT"),
+            Some(LicenseCompatibilityVerdict::ReviewRequired)
+        );
+    }
+
+    #[test]
+    fn pairwise_unknown_does_not_mask_incompatible() {
+        assert_eq!(
+            evaluate_license_compatibility("GPL-3.0-only OR FooBar-1.0", "MIT"),
+            Some(LicenseCompatibilityVerdict::Incompatible)
+        );
+    }
+
+    #[test]
+    fn pairwise_overlong_chain_returns_none() {
+        let expression = vec!["MIT"; 5000].join(" OR ");
+        assert_eq!(evaluate_license_compatibility(&expression, "MIT"), None);
+        let expression = vec!["MIT"; 5000].join(" AND ");
+        assert_eq!(evaluate_license_compatibility("MIT", &expression), None);
+    }
+
+    #[test]
+    fn pairwise_long_chain_within_cap_ok() {
+        let expression = vec!["MIT"; 200].join(" OR ");
+        assert_eq!(
+            evaluate_license_compatibility(&expression, "MIT"),
+            Some(LicenseCompatibilityVerdict::Compatible)
+        );
+        let expression = vec!["MIT"; 200].join(" AND ");
+        assert_eq!(
+            evaluate_license_compatibility(&expression, "MIT"),
+            Some(LicenseCompatibilityVerdict::Compatible)
+        );
     }
 
     #[test]

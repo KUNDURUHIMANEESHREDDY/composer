@@ -12,7 +12,9 @@ use thiserror::Error;
 use crate::{
     dependencies::{
         DependencyEcosystem, DependencyError, DependencyInventory, DependencyRequirement,
+        LicenseCompatibilityVerdict, PairwiseLicenseEvaluator, ParsedPairwiseLicenseExpression,
         RequirementStatus, discover_manifest_paths, inventory_manifests,
+        parse_spdx_pairwise_expression,
     },
     verify::{CapsuleVerification, VerificationError, VerifiedCapsule, verify_capsule},
 };
@@ -171,6 +173,8 @@ pub fn plan_integration(
     let symbol_collisions = find_symbol_collisions(&capsule_graph, &target_graph);
     let dependency_assessments = assess_dependencies(&capsule_inventory, &target_inventory);
 
+    let pairwise_verdicts = pairwise_license_verdicts(&capsule_inventory, &target_inventory);
+
     let mut findings = Vec::new();
     add_compatibility_findings(
         CompatibilityFindingContext {
@@ -182,12 +186,14 @@ pub fn plan_integration(
             strategy: &strategy,
             collisions: &symbol_collisions,
             dependencies: &dependency_assessments,
+            pairwise_verdicts: &pairwise_verdicts,
         },
         &mut findings,
     );
 
     let requires_review = !symbol_collisions.is_empty()
         || dependencies_require_review(&dependency_assessments)
+        || pairwise_verdicts.contains(&LicenseCompatibilityVerdict::Incompatible)
         || !verified.manifest.external_or_unresolved_imports.is_empty()
         || capsule_graph
             .files
@@ -351,6 +357,7 @@ struct CompatibilityFindingContext<'a> {
     strategy: &'a IntegrationStrategy,
     collisions: &'a [SymbolCollision],
     dependencies: &'a [DependencyAssessment],
+    pairwise_verdicts: &'a [LicenseCompatibilityVerdict],
 }
 
 fn add_compatibility_findings(
@@ -366,6 +373,7 @@ fn add_compatibility_findings(
         strategy,
         collisions,
         dependencies,
+        pairwise_verdicts,
     } = context;
     findings.push(CompatibilityFinding {
         code: "CAPSULE_HASHES_VERIFIED".to_owned(),
@@ -451,11 +459,31 @@ fn add_compatibility_findings(
             .filter(|declaration| declaration.syntax_valid && !declaration.identifiers_valid)
             .count();
         let policy_version = capsule_inventory.license_declarations[0].policy_version;
+        let pairwise_sentence = if target_inventory.license_declarations.is_empty() {
+            "Pairwise license compatibility against the target could not be evaluated because the target declares no license expression, so it is review-required; the pairwise evaluation is a local policy heuristic only, not a legal compatibility determination, and does not replace license review."
+                .to_owned()
+        } else {
+            let compatible = pairwise_verdicts
+                .iter()
+                .filter(|verdict| **verdict == LicenseCompatibilityVerdict::Compatible)
+                .count();
+            let pairwise_review_required = pairwise_verdicts
+                .iter()
+                .filter(|verdict| **verdict == LicenseCompatibilityVerdict::ReviewRequired)
+                .count();
+            let incompatible = pairwise_verdicts
+                .iter()
+                .filter(|verdict| **verdict == LicenseCompatibilityVerdict::Incompatible)
+                .count();
+            format!(
+                "Pairwise license compatibility against the target (a local policy heuristic only, not a legal compatibility determination, and not a replacement for license review): {compatible} compatible, {pairwise_review_required} review-required, and {incompatible} incompatible."
+            )
+        };
         findings.push(CompatibilityFinding {
             code: "DECLARED_LICENSE_EXPRESSIONS".to_owned(),
             severity: "warning".to_owned(),
             message: format!(
-                "Found {} package license declaration(s); {invalid} failed SPDX expression syntax parsing, {review_required} syntactically valid declaration(s) returned a review-required verdict under license allowlist policy v{policy_version} (syntax-invalid declarations are counted separately above, not in that figure), and {identifiers_not_valid} reference identifiers that are unknown, deprecated, or otherwise not validated against the embedded SPDX snapshot. These are local policy evaluations only, not legal compatibility determinations; license review is still required.",
+                "Found {} package license declaration(s); {invalid} failed SPDX expression syntax parsing, {review_required} syntactically valid declaration(s) returned a review-required verdict under license allowlist policy v{policy_version} (syntax-invalid declarations are counted separately above, not in that figure), and {identifiers_not_valid} reference identifiers that are unknown, deprecated, or otherwise not validated against the embedded SPDX snapshot. {pairwise_sentence} These are local policy evaluations only, not legal compatibility determinations; license review is still required.",
                 capsule_inventory.license_declarations.len()
             ),
         });
@@ -672,6 +700,80 @@ fn create_adapter_contract(
         unresolved_contract_questions: questions,
         status: "draft_requires_review".to_owned(),
     }
+}
+
+/// Overall pairwise verdict per capsule license declaration, across all
+/// distinct target license expressions: Compatible only if compatible
+/// against every one, Incompatible if incompatible against any, otherwise
+/// ReviewRequired (including parse failures). Empty when the target
+/// declares no license expression. This is a local policy heuristic, not
+/// a legal compatibility determination, and does not replace license
+/// review.
+fn pairwise_license_verdicts(
+    capsule_inventory: &DependencyInventory,
+    target_inventory: &DependencyInventory,
+) -> Vec<LicenseCompatibilityVerdict> {
+    let distinct_targets: BTreeSet<&str> = target_inventory
+        .license_declarations
+        .iter()
+        .map(|declaration| declaration.expression.as_str())
+        .collect();
+    if distinct_targets.is_empty() {
+        return Vec::new();
+    }
+    // Parse each distinct expression once; the evaluator caches leaf
+    // categorizations across all pairs in this call.
+    let parsed_targets: Vec<Option<ParsedPairwiseLicenseExpression>> = distinct_targets
+        .iter()
+        .map(|expression| parse_spdx_pairwise_expression(expression))
+        .collect();
+    let mut evaluator = PairwiseLicenseEvaluator::new();
+    let mut overall_by_source: HashMap<&str, LicenseCompatibilityVerdict> = HashMap::new();
+    let mut parsed_sources: HashMap<&str, Option<ParsedPairwiseLicenseExpression>> = HashMap::new();
+    capsule_inventory
+        .license_declarations
+        .iter()
+        .map(|declaration| {
+            let expression = declaration.expression.as_str();
+            if let Some(overall) = overall_by_source.get(expression) {
+                return *overall;
+            }
+            let parsed_source = parsed_sources
+                .entry(expression)
+                .or_insert_with(|| parse_spdx_pairwise_expression(expression));
+            let overall = match parsed_source {
+                None => LicenseCompatibilityVerdict::ReviewRequired,
+                Some(source_tree) => {
+                    let mut saw_review_required = false;
+                    let mut overall = LicenseCompatibilityVerdict::Compatible;
+                    for target_tree in &parsed_targets {
+                        match target_tree {
+                            None => saw_review_required = true,
+                            Some(target_tree) => {
+                                match evaluator.evaluate(source_tree, target_tree) {
+                                    LicenseCompatibilityVerdict::Compatible => {}
+                                    LicenseCompatibilityVerdict::Incompatible => {
+                                        overall = LicenseCompatibilityVerdict::Incompatible;
+                                        break;
+                                    }
+                                    LicenseCompatibilityVerdict::ReviewRequired => {
+                                        saw_review_required = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if overall != LicenseCompatibilityVerdict::Incompatible && saw_review_required {
+                        LicenseCompatibilityVerdict::ReviewRequired
+                    } else {
+                        overall
+                    }
+                }
+            };
+            overall_by_source.insert(expression, overall);
+            overall
+        })
+        .collect()
 }
 
 fn dependencies_require_review(dependencies: &[DependencyAssessment]) -> bool {
