@@ -3,15 +3,24 @@
 //! crate supply the implementation. There is no arbitrary code generation.
 use std::{error::Error, fs, io, path::PathBuf, process::Command};
 
-use composer_integration::{UpstreamCrateOptions, verify_upstream_crate};
+use composer_integration::{
+    UpstreamCrateOptions, UpstreamGitOptions, verify_upstream_crate, verify_upstream_git,
+};
 use serde_json::{Value, json};
 
 use crate::external_discovery::discover_external_crates;
 
 #[derive(Debug, Clone)]
+enum SourceKind {
+    CratesIo,
+    Git,
+}
+
+#[derive(Debug, Clone)]
 struct ApprovedSource {
+    kind: SourceKind,
     package: String,
-    version: String,
+    version: Option<String>,
     public_symbol: String,
     repository: String,
     commit: String,
@@ -27,6 +36,8 @@ pub(crate) struct AutoExternalOptions {
     pub target_signature: Option<String>,
     pub contract_test: PathBuf,
     pub registry_cache: PathBuf,
+    pub upstream_checkout: Option<PathBuf>,
+    pub git_cache: Option<PathBuf>,
     pub excluded_owners: Vec<String>,
     pub license_reviewed: bool,
 }
@@ -70,34 +81,54 @@ fn approved_source(
 
     let mut selected = Vec::new();
     for item in records {
+        let kind = match item.get("source_kind").and_then(Value::as_str) {
+            None | Some("crates-io") => SourceKind::CratesIo,
+            Some("git") => SourceKind::Git,
+            Some(_) => {
+                return Err(invalid(
+                    "approved source source_kind must be crates-io or git",
+                ));
+            }
+        };
         let package = text_field(item, "package")?;
-        let version = text_field(item, "version")?;
         let public_symbol = text_field(item, "public_symbol")?;
         let repository = text_field(item, "repository")?;
         let commit = text_field(item, "commit")?;
         let license = text_field(item, "license")?;
+        let version = match kind {
+            SourceKind::CratesIo => Some(text_field(item, "version")?.to_owned()),
+            SourceKind::Git => {
+                if item.get("version").is_some() {
+                    return Err(invalid("git-kind approved source must not carry a version"));
+                }
+                None
+            }
+        };
         let aliases = item
             .get("capabilities")
             .and_then(Value::as_array)
             .filter(|values| !values.is_empty() && values.len() <= 12)
             .ok_or_else(|| invalid("approved source must specify 1-12 capability names"))?;
 
-        if package.len() > 64
-            || !package.as_bytes()[0].is_ascii_lowercase()
-            || !package
+        let package_ok = package.len() <= 64
+            && !package.is_empty()
+            && package.as_bytes()[0].is_ascii_lowercase()
+            && package
                 .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
-            || semver::Version::parse(version).is_err()
-            || version.len() > 64
-            || public_symbol.len() > 80
-            || !public_symbol.as_bytes()[0].is_ascii_alphabetic()
-            || !public_symbol
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'));
+        let version_ok = version
+            .as_deref()
+            .map(|v| semver::Version::parse(v).is_ok() && v.len() <= 64)
+            .unwrap_or(true);
+        let symbol_ok = public_symbol.len() <= 80
+            && !public_symbol.is_empty()
+            && public_symbol.as_bytes()[0].is_ascii_alphabetic()
+            && public_symbol
                 .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-            || commit.len() != 40
-            || !commit.bytes().all(|b| b.is_ascii_hexdigit())
-            || license.len() > 100
-        {
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        let commit_ok = commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit());
+        let license_ok = license.len() <= 100;
+        if !(package_ok && version_ok && symbol_ok && commit_ok && license_ok) {
             return Err(invalid(
                 "approved source contains invalid package, exact version, symbol, commit, or license",
             ));
@@ -139,8 +170,9 @@ fn approved_source(
         }
         if matches {
             selected.push(ApprovedSource {
+                kind,
                 package: package.to_owned(),
-                version: version.to_owned(),
+                version,
                 public_symbol: public_symbol.to_owned(),
                 repository: repository.to_owned(),
                 commit: commit.to_owned(),
@@ -195,6 +227,74 @@ pub(crate) fn compose_approved_external(
     let catalog: Value = serde_json::from_slice(&fs::read(&options.catalog)?)?;
     let selected = approved_source(&catalog, &options.capability, &options.excluded_owners)?;
 
+    // Git-kind entries route to the existing git verifier and skip Cargo
+    // registry confirmation entirely. Machine-local checkout/cache are CLI
+    // options, never catalog fields, and are required before any verifier
+    // call or network access.
+    if matches!(selected.kind, SourceKind::Git) {
+        let checkout = options
+            .upstream_checkout
+            .as_ref()
+            .ok_or_else(|| invalid("upstream-checkout required for git-kind catalog entry"))?;
+        let cache = options
+            .git_cache
+            .as_ref()
+            .ok_or_else(|| invalid("git-cache required for git-kind catalog entry"))?;
+
+        let verified = verify_upstream_git(&UpstreamGitOptions {
+            target_root: options.target.clone(),
+            output_root: options.output.clone(),
+            upstream_checkout: checkout.clone(),
+            upstream_repository: selected.repository.clone(),
+            upstream_commit: selected.commit.clone(),
+            package: selected.package.clone(),
+            public_symbol: selected.public_symbol.clone(),
+            target_alias: options.target_alias.clone(),
+            target_signature: options.target_signature.clone(),
+            infer_owned_string_signature: false,
+            contract_test: options.contract_test.clone(),
+            registry_cache: options.registry_cache.clone(),
+            git_cache: cache.clone(),
+            license_reviewed: options.license_reviewed,
+            required_signer_fingerprint: None,
+            contract_focused: false,
+            allow_binary_library_adapter: false,
+            target_member_dir: None,
+        })?;
+        return Ok(json!({
+            "schema_version": 1,
+            "mode": "auto_select_reviewed_external_package_then_verify",
+            "selection": {
+                "source": "uniquely matching reviewed catalog entry routed to existing Git verifier",
+                "source_kind": "git",
+                "capability": options.capability,
+                "package": selected.package,
+                "approved_pinned_version": "not_applicable",
+                "registry_latest_version_unverified": "not_applicable",
+                "public_symbol": selected.public_symbol,
+                "repository": selected.repository,
+                "commit_claimed": selected.commit,
+                "license_declared_by_reviewed_catalog": selected.license,
+            },
+            "integration": verified,
+            "selection_limitations": "Approved-catalog matching is exact and bounded, not arbitrary open-world discovery. The git path skips Cargo registry confirmation, so registry-derived fields are not applicable. Independent tests cover only authored cases.",
+        }));
+    }
+
+    // crates-io path: --upstream-checkout/--git-cache are ambiguous usage here.
+    if options.upstream_checkout.is_some() || options.git_cache.is_some() {
+        return Err(invalid(
+            "--upstream-checkout and --git-cache are only valid for git-kind catalog entries",
+        ));
+    }
+
+    // Git-kind entries returned above and reject a version, so here the entry
+    // is guaranteed to carry a pinned, semver-validated version.
+    let version = selected
+        .version
+        .as_deref()
+        .expect("crates-io entry always pins a version");
+
     // Registry search is provided by Cargo and is read-only. Search its
     // exact known package name, never trust description text as instructions.
     let discovered = discover_external_crates(&selected.package, 20)?;
@@ -218,7 +318,7 @@ pub(crate) fn compose_approved_external(
     // Cargo info may download the pinned .crate archive but never executes it.
     let info = Command::new("cargo")
         .arg("info")
-        .arg(format!("{}@{}", selected.package, selected.version))
+        .arg(format!("{}@{}", selected.package, version))
         .arg("--registry")
         .arg("crates-io")
         .env("CARGO_TERM_COLOR", "never")
@@ -231,7 +331,7 @@ pub(crate) fn compose_approved_external(
         ));
     }
     let info_output = String::from_utf8(info.stdout)?;
-    if !cargo_info_matches(&info_output, &selected.package, &selected.version) {
+    if !cargo_info_matches(&info_output, &selected.package, version) {
         return Err(invalid(
             "Cargo registry package identity or pinned version mismatch",
         ));
@@ -249,7 +349,7 @@ pub(crate) fn compose_approved_external(
         target_root: options.target.clone(),
         output_root: options.output.clone(),
         package: selected.package.clone(),
-        version: selected.version.clone(),
+        version: version.to_owned(),
         public_symbol: selected.public_symbol.clone(),
         target_alias: options.target_alias.clone(),
         dependency_alias: None,
@@ -272,6 +372,7 @@ pub(crate) fn compose_approved_external(
         "mode": "auto_select_reviewed_external_package_then_verify",
         "selection": {
             "source": "uniquely matching reviewed catalog entry confirmed by Cargo registry search",
+            "source_kind": "crates-io",
             "capability": options.capability,
             "package": selected.package,
             "approved_pinned_version": selected.version,
@@ -305,11 +406,26 @@ mod tests {
         })
     }
 
+    fn git_catalog() -> Value {
+        json!({
+            "schema_version": 1,
+            "approved_sources": [{
+                "package": "the_algorithms_rust",
+                "source_kind": "git",
+                "public_symbol": "euler_totient",
+                "repository": "https://github.com/TheAlgorithms/Rust",
+                "commit": "976f1cdcdab3fab85301c38b28c28e6c5c503e9a",
+                "license": "MIT",
+                "capabilities": ["euler totient"]
+            }]
+        })
+    }
+
     #[test]
     fn chooses_external_approved_package_without_inventing_new_code() {
         let selected = approved_source(&catalog(), "JARO string similarity", &[]).unwrap();
         assert_eq!(selected.package, "strsim");
-        assert_eq!(selected.version, "0.11.1");
+        assert_eq!(selected.version.as_deref(), Some("0.11.1"));
         assert_eq!(selected.public_symbol, "jaro");
         assert!(approved_source(&catalog(), "jaro-winkler", &[]).is_err());
     }
@@ -363,9 +479,128 @@ mod tests {
             target_signature: None,
             contract_test: PathBuf::from("tests/contract.rs"),
             registry_cache: PathBuf::from("no-cache"),
+            upstream_checkout: None,
+            git_cache: None,
             excluded_owners: Vec::new(),
             license_reviewed: false,
         };
         assert!(compose_approved_external(&options).is_err());
+    }
+
+    #[test]
+    fn git_kind_entry_selected_uniquely() {
+        let selected = approved_source(&git_catalog(), "euler totient", &[]).unwrap();
+        assert_eq!(selected.package, "the_algorithms_rust");
+        assert_eq!(selected.version, None);
+        assert_eq!(selected.public_symbol, "euler_totient");
+        assert!(matches!(selected.kind, SourceKind::Git));
+        assert!(approved_source(&git_catalog(), "unknown capability", &[]).is_err());
+    }
+
+    #[test]
+    fn git_entry_with_version_is_rejected() {
+        let mut data = git_catalog();
+        data["approved_sources"][0]["version"] = json!("1.0.0");
+        assert!(approved_source(&data, "euler totient", &[]).is_err());
+    }
+
+    #[test]
+    fn git_and_crates_same_alias_refused() {
+        let mut data = git_catalog();
+        let crates_entry = json!({
+            "package": "the_algorithms_rust",
+            "version": "0.1.0",
+            "public_symbol": "euler_totient",
+            "repository": "https://github.com/other/crate",
+            "commit": "a".repeat(40),
+            "license": "MIT",
+            "capabilities": ["euler totient"]
+        });
+        data["approved_sources"]
+            .as_array_mut()
+            .unwrap()
+            .push(crates_entry);
+        assert!(approved_source(&data, "euler totient", &[]).is_err());
+    }
+
+    #[test]
+    fn excluded_owner_applies_to_git_entries() {
+        assert!(
+            approved_source(
+                &git_catalog(),
+                "euler totient",
+                &["TheAlgorithms".to_owned()]
+            )
+            .is_err()
+        );
+        assert!(approved_source(&git_catalog(), "euler totient", &[]).is_ok());
+    }
+
+    #[test]
+    fn git_selection_without_checkout_or_cache_fails_closed() {
+        let catalog_path = std::env::temp_dir().join("composer-git-unit-catalog.json");
+        fs::write(
+            &catalog_path,
+            serde_json::to_string(&git_catalog()).unwrap(),
+        )
+        .unwrap();
+        let options = AutoExternalOptions {
+            capability: "euler totient".to_owned(),
+            catalog: catalog_path.clone(),
+            target: PathBuf::from("no-such-target"),
+            output: PathBuf::from("no-such-output"),
+            target_alias: "ported_totient".to_owned(),
+            target_signature: None,
+            contract_test: PathBuf::from("tests/contract.rs"),
+            registry_cache: PathBuf::from("no-cache"),
+            upstream_checkout: None,
+            git_cache: None,
+            excluded_owners: Vec::new(),
+            license_reviewed: true,
+        };
+        let err = compose_approved_external(&options).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("upstream-checkout required for git-kind")
+        );
+        let _ = fs::remove_file(&catalog_path);
+    }
+
+    #[test]
+    fn crates_path_rejects_checkout_git_cache() {
+        let catalog_path = std::env::temp_dir().join("composer-crates-unit-catalog.json");
+        let crates_cat = json!({
+            "schema_version": 1,
+            "approved_sources": [{
+                "package": "strsim",
+                "version": "0.11.1",
+                "public_symbol": "jaro",
+                "repository": "https://github.com/rapidfuzz/strsim-rs",
+                "commit": "dacc84c0dc61eff0ee0ff66962bcf2e17018ad26",
+                "license": "MIT",
+                "capabilities": ["jaro"]
+            }]
+        });
+        fs::write(&catalog_path, serde_json::to_string(&crates_cat).unwrap()).unwrap();
+        let options = AutoExternalOptions {
+            capability: "jaro".to_owned(),
+            catalog: catalog_path.clone(),
+            target: PathBuf::from("no-such-target"),
+            output: PathBuf::from("no-such-output"),
+            target_alias: "ported_jaro".to_owned(),
+            target_signature: None,
+            contract_test: PathBuf::from("tests/contract.rs"),
+            registry_cache: PathBuf::from("no-cache"),
+            upstream_checkout: Some(PathBuf::from("no-checkout")),
+            git_cache: None,
+            excluded_owners: Vec::new(),
+            license_reviewed: true,
+        };
+        let err = compose_approved_external(&options).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("only valid for git-kind catalog entries")
+        );
+        let _ = fs::remove_file(&catalog_path);
     }
 }

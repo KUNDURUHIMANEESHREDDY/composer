@@ -15,6 +15,35 @@ cargo run -p composer-cli -- compose-external-rust "jaro string similarity" path
 
 The target must be an independently reviewed standalone Rust crate, and it must already contain a contract test exercising the named `ported_jaro` API with independent expected results. This command does **not** write that contract. The reviewed catalog currently maps `jaro` to MIT-licensed `rapidfuzz/strsim-rs` and `luhn validation` to MIT-licensed `jeffcarp/luhn-rs`, both pinned to exact Git revision claims and published version strings. Users can extend their own catalog after reviewing upstream source and licensing.
 
+### Git-only (unpublished) catalog entries
+
+Catalog entries with `source_kind: "git"` describe pinned-commit, Git-only sources that have no crates.io release. Such entries **omit `version`** entirely (a present `version` is rejected as fail-closed). They do not consult Cargo's registry at all — crates.io confirmation is skipped — and instead route to Composer's existing git verifier (`verify-external-git-rust`) via `upstream_checkout`/`--git-cache` supplied by the caller.
+
+Example entry:
+
+```json
+{
+  "package": "the_algorithms_rust",
+  "source_kind": "git",
+  "repository": "https://github.com/TheAlgorithms/Rust.git",
+  "commit": "976f1cdcdab3fab85301c38b28c28e6c5c503e9a",
+  "license": "MIT",
+  "public_symbol": "number_theory::euler_totient",
+  "capabilities": [
+    "git-only totient",
+    "unpublished git totient",
+    "the_algorithms_rust"
+  ]
+}
+```
+
+Git-kind entries reuse the existing verifier and add these fail-closed conditions, unique to the git kind:
+- `version` present on a `source_kind: "git"` entry → rejected
+- missing caller-supplied `upstream_checkout`/`--git-cache` → rejected
+- missing upstream repository, commit, package, or public symbol → rejected
+- upstream source checkout commit does not match the pinned commit → rejected
+- license review not explicitly asserted via `--license-reviewed` → rejected
+
 ## Fail-closed conditions
 
 - Source/license review was not explicitly asserted; the JSON catalog is invalid, excessively large or a symlink

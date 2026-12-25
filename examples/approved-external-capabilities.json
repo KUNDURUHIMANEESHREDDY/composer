@@ -39,6 +39,19 @@
         "unicode to ascii transliteration",
         "ascii transliteration"
       ]
+    },
+    {
+      "package": "the_algorithms_rust",
+      "source_kind": "git",
+      "public_symbol": "number_theory::euler_totient",
+      "repository": "https://github.com/TheAlgorithms/Rust.git",
+      "commit": "976f1cdcdab3fab85301c38b28c28e6c5c503e9a",
+      "license": "MIT",
+      "capabilities": [
+        "git-only totient",
+        "unpublished git totient",
+        "the_algorithms_rust"
+      ]
     }
   ]
 }
