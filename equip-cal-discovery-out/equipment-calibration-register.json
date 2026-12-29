@@ -1,0 +1,120 @@
+{
+  "status": "discovered",
+  "gates": {
+    "total": 3,
+    "passed": 3
+  },
+  "stage_timing": {
+    "events": [
+      {
+        "stage": "model_api",
+        "elapsed_ms": 6974,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 1819,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 7,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 16,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 12,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 2,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 6911,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 1818,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 4,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 11,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 7,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 5911,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 1761,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 5108,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 1908,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 3,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 3,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 661,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 6257,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 13285,
+        "ok": true
+      },
+      {
+        "stage": "discovery",
+        "elapsed_ms": 152672,
+        "ok": true
+      }
+    ]
+  },
+  "authorization_scope": "discovery-only",
+  "independent_release_certified": false,
+  "elapsed_seconds": 152.735,
+  "fixture_sha256": "fbb7ffcb0c3d628c0d600aa0e5167e322ec7d198e352a2061c2af6de6668d8b4"
+}

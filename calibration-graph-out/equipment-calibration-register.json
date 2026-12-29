@@ -1,0 +1,12 @@
+{
+  "status": "failed",
+  "reason": "Error: Custom { kind: Other, error: \"exact approved sources, pinned runtimes and independent component/graph contracts required\" }\n",
+  "output_exists": false,
+  "stage_timing": {
+    "events": []
+  },
+  "authorization_scope": "externally-reviewed-development",
+  "independent_release_certified": false,
+  "elapsed_seconds": 0.047,
+  "fixture_sha256": "fbb7ffcb0c3d628c0d600aa0e5167e322ec7d198e352a2061c2af6de6668d8b4"
+}

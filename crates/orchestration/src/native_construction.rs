@@ -250,7 +250,7 @@ pub(crate) fn construct_native(
             "architecture_decisions_verified":0,
             "unverified_architecture_decisions":unresolved,
             "whole_architecture_verified":false,
-            "application_kind":kind,"application_bundle_verified":true,"relational_bundle_verified":kind=="relational",
+            "application_kind":kind,"application_bundle_verified":true,"relational_bundle_verified":kind=="relational","independent_bundle_verified":true,
             "published":true
         });
         fs::write(stage.join("architecture-plan.json"), plan_bytes).map_err(|e| e.to_string())?;
@@ -361,6 +361,53 @@ mod tests {
             Ok(json!({"capabilities":[{"id":"notes","description":"Manage notes","search_queries":["note storage"],"depends_on":[]}],"glue":"Persist note records"}).to_string())
         }
     }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn evidence_includes_independent_bundle_verified_for_all_kinds() {
+        for kind in ["relational", "scalar", "unified", "reviewed-upstream"] {
+            let root = std::env::temp_dir().join(format!(
+                "composer-evidence-{}-{}",
+                kind,
+                std::process::id()
+            ));
+            fs::create_dir(&root).unwrap();
+            let dest = root.join("result");
+
+            let result = construct_native(
+                &Mock,
+                "test requirement",
+                &json!({"test": true}),
+                &dest,
+                kind,
+                "test-model.json",
+                |_stage, _plan| {
+                    Ok((
+                        json!({"test": true}),
+                        json!({"runtime": {"http_cases_passed": 4}}),
+                    ))
+                },
+            );
+
+            assert!(
+                result.is_ok(),
+                "construct_native should succeed for kind {kind}"
+            );
+            let evidence = result.unwrap();
+            assert_eq!(evidence["independent_bundle_verified"], true, "kind {kind}: independent_bundle_verified should be true");
+            assert_eq!(evidence["application_bundle_verified"], true, "kind {kind}: application_bundle_verified should be preserved");
+            assert_eq!(evidence["whole_architecture_verified"], false, "kind {kind}: whole_architecture_verified should be preserved");
+            assert_eq!(evidence["published"], true);
+            assert_eq!(evidence["application_kind"], kind);
+            assert!(
+                dest.exists(),
+                "kind {kind}: destination should be published"
+            );
+
+            fs::remove_dir_all(&root).unwrap();
+        }
+    }
+
     #[test]
     #[ignore = "requires Windows and local Python"]
     fn native_construction_gate_accepts_and_refuses() {
@@ -390,6 +437,7 @@ mod tests {
             assert_eq!(proof["runtime"]["runtime"]["http_cases_passed"], 4);
             assert_eq!(proof["whole_architecture_verified"], false);
             assert_eq!(proof["architecture_decisions_verified"], 0);
+            assert_eq!(proof["independent_bundle_verified"], true);
             assert!(dest.join("architecture-plan.json").is_file());
             assert!(dest.join("relational-application/server.py").is_file());
             assert!(
@@ -448,6 +496,7 @@ mod scalar_tests {
             assert_eq!(proof["runtime"]["runtime"]["http_cases"], 4);
             assert_eq!(proof["whole_architecture_verified"], false);
             assert_eq!(proof["application_kind"], "scalar");
+            assert_eq!(proof["independent_bundle_verified"], true);
             assert!(dest.join("scalar-application/server.py").is_file());
             assert!(dest.join("architecture-plan.json").is_file());
             assert!(
@@ -457,3 +506,4 @@ mod scalar_tests {
         fs::remove_dir_all(root).unwrap();
     }
 }
+

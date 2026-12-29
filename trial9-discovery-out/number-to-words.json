@@ -1,0 +1,58 @@
+{
+  "status": "discovered",
+  "gates": {
+    "total": 1,
+    "passed": 1
+  },
+  "stage_timing": {
+    "scope": "completed native spans",
+    "events": [
+      {
+        "stage": "model_api",
+        "elapsed_ms": 55,
+        "ok": false
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 22,
+        "ok": false
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 11,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 7,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 32,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 3,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 14,
+        "ok": true
+      },
+      {
+        "stage": "discovery",
+        "elapsed_ms": 42398,
+        "ok": true
+      }
+    ]
+  },
+  "authorization_scope": "discovery-only",
+  "independent_release_certified": false,
+  "elapsed_seconds": 42.469,
+  "fixture_sha256": "305885f81b9e012bbc5196a1d34b7407f976861cd9a7939083f557b32063a33d",
+  "gates_passed": 1,
+  "gates_total": 1
+}

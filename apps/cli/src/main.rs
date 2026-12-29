@@ -782,15 +782,21 @@ enum Command {
     },
     /// Discover reviewed polyglot graph component candidates without executing them.
     Discover {
-        /// Ollama model name.
+        /// Model name.
         model: String,
+        /// Explicit model provider (openai, anthropic, gemini, ollama, nvidia).
+        #[arg(long, default_value = "ollama", value_parser = ["openai", "anthropic", "gemini", "ollama", "nvidia"])]
+        provider: String,
         /// Discovered graph request JSON (max 2 MiB).
         request: PathBuf,
     },
     /// Construct and publish a reviewed polyglot graph from a discovery request.
     Construct {
-        /// Ollama model name.
+        /// Model name.
         model: String,
+        /// Explicit model provider (openai, anthropic, gemini, ollama, nvidia).
+        #[arg(long, default_value = "ollama", value_parser = ["openai", "anthropic", "gemini", "ollama", "nvidia"])]
+        provider: String,
         /// Discovered graph request JSON (max 2 MiB).
         request: PathBuf,
     },
@@ -2171,24 +2177,42 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
             println!("Starting Software Composer API on {bind}");
             composer_api::serve(bind).await?;
         }
-        Command::Discover { model, request } => {
+        Command::Discover {
+            model,
+            provider,
+            request,
+        } => {
             let bytes = read_bounded_regular(&request, 2 * 1024 * 1024)?;
             let request: DiscoveredGraphRequest = serde_json::from_slice(&bytes)?;
-            let composition_model = HttpCompositionModel {
-                provider: ModelProvider::Ollama,
-                model,
+            let provider = match provider.as_str() {
+                "openai" => ModelProvider::OpenAi,
+                "anthropic" => ModelProvider::Anthropic,
+                "gemini" => ModelProvider::Gemini,
+                "ollama" => ModelProvider::Ollama,
+                "nvidia" => ModelProvider::Nvidia,
+                _ => return Err("invalid provider".into()),
             };
+            let composition_model = HttpCompositionModel { provider, model };
             let report = discover_graph_component_candidates(&composition_model, &request)
                 .map_err(|e| e.to_string())?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
-        Command::Construct { model, request } => {
+        Command::Construct {
+            model,
+            provider,
+            request,
+        } => {
             let bytes = read_bounded_regular(&request, 2 * 1024 * 1024)?;
             let request: DiscoveredGraphRequest = serde_json::from_slice(&bytes)?;
-            let composition_model = HttpCompositionModel {
-                provider: ModelProvider::Ollama,
-                model,
+            let provider = match provider.as_str() {
+                "openai" => ModelProvider::OpenAi,
+                "anthropic" => ModelProvider::Anthropic,
+                "gemini" => ModelProvider::Gemini,
+                "ollama" => ModelProvider::Ollama,
+                "nvidia" => ModelProvider::Nvidia,
+                _ => return Err("invalid provider".into()),
             };
+            let composition_model = HttpCompositionModel { provider, model };
             let report = construct_discovered_polyglot_graph(&composition_model, &request)
                 .map_err(|e| e.to_string())?;
             println!("{}", serde_json::to_string_pretty(&report)?);

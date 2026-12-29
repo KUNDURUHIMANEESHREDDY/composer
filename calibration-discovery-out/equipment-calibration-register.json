@@ -1,0 +1,95 @@
+{
+  "status": "discovered",
+  "gates": {
+    "total": 3,
+    "passed": 3
+  },
+  "stage_timing": {
+    "events": [
+      {
+        "stage": "model_api",
+        "elapsed_ms": 6694,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 1267,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 5,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 14,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 8,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 6622,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 1302,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 5296,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 1248,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 5884,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 1381,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 2,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 924,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 6771,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 1460,
+        "ok": true
+      },
+      {
+        "stage": "discovery",
+        "elapsed_ms": 139287,
+        "ok": true
+      }
+    ]
+  },
+  "authorization_scope": "discovery-only",
+  "independent_release_certified": false,
+  "elapsed_seconds": 140.532,
+  "fixture_sha256": "fbb7ffcb0c3d628c0d600aa0e5167e322ec7d198e352a2061c2af6de6668d8b4"
+}

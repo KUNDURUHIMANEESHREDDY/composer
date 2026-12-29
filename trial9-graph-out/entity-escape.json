@@ -1,0 +1,308 @@
+{
+  "status": "passed",
+  "gates": {
+    "total": 15,
+    "passed": 32
+  },
+  "stage_timing": {
+    "scope": "completed native spans",
+    "events": [
+      {
+        "stage": "model_api",
+        "elapsed_ms": 9398,
+        "ok": true
+      },
+      {
+        "stage": "architecture_inference",
+        "elapsed_ms": 9423,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 4590,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 4396,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 4855,
+        "ok": true
+      },
+      {
+        "stage": "graph_binding",
+        "elapsed_ms": 13847,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 4592,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 1808,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 643,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 704,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 802,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 5593,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 2147,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 821,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 646,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 645,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 621,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 650,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 618,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 623,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 600,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 664,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 646,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 697,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 669,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 901,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 718,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 678,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 642,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 746,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 679,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 665,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 811,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 637,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 703,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 620,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 637,
+        "ok": true
+      },
+      {
+        "stage": "discovery",
+        "elapsed_ms": 229013,
+        "ok": true
+      },
+      {
+        "stage": "candidate_selection",
+        "elapsed_ms": 0,
+        "ok": true
+      },
+      {
+        "stage": "source_acquisition",
+        "elapsed_ms": 3125,
+        "ok": true
+      },
+      {
+        "stage": "source_analysis",
+        "elapsed_ms": 300,
+        "ok": true
+      },
+      {
+        "stage": "dependency_provisioning",
+        "elapsed_ms": 540,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 4696,
+        "ok": true
+      },
+      {
+        "stage": "callable_preflight",
+        "elapsed_ms": 1686,
+        "ok": false
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 5531,
+        "ok": true
+      },
+      {
+        "stage": "callable_preflight",
+        "elapsed_ms": 6680,
+        "ok": true
+      },
+      {
+        "stage": "materialization",
+        "elapsed_ms": 23142,
+        "ok": true
+      },
+      {
+        "stage": "component_preflight",
+        "elapsed_ms": 6718,
+        "ok": true
+      },
+      {
+        "stage": "candidate_selection",
+        "elapsed_ms": 0,
+        "ok": true
+      },
+      {
+        "stage": "source_acquisition",
+        "elapsed_ms": 3293,
+        "ok": true
+      },
+      {
+        "stage": "source_analysis",
+        "elapsed_ms": 21,
+        "ok": true
+      },
+      {
+        "stage": "dependency_provisioning",
+        "elapsed_ms": 13251,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 6796,
+        "ok": true
+      },
+      {
+        "stage": "callable_preflight",
+        "elapsed_ms": 4158,
+        "ok": true
+      },
+      {
+        "stage": "materialization",
+        "elapsed_ms": 27810,
+        "ok": true
+      },
+      {
+        "stage": "component_preflight",
+        "elapsed_ms": 4123,
+        "ok": true
+      },
+      {
+        "stage": "graph_verification",
+        "elapsed_ms": 17576,
+        "ok": true
+      },
+      {
+        "stage": "atomic_publication",
+        "elapsed_ms": 4,
+        "ok": true
+      }
+    ]
+  },
+  "authorization_scope": "externally-reviewed-development",
+  "independent_release_certified": false,
+  "elapsed_seconds": 331.938,
+  "fixture_sha256": "16246dde4223b4bb5999a4616cdb6d1942426c43f6ac4fcf6195245602d322f5",
+  "gates_passed": 32,
+  "gates_total": 30
+}

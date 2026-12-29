@@ -64,5 +64,14 @@
       "python_cache": "C:/composer-caches/empty-python-cache",
       "npm_cache": "C:/composer-caches/entity-escape-npm-cache"
     }
+  },
+  "equipment-calibration-register": {
+    "python_image_id": "sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7",
+    "node_image_id": "sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694",
+    "approved_sources": [],
+    "manifest_provisioning": {
+      "python_cache": "C:/composer-caches/empty-python-cache",
+      "npm_cache": "C:/composer-caches/equipment-calibration-register-npm-cache"
+    }
   }
 }

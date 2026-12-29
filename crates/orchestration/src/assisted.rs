@@ -37,6 +37,7 @@ pub enum ModelProvider {
     Anthropic,
     Gemini,
     Ollama,
+    Nvidia,
 }
 
 /// Explicit provider and model; no automatic cloud fallback or mock success.
@@ -328,7 +329,8 @@ impl HttpCompositionModel {
             || !self.model.bytes().all(|b| {
                 b.is_ascii_alphanumeric()
                     || b"-_.:".contains(&b)
-                    || (matches!(self.provider, ModelProvider::Ollama) && b == b'/')
+                    || (matches!(self.provider, ModelProvider::Ollama | ModelProvider::Nvidia)
+                        && b == b'/')
             })
             || self.model.split('/').any(|part| part.is_empty())
         {
@@ -362,6 +364,12 @@ impl HttpCompositionModel {
                 None,
                 "",
                 json!({"model":self.model,"stream":false,"think":false,"options":{"num_predict":2048},"format":structured_schema(system),"messages":[{"role":"system","content":system},{"role":"user","content":user}]}),
+            ),
+            ModelProvider::Nvidia => (
+                "https://integrate.api.nvidia.com/v1/chat/completions".into(),
+                Some("NVIDIA_API_KEY"),
+                "Authorization: Bearer ",
+                json!({"model":self.model,"stream":false,"messages":[{"role":"system","content":system},{"role":"user","content":user}]}),
             ),
         };
         // Regeneration has bounded failure-local context. Avoid Ollama's
@@ -624,6 +632,10 @@ fn extract_provider_text(provider: ModelProvider, value: &Value) -> Result<Strin
             .map(str::to_owned),
         ModelProvider::Ollama => value
             .pointer("/message/content")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        ModelProvider::Nvidia => value
+            .pointer("/choices/0/message/content")
             .and_then(Value::as_str)
             .map(str::to_owned),
         ModelProvider::Anthropic => value["content"].as_array().map(|a| {

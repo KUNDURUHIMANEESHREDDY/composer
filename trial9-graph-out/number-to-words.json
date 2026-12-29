@@ -1,0 +1,274 @@
+{
+  "status": "failed",
+  "reason": "Error: Custom { kind: Other, error: \"slot 1: approved candidate recovery exhausted; rejected=0; gap_diagnostic={\\\"bounded_search_complete\\\":false,\\\"component_preflight_verified\\\":false,\\\"decision\\\":\\\"resolve_discovery_uncertainty\\\",\\\"dependency_blocked\\\":false,\\\"eligible_remaining\\\":0,\\\"execution_uncertain\\\":false,\\\"generation_authorized\\\":false,\\\"global_absence_proven\\\":false,\\\"search_uncertain\\\":true,\\\"source_review_blocked\\\":true}; discovery_diagnostics={\\\"adaptive_remaining_global_ms\\\":null,\\\"adaptive_slot_grant_ms\\\":null,\\\"additional_recovery_attempts\\\":0,\\\"additional_recovery_budget_ms\\\":0,\\\"additional_recovery_candidates\\\":0,\\\"additional_recovery_exhausted\\\":false,\\\"approved_candidates\\\":0,\\\"attempted_queries\\\":[{\\\"description_search\\\":true,\\\"query\\\":\\\"numbers words english\\\"},{\\\"description_search\\\":false,\\\"query\\\":\\\"convert nonnegative\\\"},{\\\"description_search\\\":false,\\\"query\\\":\\\"cardinal words\\\"},{\\\"description_search\\\":false,\\\"query\\\":\\\"convert cardinal\\\"},{\\\"description_search\\\":false,\\\"query\\\":\\\"words\\\"},{\\\"description_search\\\":false,\\\"query\\\":\\\"cardinal\\\"},{\\\"description_search\\\":false,\\\"query\\\":\\\"english\\\"},{\\\"description_search\\\":false,\\\"query\\\":\\\"integer\\\"}],\\\"capability_gap\\\":{\\\"bounded_search_complete\\\":false,\\\"component_preflight_verified\\\":false,\\\"decision\\\":\\\"resolve_discovery_uncertainty\\\",\\\"dependency_blocked\\\":false,\\\"eligible_remaining\\\":0,\\\"execution_uncertain\\\":false,\\\"generation_authorized\\\":false,\\\"global_absence_proven\\\":false,\\\"search_uncertain\\\":true,\\\"source_review_blocked\\\":true},\\\"contract_search_context\\\":\\\"Consumes the integer string produced by the producer and converts it to English cardinal words.\\\",\\\"deferred_routes\\\":[],\\\"distinct_repositories\\\":7,\\\"eligible_candidates\\\":16,\\\"github_rejections\\\":{\\\"license_file_missing\\\":1,\\\"license_not_allowed_or_missing\\\":23,\\\"missing_package_initializer\\\":9,\\\"no_candidate_path\\\":4,\\\"no_eligible_tree_path\\\":4,\\\"non_python_path\\\":334,\\\"nonregular_blob\\\":110,\\\"nonruntime_path\\\":39,\\\"probe_budget\\\":162,\\\"protocol_not_eligible_or_unavailable\\\":13,\\\"registry_package_not_found\\\":2,\\\"release_entrypoint_unresolved\\\":3,\\\"repository_policy\\\":3,\\\"source_size\\\":41,\\\"tree_entry_limit\\\":2,\\\"unsafe_entry_path\\\":57},\\\"graph_protocol_rejections\\\":0,\\\"inferred_purpose\\\":\\\"Consumes the integer string produced by the producer and converts it to English cardinal words.\\\",\\\"metadata_budget_exhausted\\\":false,\\\"metadata_budget_ms\\\":0,\\\"metadata_elapsed_ms\\\":94915,\\\"npm_rejections\\\":{},\\\"npm_release_tag_review_hints\\\":[],\\\"primary_candidates\\\":16,\\\"primary_metadata_exhausted\\\":false,\\\"protocol_inspection_cache_hits\\\":67,\\\"pypi_rejections\\\":{\\\"non_python_path\\\":9,\\\"nonregular_blob\\\":4,\\\"nonruntime_path\\\":3,\\\"registry_package_not_found\\\":8,\\\"release_pin_unavailable\\\":1,\\\"repository_link_missing\\\":3,\\\"repository_size\\\":1,\\\"source_size\\\":1,\\\"unsafe_entry_path\\\":1},\\\"queries_attempted\\\":8,\\\"ranking_evidence\\\":[{\\\"behavior_verified\\\":false,\\\"callable_observations\\\":null,\\\"commit\\\":\\\"abf883545bbbf43e15f9fd6fc4fbf6cd9074d78c\\\",\\\"contract_static_findings\\\":null,\\\"declared_type_shortlist\\\":false,\\\"entrypoint\\\":\\\"port.py\\\",\\\"metadata_match_score\\\":150,\\\"multi_argument_observations\\\":null,\\\"repository\\\":\\\"https://github.com/Angroys/word2number-blood.git\\\",\\\"semantic_compatibility\\\":null},{\\\"behavior_verified\\\":false,\\\"callable_observations\\\":null,\\\"commit\\\":\\\"abf883545bbbf43e15f9fd6fc4fbf6cd9074d78c\\\",\\\"contract_static_findings\\\":null,\\\"declared_type_shortlist\\\":false,\\\"entrypoint\\\":\\\"suite.py\\\",\\\"metadata_match_score\\\":150,\\\"multi_argument_observations\\\":null,\\\"repository\\\":\\\"https://github.com/Angroys/word2number-blood.git\\\",\\\"semantic_compatibility\\\":null},{\\\"behavior_verified\\\":false,\\\"callable_observations\\\":null,\\\"commit\\\":\\\"abf883545bbbf43e15f9fd6fc4fbf6cd9074d78c\\\",\\\"contract_static_findings\\\":null,\\\"declared_type_shortlist\\\":false,\\\"entrypoint\\\":\\\"mor_ffi.py\\\",\\\"metadata_match_score\\\":150,\\\"multi_argument_observations\\\":null,\\\"repository\\\":\\\"https://github.com/Angroys/word2num",
+  "gates": {
+    "total": 0,
+    "passed": 0
+  },
+  "stage_timing": {
+    "scope": "completed native spans",
+    "events": [
+      {
+        "stage": "model_api",
+        "elapsed_ms": 11356,
+        "ok": true
+      },
+      {
+        "stage": "architecture_inference",
+        "elapsed_ms": 11380,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 5068,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 5113,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 4965,
+        "ok": true
+      },
+      {
+        "stage": "graph_binding",
+        "elapsed_ms": 15160,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 4713,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 1939,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 643,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 869,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 721,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 623,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 742,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 825,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 684,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 641,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 790,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 671,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 638,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 618,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 901,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 727,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 678,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 809,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 7035,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 2140,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 730,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 622,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 653,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 786,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 628,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 600,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 712,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 722,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 939,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 665,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 685,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 787,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 681,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 683,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 638,
+        "ok": true
+      },
+      {
+        "stage": "pinned_source_inspection",
+        "elapsed_ms": 670,
+        "ok": true
+      },
+      {
+        "stage": "discovery",
+        "elapsed_ms": 207983,
+        "ok": true
+      },
+      {
+        "stage": "candidate_selection",
+        "elapsed_ms": 0,
+        "ok": true
+      },
+      {
+        "stage": "source_acquisition",
+        "elapsed_ms": 4129,
+        "ok": true
+      },
+      {
+        "stage": "source_analysis",
+        "elapsed_ms": 74,
+        "ok": true
+      },
+      {
+        "stage": "dependency_provisioning",
+        "elapsed_ms": 14255,
+        "ok": true
+      },
+      {
+        "stage": "model_api",
+        "elapsed_ms": 7119,
+        "ok": true
+      },
+      {
+        "stage": "callable_preflight",
+        "elapsed_ms": 4189,
+        "ok": true
+      },
+      {
+        "stage": "materialization",
+        "elapsed_ms": 30093,
+        "ok": true
+      },
+      {
+        "stage": "component_preflight",
+        "elapsed_ms": 3953,
+        "ok": true
+      }
+    ]
+  },
+  "authorization_scope": "externally-reviewed-development",
+  "independent_release_certified": false,
+  "elapsed_seconds": 275.094,
+  "fixture_sha256": "305885f81b9e012bbc5196a1d34b7407f976861cd9a7939083f557b32063a33d",
+  "gates_passed": 0,
+  "gates_total": 0
+}

@@ -123,6 +123,8 @@ def split_stage_timing(stderr):
 def main():
     ap=argparse.ArgumentParser();ap.add_argument("exe",type=Path);ap.add_argument("output",type=Path)
     ap.add_argument("--reviews",type=Path);ap.add_argument("--case",action="append")
+    ap.add_argument("--provider",default="nvidia")
+    ap.add_argument("--model",default="nemotron-3.5-super-vl-120b-a12b")
     ap.add_argument("--retain-bundles",action="store_true",help="Retain publications only after all construction assertions pass")
     ap.add_argument("--owner-authorization",type=Path,help="Explicit owner attestation for isolated development only; not release certification")
     args=ap.parse_args()
@@ -183,7 +185,7 @@ def main():
                             frozen[key]=str(snapshot)
                         req["manifest_provisioning"]=frozen
                 path=root/"request.json";path.write_text(json.dumps(req),encoding="utf-8")
-                proc=subprocess.run([str(args.exe.resolve()),"discover" if mode=="discover" else "construct","qwen2.5:3b-instruct",str(path)],capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=600,env={**os.environ,"COMPOSER_STAGE_TIMING":"1"})
+                proc=subprocess.run([str(args.exe.resolve()),"discover" if mode=="discover" else "construct","--provider",args.provider,args.model,str(path)],capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=600,env={**os.environ,"COMPOSER_STAGE_TIMING":"1"})
                 timing_events, non_timing_stderr=split_stage_timing(proc.stderr)
                 if proc.returncode:
                     # Keep bounded failure evidence separately from the short report reason.
