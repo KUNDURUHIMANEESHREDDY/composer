@@ -1,0 +1,45 @@
+{
+  "capability_id": "bounded-execution",
+  "capability": "tenacity",
+  "original_repo_url": "https://github.com/jd/tenacity",
+  "commit_sha": "72a0d432ffbd14ef7f5d8d41798a3c296db53cfd",
+  "head_verified": true,
+  "head_matches_authorized": true,
+  "license": "Apache-2.0",
+  "license_file": "LICENSE",
+  "source_archive_format": "tar (git archive HEAD, .git excluded)",
+  "sha256": "224F5C3B17F466306B34A1FCCF6E010CF884B1ED8B90CA6CD857CFBC60987F88",
+  "cache_location": "kaldrax-composed/third_party/bounded-execution (working tree on disk)",
+  "build_evidence": "not-executed on host (no pip install run)",
+  "test_results": "not-executed",
+  "dependency_closure": {
+    "direct_runtime": [],
+    "direct_optional": [],
+    "test": [
+      "pytest",
+      "tornado>=6.0"
+    ],
+    "doc": [
+      "reno",
+      "sphinx"
+    ],
+    "dev": [
+      "poethepoet",
+      "pytest",
+      "tornado>=6.0",
+      "ruff==0.16.9",
+      "mypy==2.3.1",
+      "sphinx",
+      "reno",
+      "trio"
+    ],
+    "dependency_closure_count": 3
+  },
+  "file_identities": [
+    "pyproject.toml",
+    "LICENSE",
+    "README.rst",
+    "tenacity/__init__.py"
+  ],
+  "notes": "tenacity has zero runtime dependencies. Test docs dev deps recorded. No pip install executed on host."
+}

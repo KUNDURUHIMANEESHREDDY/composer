@@ -1,0 +1,12 @@
+{
+  "capability_id": "persistent-memory",
+  "capability": "rusqlite",
+  "authorized_commit_sha": "4bb1677afb1cbce971dc95cf396ace6c04bfd3b2",
+  "observed_head_sha": "4bb1677afb1cbce971dc95cf396ace6c04bfd3b2",
+  "head_matches_authorized": true,
+  "source_archive_format": "tar (git archive HEAD, .git excluded)",
+  "sha256": "6E936452286AB1CDF002C2C9A199424B8098AA232B4C6871AEC124B7E45E0A7F",
+  "fail_closed": true,
+  "verdict": "verified",
+  "notes": "HEAD matches authorized pinned commit. SHA-256 recorded. Fail-closed: any HEAD mismatch blocks use of this capability."
+}

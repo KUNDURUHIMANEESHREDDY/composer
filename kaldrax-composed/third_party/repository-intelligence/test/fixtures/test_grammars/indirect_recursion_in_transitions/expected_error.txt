@@ -1,0 +1,1 @@
+Grammar contains a cycle of single-symbol alternatives: type_expression -> _expression -> type_expression

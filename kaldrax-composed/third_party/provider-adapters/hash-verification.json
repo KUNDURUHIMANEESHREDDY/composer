@@ -1,0 +1,12 @@
+{
+  "capability_id": "provider-adapters",
+  "capability": "litellm",
+  "authorized_commit_sha": "92e8285a7e92fdfb300419b406d6c397b00ceebd",
+  "observed_head_sha": "92e8285a7e92fdfb300419b406d6c397b00ceebd",
+  "head_matches_authorized": true,
+  "source_archive_format": "tar (git archive HEAD, .git excluded)",
+  "sha256": "C9385B98B84975C655714A251BA4DC8ED9B82266494E4EC1B4AC81A325DD210E",
+  "fail_closed": true,
+  "verdict": "verified",
+  "notes": "HEAD matches authorized pinned commit. SHA-256 recorded. Fail-closed: any HEAD mismatch blocks use of this capability."
+}

@@ -1,0 +1,37 @@
+{
+  "capability_id": "agent-coordination",
+  "capability": "agentloop",
+  "original_repo_url": "https://github.com/luckeyfaraday/athena-loops",
+  "commit_sha": "1a32fb161c49607a9c6bbd2c5b67a25d08f5b4eb",
+  "head_verified": true,
+  "head_matches_authorized": true,
+  "license": "MIT",
+  "license_file": "LICENSE",
+  "source_archive_format": "tar (git archive HEAD, .git excluded)",
+  "sha256": "4509367678E3D7533B0DE686E1875636C22446B370310767CC7510F06E58CB9F",
+  "cache_location": "kaldrax-composed/third_party/agent-coordination (working tree on disk)",
+  "build_evidence": "not-executed on host (no pip install run)",
+  "test_results": "not-executed",
+  "dependency_closure": {
+    "direct_runtime": [],
+    "direct_optional": [
+      "anthropic>=0.40",
+      "openai>=1.66",
+      "mcp>=1.0"
+    ],
+    "dev": [
+      "pytest>=8"
+    ],
+    "dependency_closure_count": 3
+  },
+  "file_identities": [
+    "pyproject.toml",
+    "LICENSE",
+    "README.md",
+    "agentloop/__init__.py",
+    "agentloop/agent.py",
+    "agentloop/orchestrator.py",
+    "agentloop/cli.py"
+  ],
+  "notes": "Core harness has zero runtime deps. Optional provider adapters (anthropic, openai, mcp) recorded separately. No pip install executed on host."
+}

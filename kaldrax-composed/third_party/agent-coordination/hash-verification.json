@@ -1,0 +1,12 @@
+{
+  "capability_id": "agent-coordination",
+  "capability": "agentloop",
+  "authorized_commit_sha": "1a32fb161c49607a9c6bbd2c5b67a25d08f5b4eb",
+  "observed_head_sha": "1a32fb161c49607a9c6bbd2c5b67a25d08f5b4eb",
+  "head_matches_authorized": true,
+  "source_archive_format": "tar (git archive HEAD, .git excluded)",
+  "sha256": "4509367678E3D7533B0DE686E1875636C22446B370310767CC7510F06E58CB9F",
+  "fail_closed": true,
+  "verdict": "verified",
+  "notes": "HEAD matches authorized pinned commit. SHA-256 recorded. Fail-closed: any HEAD mismatch blocks use of this capability."
+}

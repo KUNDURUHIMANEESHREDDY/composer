@@ -1,0 +1,30 @@
+=============
+Declarations
+=============
+
+aa || bb cc;
+ee.ff gg;
+
+---
+
+(program
+  (declaration_statement
+    (type (binary_type (type (identifier)) (type (identifier))))
+    (expression (identifier)))
+  (declaration_statement
+    (type (nested_type (identifier) (identifier)))
+    (expression (identifier))))
+
+=============
+Expressions
+=============
+
+aa || bb.cc;
+
+---
+
+(program
+  (expression_statement
+    (expression (binary_expression
+      (expression (identifier))
+      (expression (member_expression (expression (identifier)) (identifier)))))))

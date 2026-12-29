@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+.venv/
+venv/
+
+# workspace tooling state
+.context-workspace/
+
+# detached-run event logs / results
+.agentloop/

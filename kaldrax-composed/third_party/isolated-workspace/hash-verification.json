@@ -1,0 +1,12 @@
+{
+  "capability_id": "isolated-workspace",
+  "capability": "docker-py",
+  "authorized_commit_sha": "5eb575b01de0dee1e72294b4f70e02056eef331c",
+  "observed_head_sha": "5eb575b01de0dee1e72294b4f70e02056eef331c",
+  "head_matches_authorized": true,
+  "source_archive_format": "tar (git archive HEAD, .git excluded)",
+  "sha256": "E70F228A5CAC750639906116B437A1ECD31DF151BA30DC0FD7152CED14859691",
+  "fail_closed": true,
+  "verdict": "verified",
+  "notes": "HEAD matches authorized pinned commit. SHA-256 recorded. Fail-closed: any HEAD mismatch blocks use of this capability."
+}

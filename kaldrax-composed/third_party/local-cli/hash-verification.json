@@ -1,0 +1,12 @@
+{
+  "capability_id": "local-cli",
+  "capability": "typer",
+  "authorized_commit_sha": "22c3b597b15ea3d154108adaff709ac3de299fcb",
+  "observed_head_sha": "22c3b597b15ea3d154108adaff709ac3de299fcb",
+  "head_matches_authorized": true,
+  "source_archive_format": "tar (git archive HEAD, .git excluded)",
+  "sha256": "BAC33B3DAC57C84D251CB9FBAFDAA62C316F8DD564D8A7F6B2EE9684496CCCA1",
+  "fail_closed": true,
+  "verdict": "verified",
+  "notes": "HEAD matches authorized pinned commit. SHA-256 recorded. Fail-closed: any HEAD mismatch blocks use of this capability."
+}

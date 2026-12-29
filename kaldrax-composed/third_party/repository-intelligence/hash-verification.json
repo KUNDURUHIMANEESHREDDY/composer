@@ -1,0 +1,12 @@
+{
+  "capability_id": "repository-intelligence",
+  "capability": "tree-sitter",
+  "authorized_commit_sha": "dd909459af39a0dabdbbf3762626f5bbd10bd7bb",
+  "observed_head_sha": "dd909459af39a0dabdbbf3762626f5bbd10bd7bb",
+  "head_matches_authorized": true,
+  "source_archive_format": "tar (git archive HEAD, .git excluded)",
+  "sha256": "7C4C6812E55DCD2E65EFDF1BFFD7ECD915CE3B040371F7320ACCEF4141C498B2",
+  "fail_closed": true,
+  "verdict": "verified",
+  "notes": "HEAD matches authorized pinned commit. SHA-256 recorded. Fail-closed: any HEAD mismatch blocks use of this capability."
+}
