@@ -861,21 +861,26 @@ fn copy_regular(
 }
 
 /// Only direct registry versions and a bounded list of named Cargo features.
-/// Do not transplant git/path/renamed packages, default-features policy,
-/// optional dependencies, target-specific settings, or dependency feature links.
+/// Renamed registry dependencies (`{package = "real_name", version = "1"}`) are
+/// transplantable: the table key is the local alias used in code, and `package`
+/// is the name Cargo resolves from the lockfile/registry. Path/git deps,
+/// default-features policy, optional dependencies, target-specific settings,
+/// and dependency feature links remain rejected.
+/// Returns `(effective_name, version, features)`; `effective_name` is the
+/// `package` value when present, otherwise the alias (`name`).
 fn parse_versioned_dependency(
     name: &str,
     dependency: &toml::Value,
-) -> Result<(String, Vec<String>), VerifiedRustError> {
-    let (version, mut features) = match dependency {
-        toml::Value::String(v) => (v.clone(), Vec::new()),
+) -> Result<(String, String, Vec<String>), VerifiedRustError> {
+    let (effective, version, mut features) = match dependency {
+        toml::Value::String(v) => (name.to_owned(), v.clone(), Vec::new()),
         toml::Value::Table(table) => {
             if table
                 .keys()
-                .any(|key| key != "version" && key != "features")
+                .any(|key| key != "version" && key != "features" && key != "package")
             {
                 return Err(VerifiedRustError::Dependency(format!(
-                    "{name} has unsupported dependency keys; only version and features are supported"
+                    "{name} has unsupported dependency keys; only version, features and package are supported"
                 )));
             }
             let v = table
@@ -887,13 +892,27 @@ fn parse_versioned_dependency(
                     ))
                 })?
                 .to_owned();
+            let effective = match table.get("package") {
+                Some(pkg) => {
+                    let pkg = pkg.as_str().ok_or_else(|| {
+                        VerifiedRustError::Dependency(format!("{name} package must be a string"))
+                    })?;
+                    if !valid_package_name(pkg) {
+                        return Err(VerifiedRustError::Dependency(format!(
+                            "{name} has an unsupported package name: {pkg}"
+                        )));
+                    }
+                    pkg.to_owned()
+                }
+                None => name.to_owned(),
+            };
             let list = match table.get("features") {
                 Some(value) => value.as_array().ok_or_else(|| {
                     VerifiedRustError::Dependency(format!(
                         "{name} features must be a list of literal feature names"
                     ))
                 })?,
-                None => return Ok((validated_requirement(name, &v)?, Vec::new())),
+                None => return Ok((effective, validated_requirement(name, &v)?, Vec::new())),
             };
             if list.len() > 16 {
                 return Err(VerifiedRustError::Dependency(format!(
@@ -919,7 +938,7 @@ fn parse_versioned_dependency(
                 }
                 names.push(f.to_owned());
             }
-            (v, names)
+            (effective, v, names)
         }
         _ => {
             return Err(VerifiedRustError::Dependency(format!(
@@ -929,7 +948,7 @@ fn parse_versioned_dependency(
     };
     features.sort();
     features.dedup();
-    Ok((validated_requirement(name, &version)?, features))
+    Ok((effective, validated_requirement(name, &version)?, features))
 }
 
 fn validated_requirement(name: &str, version: &str) -> Result<String, VerifiedRustError> {
@@ -949,16 +968,36 @@ fn validated_requirement(name: &str, version: &str) -> Result<String, VerifiedRu
     Ok(version.to_owned())
 }
 
-fn dependency_with_features(version: &str, features: &[String]) -> toml::Value {
-    if features.is_empty() {
+/// A Cargo package name: non-empty, bounded, and composed of ASCII
+/// alphanumeric characters, `-`, or `_`.
+fn valid_package_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn dependency_with_features(
+    version: &str,
+    features: &[String],
+    package: Option<&str>,
+) -> toml::Value {
+    let has_package = package.is_some();
+    if features.is_empty() && !has_package {
         return toml::Value::String(version.into());
     }
     let mut table = toml::map::Map::new();
+    if let Some(pkg) = package {
+        table.insert("package".into(), toml::Value::String(pkg.into()));
+    }
     table.insert("version".into(), toml::Value::String(version.into()));
-    table.insert(
-        "features".into(),
-        toml::Value::Array(features.iter().cloned().map(toml::Value::String).collect()),
-    );
+    if !features.is_empty() {
+        table.insert(
+            "features".into(),
+            toml::Value::Array(features.iter().cloned().map(toml::Value::String).collect()),
+        );
+    }
     toml::Value::Table(table)
 }
 
@@ -1019,7 +1058,7 @@ fn selected_source_dependencies(
         {
             continue;
         }
-        let (version, _) = parse_versioned_dependency(name, value)?;
+        let (_, version, _) = parse_versioned_dependency(name, value)?;
         chosen.insert(name.clone(), version);
     }
     Ok(chosen)
@@ -1104,12 +1143,18 @@ fn merge_direct_cargo_dependencies(
         let from_source = source_table.and_then(|v| v.get(name)).ok_or_else(|| {
             VerifiedRustError::Dependency(format!("{name} missing from source [dependencies]"))
         })?;
-        let (_, requested_features) = parse_versioned_dependency(name, from_source)?;
+        let (effective_name, _, requested_features) =
+            parse_versioned_dependency(name, from_source)?;
         match deps.get_mut(name) {
             None => {
+                let package = if effective_name == name.as_str() {
+                    None
+                } else {
+                    Some(effective_name.as_str())
+                };
                 deps.insert(
                     name.clone(),
-                    dependency_with_features(requested, &requested_features),
+                    dependency_with_features(requested, &requested_features, package),
                 );
                 added.push(format!("{name} = {requested}"));
                 if !requested_features.is_empty() {
@@ -1120,7 +1165,8 @@ fn merge_direct_cargo_dependencies(
                 }
             }
             Some(existing) => {
-                let (retained, mut existing_features) = parse_versioned_dependency(name, existing)?;
+                let (existing_effective, retained, mut existing_features) =
+                    parse_versioned_dependency(name, existing)?;
                 // Never rewrite existing target version requirements.
                 if &retained != requested {
                     semver::VersionReq::parse(requested).map_err(|err| {
@@ -1143,7 +1189,13 @@ fn merge_direct_cargo_dependencies(
                     existing_features.extend(newly_enabled.iter().cloned());
                     existing_features.sort();
                     existing_features.dedup();
-                    *existing = dependency_with_features(&retained, &existing_features);
+                    let existing_package = if existing_effective == name.as_str() {
+                        None
+                    } else {
+                        Some(existing_effective.as_str())
+                    };
+                    *existing =
+                        dependency_with_features(&retained, &existing_features, existing_package);
                     feature_changes.push(format!("{name}: enabled [{}]", newly_enabled.join(", ")));
                 }
             }
@@ -1169,12 +1221,18 @@ fn merge_direct_cargo_dependencies(
                     "{name} missing from source [dev-dependencies]"
                 ))
             })?;
-            let (_, requested_features) = parse_versioned_dependency(name, from_source)?;
+            let (effective_name, _, requested_features) =
+                parse_versioned_dependency(name, from_source)?;
             match target_dev.get_mut(name) {
                 None => {
+                    let package = if effective_name == name.as_str() {
+                        None
+                    } else {
+                        Some(effective_name.as_str())
+                    };
                     target_dev.insert(
                         name.clone(),
-                        dependency_with_features(requested, &requested_features),
+                        dependency_with_features(requested, &requested_features, package),
                     );
                     added.push(format!("dev:{name} = {requested}"));
                     if !requested_features.is_empty() {
@@ -1185,7 +1243,7 @@ fn merge_direct_cargo_dependencies(
                     }
                 }
                 Some(existing) => {
-                    let (retained, mut existing_features) =
+                    let (existing_effective, retained, mut existing_features) =
                         parse_versioned_dependency(name, existing)?;
                     semver::VersionReq::parse(&retained).map_err(|err| {
                         VerifiedRustError::Dependency(format!(
@@ -1201,7 +1259,16 @@ fn merge_direct_cargo_dependencies(
                         existing_features.extend(newly_enabled.iter().cloned());
                         existing_features.sort();
                         existing_features.dedup();
-                        *existing = dependency_with_features(&retained, &existing_features);
+                        let existing_package = if existing_effective == name.as_str() {
+                            None
+                        } else {
+                            Some(existing_effective.as_str())
+                        };
+                        *existing = dependency_with_features(
+                            &retained,
+                            &existing_features,
+                            existing_package,
+                        );
                         feature_changes.push(format!(
                             "dev:{name}: enabled [{}]",
                             newly_enabled.join(", ")
@@ -1273,7 +1340,7 @@ fn verify_locked_source_constraints(
             let parsed = semver::VersionReq::parse(requirement).map_err(|err| {
                 VerifiedRustError::Dependency(format!("bad source version {name}: {err}"))
             })?;
-            let (retained, _) = parse_versioned_dependency(
+            let (effective_name, retained, _) = parse_versioned_dependency(
                 name,
                 destination.get(name).ok_or_else(|| {
                     VerifiedRustError::Dependency(format!(
@@ -1286,11 +1353,13 @@ fn verify_locked_source_constraints(
             })?;
             let candidates = packages
                 .iter()
-                .filter(|pkg| pkg.get("name").and_then(toml::Value::as_str) == Some(name.as_str()))
+                .filter(|pkg| {
+                    pkg.get("name").and_then(toml::Value::as_str) == Some(effective_name.as_str())
+                })
                 .collect::<Vec<_>>();
             if candidates.len() != 1 {
                 return Err(VerifiedRustError::Dependency(format!(
-                    "{section} dependency {name} has {} lockfile candidates; refusing ambiguous resolution",
+                    "{section} dependency {effective_name} has {} lockfile candidates; refusing ambiguous resolution",
                     candidates.len()
                 )));
             }
@@ -2824,5 +2893,150 @@ mod tests {
         let skipped = crate::vuln_scan::run_scan(&lock, None).expect("skip should not error");
         assert!(skipped.scan_skipped);
         assert_eq!(skipped.vulnerability_count, 0);
+    }
+
+    #[test]
+    fn renamed_registry_dependency_records_effective_name_and_alias() {
+        let value = table_value(&[("package", "serde"), ("version", "1")]);
+        let (effective, version, features) =
+            parse_versioned_dependency("my_serde", &value).unwrap();
+        assert_eq!(effective, "serde");
+        assert_eq!(version, "1");
+        assert!(features.is_empty());
+    }
+
+    #[test]
+    fn dependency_without_package_uses_alias_as_effective_name() {
+        let value = toml::Value::String("1".into());
+        let (effective, version, _) = parse_versioned_dependency("serde", &value).unwrap();
+        assert_eq!(effective, "serde");
+        assert_eq!(version, "1");
+    }
+
+    #[test]
+    fn path_dependency_is_rejected() {
+        let value = table_value(&[("path", "foo"), ("version", "1")]);
+        assert!(parse_versioned_dependency("dep", &value).is_err());
+    }
+
+    #[test]
+    fn git_dependency_is_rejected() {
+        let value = table_value(&[("git", "https://example.invalid/x"), ("version", "1")]);
+        assert!(parse_versioned_dependency("dep", &value).is_err());
+    }
+
+    #[test]
+    fn default_features_dependency_is_rejected() {
+        let value = table_value(&[("default-features", "false"), ("version", "1")]);
+        assert!(parse_versioned_dependency("dep", &value).is_err());
+    }
+
+    #[test]
+    fn optional_dependency_is_rejected() {
+        let value = table_value(&[("optional", "true"), ("version", "1")]);
+        assert!(parse_versioned_dependency("dep", &value).is_err());
+    }
+
+    #[test]
+    fn invalid_version_is_rejected() {
+        let value = table_value(&[("package", "serde"), ("version", "not-a-version")]);
+        assert!(parse_versioned_dependency("dep", &value).is_err());
+    }
+
+    #[test]
+    fn invalid_package_name_is_rejected() {
+        let value = table_value(&[("package", "bad name!"), ("version", "1")]);
+        assert!(parse_versioned_dependency("dep", &value).is_err());
+    }
+
+    #[test]
+    fn renamed_dependency_is_transplanted_and_second_merge_is_idempotent() {
+        let root = std::env::temp_dir().join(format!("composer-rename-{}", Uuid::new_v4()));
+        let capsule = root.join("capsule");
+        let target = root.join("target");
+        fs::create_dir_all(capsule.join("context/manifests")).unwrap();
+        fs::create_dir_all(capsule.join("source/src")).unwrap();
+        fs::write(
+            capsule.join("source/src/feature.rs"),
+            "use my_serde::Serialize;\npub fn sample<T: Serialize>(_value: T) {}\n",
+        )
+        .unwrap();
+        fs::create_dir_all(&target).unwrap();
+        fs::write(
+            capsule.join("context/manifests/Cargo.toml"),
+            "[package]\nname='a'\nversion='0.1.0'\n[dependencies]\nmy_serde = { package = 'serde', version = '1' }\n",
+        )
+        .unwrap();
+        fs::write(
+            target.join("Cargo.toml"),
+            "[package]\nname='b'\nversion='0.1.0'\n",
+        )
+        .unwrap();
+        let manifest = CapsuleManifest {
+            schema_version: 1,
+            capsule_id: "fixture".into(),
+            capability_id: "cap".into(),
+            description: "fixture".into(),
+            created_at_unix: 0,
+            source_repository_url: None,
+            source_commit_sha: None,
+            source_tree_sha: None,
+            dependency_closure_strategy: "test".into(),
+            files: vec![
+                composer_intelligence::CapsuleFile {
+                    source_path: Some(PathBuf::from("Cargo.toml")),
+                    capsule_path: "context/manifests/Cargo.toml".into(),
+                    file_kind: "dependency_manifest".into(),
+                    size_bytes: 0,
+                    sha256: String::new(),
+                },
+                composer_intelligence::CapsuleFile {
+                    source_path: Some(PathBuf::from("src/feature.rs")),
+                    capsule_path: "source/src/feature.rs".into(),
+                    file_kind: "source".into(),
+                    size_bytes: 0,
+                    sha256: String::new(),
+                },
+            ],
+            included_source_files: vec![PathBuf::from("src/feature.rs")],
+            included_symbol_ids: vec![],
+            external_or_unresolved_imports: vec![],
+            unfollowed_symbol_references: vec![],
+            license_evidence_files: vec![],
+            license_review_required: true,
+            boundary_warnings: vec![],
+        };
+        let added = merge_direct_cargo_dependencies(&manifest, &capsule, &target).unwrap();
+        assert_eq!(added.0, vec!["my_serde = 1"]);
+        assert!(added.1.is_empty());
+        let text = fs::read_to_string(target.join("Cargo.toml")).unwrap();
+        let target_value: toml::Value = toml::from_str(&text).unwrap();
+        let deps = target_value
+            .get("dependencies")
+            .and_then(toml::Value::as_table)
+            .expect("target [dependencies] is a table");
+        let my_serde = deps.get("my_serde").expect("my_serde key present");
+        assert_eq!(
+            my_serde.get("package").and_then(toml::Value::as_str),
+            Some("serde")
+        );
+        assert_eq!(
+            my_serde.get("version").and_then(toml::Value::as_str),
+            Some("1")
+        );
+        // Second merge is idempotent: nothing added.
+        let again = merge_direct_cargo_dependencies(&manifest, &capsule, &target).unwrap();
+        assert!(again.0.is_empty());
+        assert!(again.1.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Build an inline-table `toml::Value` from `(&str, &str)` pairs.
+    fn table_value(pairs: &[(&str, &str)]) -> toml::Value {
+        let mut map = toml::map::Map::new();
+        for (key, value) in pairs {
+            map.insert(key.to_string(), toml::Value::String(value.to_string()));
+        }
+        toml::Value::Table(map)
     }
 }

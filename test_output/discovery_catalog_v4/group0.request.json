@@ -1,0 +1,99 @@
+{
+  "requirement": "Build components for: Validate whether a string is a valid email address; Compute SHA-256 hex digest of text; Convert Markdown text to HTML; Check whether a string is a valid UUID v4 format.",
+  "slots": [
+    {
+      "interface": {
+        "description": "Validate whether a string is a valid email address",
+        "input": [
+          {
+            "name": "address",
+            "description": "Input address",
+            "kind": "text"
+          }
+        ],
+        "output": [
+          {
+            "name": "valid",
+            "description": "Output valid",
+            "kind": "boolean"
+          }
+        ]
+      },
+      "required_language": "Python",
+      "contract_cases": []
+    },
+    {
+      "interface": {
+        "description": "Compute SHA-256 hex digest of text",
+        "input": [
+          {
+            "name": "text",
+            "description": "Input text",
+            "kind": "text"
+          }
+        ],
+        "output": [
+          {
+            "name": "digest",
+            "description": "Output digest",
+            "kind": "text"
+          }
+        ]
+      },
+      "required_language": "Python",
+      "contract_cases": []
+    },
+    {
+      "interface": {
+        "description": "Convert Markdown text to HTML",
+        "input": [
+          {
+            "name": "markdown",
+            "description": "Input markdown",
+            "kind": "text"
+          }
+        ],
+        "output": [
+          {
+            "name": "html",
+            "description": "Output html",
+            "kind": "text"
+          }
+        ]
+      },
+      "required_language": "Python",
+      "contract_cases": []
+    },
+    {
+      "interface": {
+        "description": "Check whether a string is a valid UUID v4 format",
+        "input": [
+          {
+            "name": "candidate",
+            "description": "Input candidate",
+            "kind": "text"
+          }
+        ],
+        "output": [
+          {
+            "name": "valid",
+            "description": "Output valid",
+            "kind": "boolean"
+          }
+        ]
+      },
+      "required_language": "JavaScript",
+      "contract_cases": []
+    }
+  ],
+  "graph_cases": [],
+  "target_root": "C:\\Users\\himan\\AppData\\Local\\Temp\\tmppstxz06h\\target",
+  "output_root": "C:\\Users\\himan\\AppData\\Local\\Temp\\tmpx9yz51v0\\output",
+  "python_image_id": "",
+  "node_image_id": "",
+  "approved_sources": [],
+  "excluded_owners": [
+    "KUNDURUHIMANEESHREDDY"
+  ],
+  "allow_single_runtime": false
+}

@@ -1,0 +1,87 @@
+{
+  "tasks": [
+    {
+      "name": "validate-email",
+      "description": "Validate whether a string is a valid email address",
+      "language": "Python"
+    },
+    {
+      "name": "sha256-digest",
+      "description": "Compute SHA-256 hex digest of text",
+      "language": "Python"
+    },
+    {
+      "name": "markdown-to-html",
+      "description": "Convert Markdown text to HTML",
+      "language": "Python"
+    },
+    {
+      "name": "uuid-validate",
+      "description": "Check whether a string is a valid UUID v4 format",
+      "language": "JavaScript"
+    },
+    {
+      "name": "base64-encode",
+      "description": "Encode text to Base64",
+      "language": "Python"
+    },
+    {
+      "name": "iso-date-parse",
+      "description": "Parse an ISO 8601 date string into components",
+      "language": "Python"
+    },
+    {
+      "name": "strip-html-tags",
+      "description": "Strip HTML tags from text",
+      "language": "JavaScript"
+    },
+    {
+      "name": "snake-to-camel",
+      "description": "Convert a snake_case identifier to camelCase",
+      "language": "Python"
+    }
+  ],
+  "results": [
+    {
+      "name": "validate-email",
+      "stage": "pass",
+      "detail": "3 candidates discovered"
+    },
+    {
+      "name": "sha256-digest",
+      "stage": "pass",
+      "detail": "6 candidates discovered"
+    },
+    {
+      "name": "markdown-to-html",
+      "stage": "pass",
+      "detail": "6 candidates discovered"
+    },
+    {
+      "name": "uuid-validate",
+      "stage": "pass",
+      "detail": "2 candidates discovered"
+    },
+    {
+      "name": "base64-encode",
+      "stage": "pass",
+      "detail": "6 candidates discovered"
+    },
+    {
+      "name": "iso-date-parse",
+      "stage": "pass",
+      "detail": "5 candidates discovered"
+    },
+    {
+      "name": "strip-html-tags",
+      "stage": "pass",
+      "detail": "3 candidates discovered"
+    },
+    {
+      "name": "snake-to-camel",
+      "stage": "search",
+      "detail": "search incomplete / metadata budget exhausted"
+    }
+  ],
+  "most_common_failure": "pass"
+}

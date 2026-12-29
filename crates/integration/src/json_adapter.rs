@@ -227,6 +227,7 @@ fn adapter_callable_ident(language: SourceLanguage, symbol: &str) -> bool {
 /// digest and the entrypoint source hash, then selects the single statically
 /// compatible unary callable and derives bijective input/output field mappings
 /// before delegating to [`compile_json_adapter`].
+#[allow(clippy::too_many_arguments)]
 pub fn compile_adapter_from_interface(
     capsule_root: &Path,
     capsule_manifest_sha256: &str,
@@ -264,7 +265,9 @@ pub fn compile_adapter_from_interface(
         SourceLanguage::JavaScript => "JavaScript",
         _ => return Err("unsupported adapter language".into()),
     };
+    #[allow(clippy::needless_borrow)]
     let entry = adapter_entry_path(entrypoint)?;
+    #[allow(clippy::needless_borrow)]
     let inventory = inspect_unary_source(&label, &entry, source);
     let mut names = BTreeSet::new();
     for api in &inventory {

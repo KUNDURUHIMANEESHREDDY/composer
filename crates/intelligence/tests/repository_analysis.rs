@@ -1,7 +1,8 @@
 use std::{fs, path::PathBuf};
 
 use composer_intelligence::{
-    CapsuleOptions, ImportResolution, SourceLanguage, analyze_repository, create_feature_capsule,
+    CapsuleOptions, ImportResolution, SourceLanguage, SymbolResolution, analyze_repository,
+    create_feature_capsule,
 };
 use uuid::Uuid;
 
@@ -528,5 +529,156 @@ fn windows_long_checkout_keeps_pinned_git_provenance() {
             .manifest
             .included_source_files
             .contains(&PathBuf::from("fixture.py"))
+    );
+}
+
+#[test]
+fn python_same_type_method_preference_resolves_to_same_class_method() {
+    let workspace = temporary_workspace();
+    let repository = workspace.join("source");
+    fs::create_dir_all(&repository).unwrap();
+    fs::write(
+        repository.join("app.py"),
+        "class Alpha:\n    def validate(self):\n        return True\n\n    def check(self):\n        return self.validate()\n",
+    )
+    .unwrap();
+    let graph = analyze_repository(&repository).unwrap();
+
+    let check = graph
+        .symbols
+        .iter()
+        .find(|symbol| symbol.name == "check")
+        .unwrap();
+    let validate = graph
+        .symbols
+        .iter()
+        .find(|symbol| symbol.name == "validate")
+        .unwrap();
+
+    let reference = graph.references.iter().find(|reference| {
+        reference.from_symbol_id.as_deref() == Some(&check.id)
+            && reference.target_name == "validate"
+    });
+    let reference = reference.expect("expected a reference from check to validate");
+
+    assert_eq!(reference.resolution, SymbolResolution::ScopedNameMatch);
+    assert_eq!(
+        reference.resolved_symbol_id.as_deref(),
+        Some(validate.id.as_str())
+    );
+    // Both methods belong to the same receiver type (Alpha).
+    assert_eq!(
+        validate.parent_symbol_id.as_deref(),
+        check.parent_symbol_id.as_deref()
+    );
+}
+
+#[test]
+fn python_call_without_same_receiver_candidate_is_ambiguous() {
+    let workspace = temporary_workspace();
+    let repository = workspace.join("source");
+    fs::create_dir_all(&repository).unwrap();
+    fs::write(
+        repository.join("app.py"),
+        "class Alpha:\n    def method(self):\n        return 1\n\nclass Beta:\n    def method(self):\n        return 2\n\nclass Gamma:\n    def caller(self):\n        return method()\n",
+    )
+    .unwrap();
+    let graph = analyze_repository(&repository).unwrap();
+
+    let caller = graph
+        .symbols
+        .iter()
+        .find(|symbol| symbol.name == "caller")
+        .unwrap();
+
+    let references: Vec<_> = graph
+        .references
+        .iter()
+        .filter(|reference| {
+            reference.from_symbol_id.as_deref() == Some(&caller.id)
+                && reference.target_name == "method"
+        })
+        .collect();
+
+    assert_eq!(references.len(), 1);
+    assert_eq!(
+        references[0].resolution,
+        SymbolResolution::AmbiguousNameMatch
+    );
+    assert_eq!(references[0].resolved_symbol_id, None);
+}
+
+#[test]
+fn typescript_same_type_method_preference_resolves_to_same_class_method() {
+    let workspace = temporary_workspace();
+    let repository = workspace.join("source");
+    fs::create_dir_all(&repository).unwrap();
+    fs::write(
+        repository.join("app.ts"),
+        "class Alpha {\n    validate(): boolean { return true; }\n    check(): boolean { return this.validate(); }\n}\n",
+    )
+    .unwrap();
+    let graph = analyze_repository(&repository).unwrap();
+
+    let check = graph
+        .symbols
+        .iter()
+        .find(|symbol| symbol.name == "check")
+        .unwrap();
+    let validate = graph
+        .symbols
+        .iter()
+        .find(|symbol| symbol.name == "validate")
+        .unwrap();
+
+    let reference = graph.references.iter().find(|reference| {
+        reference.from_symbol_id.as_deref() == Some(&check.id)
+            && reference.target_name == "validate"
+    });
+    let reference = reference.expect("expected a reference from check to validate");
+
+    assert_eq!(reference.resolution, SymbolResolution::ScopedNameMatch);
+    assert_eq!(
+        reference.resolved_symbol_id.as_deref(),
+        Some(validate.id.as_str())
+    );
+}
+
+#[test]
+fn top_level_caller_without_receiver_falls_back_to_same_file_unique_name() {
+    let workspace = temporary_workspace();
+    let repository = workspace.join("source");
+    fs::create_dir_all(&repository).unwrap();
+    fs::write(
+        repository.join("app.py"),
+        "def runner():\n    return validate()\n\nclass Alpha:\n    def validate(self):\n        return True\n",
+    )
+    .unwrap();
+    let graph = analyze_repository(&repository).unwrap();
+
+    let runner = graph
+        .symbols
+        .iter()
+        .find(|symbol| symbol.name == "runner")
+        .unwrap();
+    let validate = graph
+        .symbols
+        .iter()
+        .find(|symbol| symbol.name == "validate")
+        .unwrap();
+
+    let reference = graph.references.iter().find(|reference| {
+        reference.from_symbol_id.as_deref() == Some(&runner.id)
+            && reference.target_name == "validate"
+    });
+    let reference = reference.expect("expected a reference from runner to validate");
+
+    // runner is a top-level function with no receiver type, so resolution falls
+    // back to the same-file/unique-name path. validate is the only same-file
+    // candidate named "validate".
+    assert_eq!(reference.resolution, SymbolResolution::SameFileNameMatch);
+    assert_eq!(
+        reference.resolved_symbol_id.as_deref(),
+        Some(validate.id.as_str())
     );
 }

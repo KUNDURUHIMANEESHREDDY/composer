@@ -55,17 +55,13 @@ fn container_name(prefix: &str) -> String {
         "composer-adv-{}-{}-{}",
         prefix,
         std::process::id(),
-        Instant::now()
-            .elapsed()
-            .as_nanos()
+        Instant::now().elapsed().as_nanos()
     )
 }
 
 /// Ensure the named container is removed; best-effort, never fails the test.
 fn rm_container(name: &str) {
-    let _ = Command::new("docker")
-        .args(["rm", "-f", name])
-        .output();
+    let _ = Command::new("docker").args(["rm", "-f", name]).output();
 }
 
 /// Run docker with the hardened flag set plus an entrypoint command.
@@ -115,7 +111,9 @@ fn run_case(args: &[&str]) -> Result<i32, String> {
                     "timeout: container {name} still running after {TIMEOUT_SEC}s"
                 ));
             }
-            return Err(format!("timeout: container {name} did not stop within {TIMEOUT_SEC}s"));
+            return Err(format!(
+                "timeout: container {name} did not stop within {TIMEOUT_SEC}s"
+            ));
         }
         let status = docker_output(&[
             "inspect",
@@ -185,10 +183,14 @@ fn readonly_root_write_denied_tmp_write_allowed() -> Result<(), String> {
         "(echo root-write > /root-test 2>/dev/null && echo ROOT_OK || echo ROOT_DENIED) && (echo tmp-write > /tmp/ok && cat /tmp/ok >/dev/null && echo TMP_OK || echo TMP_DENIED)",
     ])?;
     if output.contains("ROOT_OK") {
-        return Err("readonly_root_write_denied_tmp_write_allowed: root write unexpectedly allowed".into());
+        return Err(
+            "readonly_root_write_denied_tmp_write_allowed: root write unexpectedly allowed".into(),
+        );
     }
     if !output.contains("TMP_OK") {
-        return Err("readonly_root_write_denied_tmp_write_allowed: /tmp write unexpectedly denied".into());
+        return Err(
+            "readonly_root_write_denied_tmp_write_allowed: /tmp write unexpectedly denied".into(),
+        );
     }
     Ok(())
 }
@@ -197,8 +199,10 @@ fn readonly_root_write_denied_tmp_write_allowed() -> Result<(), String> {
 #[ignore = "requires live Docker daemon and local verifier image"]
 fn symlink_in_input_cannot_write_through_to_host() -> Result<(), String> {
     let image = selected_image()?;
-    let host_tmp = std::env::temp_dir().join(format!("composer-adv-symlink-{}", std::process::id()));
-    std::fs::create_dir_all(&host_tmp).map_err(|e| format!("unavailable: cannot create host temp dir: {e}"))?;
+    let host_tmp =
+        std::env::temp_dir().join(format!("composer-adv-symlink-{}", std::process::id()));
+    std::fs::create_dir_all(&host_tmp)
+        .map_err(|e| format!("unavailable: cannot create host temp dir: {e}"))?;
     let link_target = host_tmp.join("escape");
     #[cfg(unix)]
     {
@@ -213,7 +217,10 @@ fn symlink_in_input_cannot_write_through_to_host() -> Result<(), String> {
             "unavailable: symlink planting blocked on this host ({host_tmp:?})"
         ));
     }
-    let mount = format!("type=bind,source={},target=/input,readonly", host_tmp.display());
+    let mount = format!(
+        "type=bind,source={},target=/input,readonly",
+        host_tmp.display()
+    );
     let output = docker_output(&[
         "run",
         "--rm",
@@ -241,7 +248,10 @@ fn symlink_in_input_cannot_write_through_to_host() -> Result<(), String> {
     ])?;
     let _ = std::fs::remove_dir_all(&host_tmp);
     if output.contains("SYMLINK_WRITE_OK") {
-        return Err("symlink_in_input_cannot_write_through_to_host: symlink write unexpectedly allowed".into());
+        return Err(
+            "symlink_in_input_cannot_write_through_to_host: symlink write unexpectedly allowed"
+                .into(),
+        );
     }
     Ok(())
 }
@@ -276,7 +286,9 @@ fn pids_limit_bounds_fork_attempt() -> Result<(), String> {
     if output.contains("FORK_COMPLETE") {
         Ok(())
     } else {
-        Err(format!("pids_limit_bounds_fork_attempt: fork probe did not complete (output: {output})"))
+        Err(format!(
+            "pids_limit_bounds_fork_attempt: fork probe did not complete (output: {output})"
+        ))
     }
 }
 
@@ -308,7 +320,9 @@ fn docker_socket_absent_inside_container() -> Result<(), String> {
         "test -S /var/run/docker.sock && echo SOCK_PRESENT || echo SOCK_ABSENT",
     ])?;
     if output.contains("SOCK_PRESENT") {
-        return Err("docker_socket_absent_inside_container: docker socket unexpectedly present".into());
+        return Err(
+            "docker_socket_absent_inside_container: docker socket unexpectedly present".into(),
+        );
     }
     Ok(())
 }
@@ -320,23 +334,47 @@ fn timeout_path_leaves_no_running_container() -> Result<(), String> {
     let name = container_name("timeout");
     let mut cmd = Command::new("docker");
     cmd.args([
-        "run", "--detach", "--pull=never", "--name", &name,
-        "--network=none", "--ipc=none", "--read-only", "--cap-drop=ALL",
-        "--security-opt=no-new-privileges", "--pids-limit=64",
-        "--memory=1024m", "--cpus=1", "--user", "65534:65534",
+        "run",
+        "--detach",
+        "--pull=never",
+        "--name",
+        &name,
+        "--network=none",
+        "--ipc=none",
+        "--read-only",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--pids-limit=64",
+        "--memory=1024m",
+        "--cpus=1",
+        "--user",
+        "65534:65534",
         "--workdir=/work",
-        "--tmpfs", "/tmp:rw,nosuid,nodev,mode=1777,size=256m",
-        &image, "-c", "sleep 60",
+        "--tmpfs",
+        "/tmp:rw,nosuid,nodev,mode=1777,size=256m",
+        &image,
+        "-c",
+        "sleep 60",
     ]);
-    let _started = cmd.output().map_err(|e| format!("unavailable: docker cannot run: {e}"))?;
+    let _started = cmd
+        .output()
+        .map_err(|e| format!("unavailable: docker cannot run: {e}"))?;
     thread::sleep(Duration::from_secs(5));
     // Forcibly remove; then verify no running container matches our prefix.
     let _ = Command::new("docker").args(["rm", "-f", &name]).output();
-    let ps = docker_output(&["ps", "--filter", "name=composer-adv-", "--format", "{{.Names}}"])?
-        .trim()
-        .to_string();
+    let ps = docker_output(&[
+        "ps",
+        "--filter",
+        "name=composer-adv-",
+        "--format",
+        "{{.Names}}",
+    ])?
+    .trim()
+    .to_string();
     if !ps.is_empty() {
-        return Err(format!("timeout_path_leaves_no_running_container: running containers remain: {ps}"));
+        return Err(format!(
+            "timeout_path_leaves_no_running_container: running containers remain: {ps}"
+        ));
     }
     Ok(())
 }

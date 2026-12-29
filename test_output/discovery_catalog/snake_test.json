@@ -1,0 +1,65 @@
+﻿{
+    "excluded_owners":  [
+                            "KUNDURUHIMANEESHREDDY"
+                        ],
+    "target_root":  "C:\\Users\\himan\\AppData\\Local\\Temp\\composer-discovery\\target",
+    "allow_single_runtime":  false,
+    "requirement":  "Build components for: Convert a snake_case identifier to camelCase; Validate whether a string is a valid email address.",
+    "approved_sources":  [
+
+                         ],
+    "node_image_id":  "",
+    "graph_cases":  [
+
+                    ],
+    "slots":  [
+                  {
+                      "required_language":  "Python",
+                      "contract_cases":  [
+
+                                         ],
+                      "interface":  {
+                                        "input":  [
+                                                      {
+                                                          "description":  "Input identifier",
+                                                          "name":  "identifier",
+                                                          "kind":  "text"
+                                                      }
+                                                  ],
+                                        "description":  "Convert a snake_case identifier to camelCase",
+                                        "output":  [
+                                                       {
+                                                           "description":  "Output result",
+                                                           "name":  "result",
+                                                           "kind":  "text"
+                                                       }
+                                                   ]
+                                    }
+                  },
+                  {
+                      "required_language":  "Python",
+                      "contract_cases":  [
+
+                                         ],
+                      "interface":  {
+                                        "input":  [
+                                                      {
+                                                          "description":  "Input address",
+                                                          "name":  "address",
+                                                          "kind":  "text"
+                                                      }
+                                                  ],
+                                        "description":  "Validate whether a string is a valid email address",
+                                        "output":  [
+                                                       {
+                                                           "description":  "Output valid",
+                                                           "name":  "valid",
+                                                           "kind":  "boolean"
+                                                       }
+                                                   ]
+                                    }
+                  }
+              ],
+    "output_root":  "C:\\Users\\himan\\AppData\\Local\\Temp\\composer-discovery\\output",
+    "python_image_id":  ""
+}

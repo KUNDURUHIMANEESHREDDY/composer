@@ -1,4 +1,4 @@
-# Repository Intelligence and Feature Capsules
+﻿# Repository Intelligence and Feature Capsules
 
 ## Scope
 
@@ -96,14 +96,14 @@ Capsule schema version 1 is written to a new output directory:
 
 ```text
 capsule/
-├── manifest.json
-├── source/
-│   └── <included repository source files>
-├── context/
-│   └── manifests/
-│       └── <nearest and root package manifests>
-└── licenses/
-    └── <root-level LICENSE/COPYING/NOTICE/AUTHORS/COPYRIGHT evidence>
+â”œâ”€â”€ manifest.json
+â”œâ”€â”€ source/
+â”‚   â””â”€â”€ <included repository source files>
+â”œâ”€â”€ context/
+â”‚   â””â”€â”€ manifests/
+â”‚       â””â”€â”€ <nearest and root package manifests>
+â””â”€â”€ licenses/
+    â””â”€â”€ <root-level LICENSE/COPYING/NOTICE/AUTHORS/COPYRIGHT evidence>
 ```
 
 Each copied file records:
@@ -139,8 +139,8 @@ The `integrate` command copies only manifest-listed capsule files and evidence i
 
 ## Known gaps and next work
 
-1. Rust Cargo crate/module-aware resolution and conditional compilation.
-2. Python namespace packages and all relative import forms.
+2. Python namespace packages (relative imports from non-package modules stay unresolved).
+3. JavaScript bundler resolution beyond tsconfig paths/baseUrl and package.json exports/main.
 3. JavaScript package exports, tsconfig path aliases, and bundler resolution.
 4. Compiler/language-server-backed symbol linking and reference confidence.
 5. Language-specific package dependency resolution, lockfile graphs, and registry integrity.

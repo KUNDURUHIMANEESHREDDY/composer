@@ -1,0 +1,31 @@
+﻿{
+  "requirement": "Build components for: Convert a snake_case identifier to camelCase; Validate whether a string is a valid email address.",
+  "slots": [
+    {
+      "interface": {
+        "description": "Convert a snake_case identifier to camelCase",
+        "input": [{"name": "identifier", "description": "Input identifier", "kind": "text"}],
+        "output": [{"name": "result", "description": "Output result", "kind": "text"}]
+      },
+      "required_language": "Python",
+      "contract_cases": []
+    },
+    {
+      "interface": {
+        "description": "Validate whether a string is a valid email address",
+        "input": [{"name": "address", "description": "Input address", "kind": "text"}],
+        "output": [{"name": "valid", "description": "Output valid", "kind": "boolean"}]
+      },
+      "required_language": "Python",
+      "contract_cases": []
+    }
+  ],
+  "graph_cases": [],
+  "target_root": "/tmp/composer-discovery/target",
+  "output_root": "/tmp/composer-discovery/output",
+  "python_image_id": "",
+  "node_image_id": "",
+  "approved_sources": [],
+  "excluded_owners": ["KUNDURUHIMANEESHREDDY"],
+  "allow_single_runtime": false
+}
