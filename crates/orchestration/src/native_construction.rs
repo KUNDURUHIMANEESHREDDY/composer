@@ -394,9 +394,18 @@ mod tests {
                 "construct_native should succeed for kind {kind}"
             );
             let evidence = result.unwrap();
-            assert_eq!(evidence["independent_bundle_verified"], true, "kind {kind}: independent_bundle_verified should be true");
-            assert_eq!(evidence["application_bundle_verified"], true, "kind {kind}: application_bundle_verified should be preserved");
-            assert_eq!(evidence["whole_architecture_verified"], false, "kind {kind}: whole_architecture_verified should be preserved");
+            assert_eq!(
+                evidence["independent_bundle_verified"], true,
+                "kind {kind}: independent_bundle_verified should be true"
+            );
+            assert_eq!(
+                evidence["application_bundle_verified"], true,
+                "kind {kind}: application_bundle_verified should be preserved"
+            );
+            assert_eq!(
+                evidence["whole_architecture_verified"], false,
+                "kind {kind}: whole_architecture_verified should be preserved"
+            );
             assert_eq!(evidence["published"], true);
             assert_eq!(evidence["application_kind"], kind);
             assert!(
@@ -506,4 +515,3 @@ mod scalar_tests {
         fs::remove_dir_all(root).unwrap();
     }
 }
-

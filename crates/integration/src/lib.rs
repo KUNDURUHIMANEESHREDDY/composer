@@ -29,6 +29,7 @@ mod reviewed;
 mod reviewed_upstream_adapter;
 mod semantic_retrieval;
 mod spdx_ids;
+mod standalone_app;
 mod strict_git;
 mod strict_workspace;
 mod upstream_crate;
@@ -38,6 +39,8 @@ mod verified;
 mod verify;
 mod vuln_scan;
 mod wire;
+
+pub use standalone_app::{AppError, AppOptions, AppResult, CapsuleSummary, create_standalone_app};
 
 pub use api_discovery::{
     RustApiDiscoveryError, RustApiDiscoveryReport, RustApiSuggestion, RustTargetRequirement,

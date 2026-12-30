@@ -9,14 +9,14 @@ use composer_core::{
     compile_architecture, repair_architecture,
 };
 use composer_integration::{
-    BatchRustOptions, ContractBatchOptions, ContractDrivenOptions, ExternalDiscoveryOptions,
-    IntegrationOptions, RustWiringOptions, UpstreamCrateOptions, UpstreamGitOptions,
-    UpstreamRecoveryCandidate, UpstreamRecoveryOptions, VerifiedRustOptions, apply_integration,
-    compose_contract_batch, compose_contract_behavioral, compose_contract_driven,
-    compose_verified_rust, compose_verified_rust_batch, discover_external_rust,
-    discover_rust_api_contracts, plan_integration, recover_upstream_crate, verify_capsule,
-    verify_capsule_with_trusted_fingerprints, verify_upstream_crate, verify_upstream_git,
-    verify_upstream_git_candidates, wire_rust_module,
+    AppOptions, BatchRustOptions, ContractBatchOptions, ContractDrivenOptions,
+    ExternalDiscoveryOptions, IntegrationOptions, RustWiringOptions, UpstreamCrateOptions,
+    UpstreamGitOptions, UpstreamRecoveryCandidate, UpstreamRecoveryOptions, VerifiedRustOptions,
+    apply_integration, compose_contract_batch, compose_contract_behavioral,
+    compose_contract_driven, compose_verified_rust, compose_verified_rust_batch,
+    create_standalone_app, discover_external_rust, discover_rust_api_contracts, plan_integration,
+    recover_upstream_crate, verify_capsule, verify_capsule_with_trusted_fingerprints,
+    verify_upstream_crate, verify_upstream_git, verify_upstream_git_candidates, wire_rust_module,
 };
 use composer_intelligence::{
     CapsuleOptions, analyze_repository, create_feature_capsule, create_feature_capsule_signed,
@@ -552,6 +552,28 @@ enum Command {
         /// Assert independent license and source review; does not certify safety.
         #[arg(long)]
         license_reviewed: bool,
+    },
+    /// Package verified Feature Capsules into a standalone application
+    /// for Rust, Python, JavaScript/TypeScript, or Go runtimes.
+    CreateApp {
+        /// Verified Feature Capsule directories (2-5).
+        #[arg(long = "capsule", required = true, num_args = 2..=5)]
+        capsules: Vec<PathBuf>,
+        /// New output directory for the standalone app; must not exist.
+        #[arg(long)]
+        output: PathBuf,
+        /// Target runtime: rust, python, javascript, typescript, or go.
+        #[arg(long)]
+        runtime: String,
+        /// Application name used for the package manifest and entry point.
+        #[arg(long)]
+        app_name: String,
+        /// Assert independent source and license review; required.
+        #[arg(long)]
+        license_reviewed: bool,
+        /// Optional read-only Cargo registry cache for Rust dependency resolution.
+        #[arg(long)]
+        registry_cache: Option<PathBuf>,
     },
     /// Resolve direct Rust dependencies and verify wired code with offline Docker Cargo tests.
     VerifyRust {
@@ -1932,6 +1954,24 @@ async fn run_cli() -> Result<(), Box<dyn Error>> {
                 capsule_root: capsule,
                 target_root: target,
                 license_reviewed,
+            })?;
+            println!("{}", serde_json::to_string_pretty(&result)?);
+        }
+        Command::CreateApp {
+            capsules,
+            output,
+            runtime,
+            app_name,
+            license_reviewed,
+            registry_cache,
+        } => {
+            let result = create_standalone_app(&AppOptions {
+                capsules,
+                output,
+                runtime,
+                app_name,
+                license_reviewed,
+                registry_cache,
             })?;
             println!("{}", serde_json::to_string_pretty(&result)?);
         }

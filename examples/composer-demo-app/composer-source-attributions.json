@@ -1,0 +1,32 @@
+[
+  {
+    "automated_legal_clearance": false,
+    "capability_id": "code-analysis",
+    "capsule_id": "capsule-8219d8cc009778806a62ef35522a547e746237143ed5be085fb0bbc703b14026",
+    "license_review_asserted_by_caller": true,
+    "schema_version": 1,
+    "source_commit_sha": null,
+    "source_files": [
+      {
+        "original_path": "src\\lib.rs",
+        "sha256": "f960c5a91f892b9e4352c31c613b8d63c00581f348b4ee5e7ce3112f2a89024f"
+      }
+    ],
+    "source_repository": null
+  },
+  {
+    "automated_legal_clearance": false,
+    "capability_id": "code-frontend",
+    "capsule_id": "capsule-3d28fe68b5bec696895b0ca25801edb950ad87eb9f6086091c8b1f4b03068531",
+    "license_review_asserted_by_caller": true,
+    "schema_version": 1,
+    "source_commit_sha": null,
+    "source_files": [
+      {
+        "original_path": "src\\lib.rs",
+        "sha256": "ed2c285ae0379c967cd5427be2deef8d6ed3fe327cc657447f6f8117b7387859"
+      }
+    ],
+    "source_repository": null
+  }
+]
